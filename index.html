@@ -1,0 +1,81 @@
+<!doctype html>
+<!-- 두 실험 장면과 키보드로 조작할 수 있는 계측 패널을 배치한다. -->
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f1f3f0" />
+    <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAEpSURBVFhHYxC3Mfs/kJgBXYDeeNQBow4YdQBRDlD3cf3vXZT2v2Re33+dQE8MeUowUQ6Ysn/1/72vL4JxaG0BhjwlmCgHZE1pgTugftV0DHlKMFEOcMiIgTtgxbV9GPKUYKIcIONo/X/HszNwR1AzHRDlABCmVTog2gG0SgdEO4DUdGAY4Q/OtiAaXQ4ZE+0AYtIBqLxI6Kz8v/j8Dri6/JkdGOqQMdEOAGFs6QDkMBC7b9dSuBwyXnv7EIY5yJgkByCnA5BjQGkBOVSQMUi8Zf0ccAmKbg4yJskByOkAFwY5DBQiSu4OGPqxYZIcgJ4OYBgU56l99VjTBSFMkgNAGJYOQHFbuWTSf7PYYAw1pGCSHeCWm0QwXknBJDuA2njUAaMOGHXAqAMApletQAQmTdsAAAAASUVORK5CYII=" />
+    <title>Pipe Flow Lab</title>
+  </head>
+  <body>
+    <main class="workspace">
+      <header class="masthead">
+        <div>
+          <p class="identity"><span class="brand-mark" aria-hidden="true"></span> THREE.JS VISUALIZATION LAB</p>
+          <h1>Pipe Flow Lab</h1>
+          <p class="intro">배관의 온도·압력과 설비 주변 공기 흐름을 살펴봅니다.</p>
+        </div>
+        <p class="data-label"><span aria-hidden="true"></span> 샘플 데이터</p>
+      </header>
+
+      <div class="panels">
+        <section class="panel" aria-labelledby="pipe-title">
+          <header class="panel-header">
+            <h2 id="pipe-title">배관 온도·압력</h2>
+            <div class="metric-switch" role="group" aria-label="배관 표시 값">
+              <button type="button" data-metric="temperature" aria-pressed="true">온도</button>
+              <button type="button" data-metric="pressure" aria-pressed="false">압력</button>
+            </div>
+          </header>
+          <div class="viewport" id="pipe-view" data-camera-label="배관 3D 카메라">
+            <button class="reset" id="pipe-reset" type="button" aria-label="배관 시점 초기화">시점 초기화</button>
+            <p class="view-error" hidden>이 환경에서는 3D 화면을 열 수 없습니다.</p>
+            <span class="marker" id="pipe-marker" aria-hidden="true" hidden></span>
+          </div>
+          <div class="panel-details">
+            <div class="legend" aria-label="배관 색상 범례">
+              <div class="legend-title" id="pipe-legend-title"></div>
+              <div class="legend-scale"></div>
+              <div class="legend-ticks" id="pipe-ticks"></div>
+            </div>
+            <div class="measurements" id="segments" role="group" aria-label="배관 구간"></div>
+            <p class="sr-only" id="pipe-reading" aria-live="polite"></p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="flow-title">
+          <header class="panel-header">
+            <h2 id="flow-title">설비 주변 유동</h2>
+            <button class="play-button" id="flow-play" type="button"></button>
+          </header>
+          <div class="viewport" id="flow-view" data-camera-label="설비 3D 카메라">
+            <button class="reset" id="flow-reset" type="button" aria-label="설비 시점 초기화">시점 초기화</button>
+            <p class="view-error" hidden>이 환경에서는 3D 화면을 열 수 없습니다.</p>
+            <span class="inlet">공기 유입 <span aria-hidden="true">→</span></span>
+          </div>
+          <div class="panel-details">
+            <div class="legend" aria-label="설비 표면 압력 색상 범례">
+              <div class="legend-title">표면 압력 <span>Pa</span></div>
+              <div class="legend-scale"></div>
+              <div class="legend-ticks" id="flow-ticks"></div>
+            </div>
+            <div class="flow-summary">
+              <div class="flow-reading" aria-live="polite">
+                <span id="flow-reading-label">상류 면 최대</span>
+                <strong id="flow-reading">50 <small>Pa</small></strong>
+              </div>
+              <div class="flow-key"><span aria-hidden="true"></span> 유선과 흐름 방향</div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <footer class="controls-help" id="camera-help">
+        <p><strong>회전</strong> 우클릭 + 드래그 <strong>이동</strong> WASD <strong>하강·상승</strong> Q / E</p>
+        <p>3D 화면을 클릭해 조작 시작 · Shift 가속 · 휠 전후 이동 · Esc 포커스 해제</p>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
