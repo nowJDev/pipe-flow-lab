@@ -1,152 +1,325 @@
-// 장면 탭과 배관 계측값, 유선 재생 및 카메라 조작을 연결한다.
+// 장면 입력과 Worker 작업 세대를 관리하고 탭별 시점과 계산 상태를 보존한다.
 import './styles.css';
-import { metrics, palette, pressureRange, reading, segments } from './demo-data.js';
 import { createFlowView, createPipeView } from './scenes.js';
+import { metrics, sample } from './simulation/pipe/solver.js';
+import { normalize } from './simulation/flow/domain.js';
+import { palette } from './simulation/palette.js';
 
-const select = (selector) => document.querySelector(selector);
-const pipeContainer = select('#pipe-view');
-const flowContainer = select('#flow-view');
-const pipeMarker = select('#pipe-marker');
-const pipeReset = select('#pipe-reset');
-const flowReset = select('#flow-reset');
-const play = select('#flow-play');
-const tabList = select('.scene-tabs');
-const tabs = [...tabList.querySelectorAll('[role="tab"]')].map((tab) => ({
-  tab,
-  panel: document.getElementById(tab.getAttribute('aria-controls')),
-}));
-const flowPanel = select('#flow-panel');
-let flowView;
-const metricButtons = [...document.querySelectorAll('[data-metric]')];
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-let metric = 'temperature';
-let selected = segments[2];
-let playing = !reducedMotion.matches;
+const $ = id => document.getElementById(id);
+const visible = panel => !document.hidden && !panel.hidden;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+document.documentElement.style.setProperty('--heat-scale', 'linear-gradient(to right, ' + palette.join(', ') + ')');
 
-const gradient = palette.map(([at, color]) => color + ' ' + at * 100 + '%').join(', ');
-document.documentElement.style.setProperty('--heat-scale', 'linear-gradient(to right, ' + gradient + ')');
+function createPipe() {
+  const grid = { ns: 128, nphi: 64 };
+  const panel = $('pipe-panel');
+  const buttons = [...panel.querySelectorAll('[data-metric]')];
+  const view = createPipeView($('pipe-view'), $('pipe-marker'), grid, setSource, point => {
+    hover = point;
+    probe();
+  });
+  let hover, worker, fields, jobId = 0, field = 'temperature';
+  const state = () => fields[field];
+  const format = value => value.toFixed(2) + ' ' + metrics[field].unit;
+  const send = (type, data = {}) => worker?.postMessage({ type, jobId, field, ...data });
 
-function createViewer(panel, controls, create) {
-  try {
-    return create();
-  } catch (error) {
+  function sync() {
+    const { running, source } = state();
+    send('setRunning', { running: running && Boolean(source), visible: visible(panel) });
+    $('pipe-play').textContent = running ? '일시정지' : '재생';
+    $('pipe-play').disabled = !source;
+    $('clear').disabled = !source;
+    if (!worker) return;
+    $('pipe-status').textContent = !source ? '배관 표면을 클릭해 시작하세요.' : running ? '확산 중' : '일시정지';
+  }
+
+  function probe() {
+    const u = hover?.x ?? $('length').valueAsNumber / 100;
+    const v = hover?.y ?? $('angle').valueAsNumber / 360;
+    $('probe-value').textContent = Number.isFinite(u + v)
+      ? format(sample(grid, state().values, u, v)) : '—';
+  }
+  function render() {
+    const data = state();
+    const { source, values, time, delayed } = data;
+    const value = source && format(sample(grid, values, source.u, source.v));
+    $('pipe-marker').textContent = value ?? '';
+    $('pipe-reading').textContent = value ?? '—';
+    $('pipe-time').textContent = time.toFixed(1) + ' s · ' + metrics[field].speed + '×' + (delayed ? ' · 지연' : '');
+    probe();
+    view.update(values, metrics[field], source);
+  }
+
+  function message({ data }) {
+    if (data.jobId !== jobId) return;
+    if (data.type === 'error') return fail(data);
+    if (data.type !== 'pipeSnapshot') return;
+    const current = fields[data.field];
+    if (current.revision !== data.revision || data.simulationTimeS < current.time) return;
+    const buffer = current.values.buffer;
+    current.values = data.values;
+    current.time = data.simulationTimeS;
+    current.delayed = data.delayed;
+    if (data.field === field) render();
+    worker.postMessage({ type: 'recycle', jobId, buffer }, [buffer]);
+  }
+
+  function coordinates() {
+    const { u, v } = state().source ?? { u: 0.5, v: 0.25 };
+    $('length').value = +(100 * u).toFixed(5);
+    $('angle').value = +(360 * v).toFixed(5) % 360;
+  }
+  function setSource(u, v) {
+    const current = state();
+    current.revision++;
+    current.time = 0;
+    current.source = { u, v };
+    if (!worker) return configure(true);
+    send('setSource', { u, v, revision: current.revision });
+    coordinates();
+    sync();
+  }
+
+  function reset() {
+    const current = state();
+    current.revision++;
+    current.source = null;
+    current.running = true;
+    current.delayed = false;
+    current.values.fill(metrics[field].base);
+    current.time = 0;
+    send('reset', { revision: current.revision });
+    sync();
+    render();
+  }
+  function choose(key) {
+    field = key;
+    const { base, peak, label, unit } = metrics[key];
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.metric === key));
+    $('pipe-legend-title').textContent = label + ' · ' + unit;
+    $('pipe-ticks').replaceChildren(...Array.from({ length: 5 }, (_, i) => {
+      const span = document.createElement('span');
+      span.textContent = base + (peak - base) * i / 4;
+      return span;
+    }));
+    coordinates();
+    sync();
+    render();
+  }
+  function fail(error) {
+    worker?.terminate();
+    worker = null;
+    $('pipe-status').textContent = '계산 실패 · ' + error.message;
+    $('pipe-retry').hidden = false;
+  }
+  function configure(retry = false) {
+    jobId++;
+    hover = null;
+    const presetId = $('preset').value;
+    if (!retry) {
+      fields = Object.fromEntries(Object.entries(metrics).map(([key, config]) => [key, {
+        values: new Float32Array(grid.ns * grid.nphi).fill(config.base), revision: 0, time: 0, running: true,
+      }]));
+    }
+    if (!retry) view.preset(presetId);
+    $('pipe-retry').hidden = true;
+    try {
+      worker ??= new Worker(new URL('./simulation/pipe/pipe.worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = message;
+      worker.onerror = fail;
+      send('configure', { ...grid, presetId });
+      for (const [key, current] of Object.entries(fields)) {
+        if (current.source) {
+          current.time = 0;
+          send('setSource', { field: key, ...current.source, revision: current.revision });
+        }
+      }
+      choose(field);
+    } catch (error) { fail(error); }
+  }
+
+  buttons.forEach(button => button.onclick = () => choose(button.dataset.metric));
+  $('preset').onchange = () => configure();
+  $('pipe-retry').onclick = () => configure(true);
+  $('coordinates').oninput = probe;
+  $('coordinates').onsubmit = event => {
+    event.preventDefault();
+    setSource($('length').valueAsNumber / 100, $('angle').valueAsNumber / 360);
+  };
+  $('pipe-reset').onclick = view.reset;
+  $('pipe-play').onclick = () => { state().running = !state().running; sync(); };
+  $('clear').onclick = reset;
+  configure();
+  return { sync, dispose() { worker?.terminate(); view.dispose(); } };
+}
+
+function bindCompass(commit) {
+  const compass = $('compass');
+  const degrees = $('degrees');
+  let drag, confirmed = 270;
+  function preview(value) {
+    degrees.value = normalize(value);
+    compass.style.setProperty('--angle', degrees.value + 'deg');
+    compass.setAttribute('aria-valuenow', degrees.value);
+    compass.setAttribute('aria-valuetext', degrees.value + '도에서 유입');
+  }
+  function apply(value) {
+    confirmed = Number.isFinite(value) ? normalize(value) : confirmed;
+    preview(confirmed);
+    commit(confirmed);
+  }
+  function point(event) {
+    const rect = compass.getBoundingClientRect();
+    const x = event.clientX - rect.left - rect.width / 2;
+    const y = event.clientY - rect.top - rect.height / 2;
+    if (Math.hypot(x, y) >= 3) preview(Math.atan2(x, -y) * 180 / Math.PI);
+  }
+  compass.onpointerdown = event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    drag = event.pointerId;
+    compass.setPointerCapture(drag);
+    point(event);
+  };
+  compass.onpointermove = event => { if (drag === event.pointerId) point(event); };
+  compass.onpointerup = event => {
+    if (drag !== event.pointerId) return;
+    point(event);
+    drag = undefined;
+    apply(degrees.valueAsNumber);
+  };
+  compass.onlostpointercapture = () => { drag = undefined; preview(confirmed); };
+  compass.onkeydown = event => {
+    const step = event.shiftKey ? 15 : 1;
+    const keys = { ArrowLeft: -step, ArrowDown: -step, ArrowRight: step, ArrowUp: step,
+      Home: -confirmed, End: 359 - confirmed };
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    apply(confirmed + keys[event.key]);
+  };
+  degrees.onchange = () => apply(degrees.valueAsNumber);
+  degrees.onkeydown = event => { if (event.key === 'Enter') apply(degrees.valueAsNumber); };
+  preview(confirmed);
+}
+
+function createFlow() {
+  const panel = $('flow-panel');
+  const view = createFlowView($('flow-view'), value => { $('flow-reading').textContent = value ?? '표면 클릭'; });
+  let jobId = 0, modelId, angle = 270, worker, snapshot, playing = !reducedMotion.matches;
+  const play = $('flow-play');
+  function sync() {
+    play.textContent = playing ? '유선 일시정지' : '유선 재생';
+    play.setAttribute('aria-label', play.textContent);
+    view.setPlaying(playing && visible(panel));
+    worker?.postMessage({ type: 'setVisible', jobId, visible: visible(panel) });
+  }
+  function fail(error) {
+    worker?.terminate();
+    worker = null;
+    snapshot = null;
+    view.update(null);
+    $('flow-status').textContent = '계산 실패 · ' + error.message;
+    $('coverage').textContent = '—';
+    $('quality').textContent = '입력 조건을 유지했습니다.';
+    $('flow-retry').hidden = false;
+  }
+  function message({ data }) {
+    if (data.jobId !== jobId) return;
+    if (data.type === 'error') return fail(data);
+    if (data.steps < $('progress').value) return;
+    $('progress').value = data.steps;
+    $('iterations').textContent = data.steps + ' / ' + data.maxSteps;
+    if (data.type !== 'flowSnapshot') return;
+    const previous = snapshot;
+    snapshot = data;
+    view.update(data);
+    if (previous) {
+      const { Cp, surfaceValid, lineOffsets, linePositions } = previous;
+      const arrays = { Cp, surfaceValid, lineOffsets, linePositions };
+      worker.postMessage({ type: 'recycle', jobId, arrays }, Object.values(arrays).map(v => v.buffer));
+    }
+    $('flow-status').textContent = { running: '계산 중', converged: '수렴', limit: '미수렴 미리보기' }[data.status];
+    const { coverage, thin, saturated } = data.diagnostics;
+    $('coverage').textContent = (100 * coverage).toFixed(1) + '%';
+    $('quality').textContent = (coverage < 0.85 || thin ? '해상도 낮음 · ' : '')
+      + '잔차 ' + data.residual.toExponential(1) + ' · 유량 차이 ' + (100 * data.fluxImbalance).toFixed(2)
+      + '% · 색 포화 ' + saturated;
+  }
+
+  function start(deg, force = false) {
+    const id = $('model').value;
+    if (!force && id === modelId && angle === deg) return;
+    worker?.postMessage({ type: 'cancel', jobId });
+    jobId++;
+    angle = deg;
+    modelId = id;
+    snapshot = null;
+    view.model(id);
+    $('flow-retry').hidden = true;
+    $('flow-status').textContent = '계산 중';
+    $('progress').value = 0;
+    $('iterations').textContent = '0 / 1800';
+    $('condition').textContent = '· ' + angle + '° 유입';
+    $('coverage').textContent = '—';
+    $('quality').textContent = '고체 경계와 유동장 계산 중';
+    try {
+      worker ??= new Worker(new URL('./simulation/flow/flow.worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = message;
+      worker.onerror = fail;
+      worker.postMessage({ type: 'start', jobId, modelId, airFromDeg: angle, visible: visible(panel) });
+    } catch (error) { fail(error); }
+  }
+
+  bindCompass(start);
+  $('model').onchange = () => start(angle);
+  $('flow-retry').onclick = () => start(angle, true);
+  $('flow-reset').onclick = view.reset;
+  play.onclick = () => { playing = !playing; sync(); };
+  reducedMotion.onchange = event => { playing = !event.matches; sync(); };
+  start(angle);
+  sync();
+  return { sync, dispose() { worker?.terminate(); view.dispose(); } };
+}
+
+function createViewer(panel, create) {
+  try { return create(); }
+  catch (error) {
     panel.querySelector('canvas')?.remove();
     panel.querySelector('.view-error').hidden = false;
-    controls.forEach((control) => { control.disabled = true; });
+    for (const control of panel.querySelectorAll('button, select, input')) control.disabled = true;
     console.error('3D 화면 초기화 실패', error);
-    return undefined;
   }
 }
 
-function selectSegment(segment) {
-  selected = segment;
-  pipeView?.select(segment);
-  updatePipeReading();
+const pipe = createViewer($('pipe-panel'), createPipe);
+let flow;
+const tabs = [$('pipe-tab'), $('flow-tab')];
+function sync() {
+  pipe?.sync();
+  flow?.sync();
 }
-
-const pipeView = createViewer(pipeContainer, [pipeReset], () => createPipeView(pipeContainer, pipeMarker, selectSegment));
-function selectFlowPressure(value) {
-  select('#flow-reading-label').textContent = '선택 지점';
-  select('#flow-reading').replaceChildren(value.toFixed(1) + ' ', makeText('small', 'Pa'));
-}
-
-function activateScene(activeTab) {
-  for (const { tab, panel } of tabs) {
-    const selected = tab === activeTab;
+function activate(active) {
+  for (const tab of tabs) {
+    const selected = tab === active;
     tab.setAttribute('aria-selected', String(selected));
     tab.tabIndex = selected ? 0 : -1;
-    panel.hidden = !selected;
+    $(tab.getAttribute('aria-controls')).hidden = !selected;
   }
-  if (!flowPanel.hidden && !flowView && !play.disabled) {
-    flowView = createViewer(flowContainer, [flowReset, play], () => createFlowView(flowContainer, selectFlowPressure));
-  }
-  updatePlayback();
+  if (!$('flow-panel').hidden && !$('flow-play').disabled) flow ??= createViewer($('flow-panel'), createFlow);
+  sync();
 }
 
-function makeText(tag, text) {
-  const element = document.createElement(tag);
-  element.textContent = text;
-  return element;
-}
-
-const segmentButtons = segments.map((segment) => {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.dataset.segment = segment.id;
-  const name = makeText('span', segment.id + ' ' + segment.label);
-  const value = document.createElement('strong');
-  button.append(name, value);
-  button.addEventListener('click', () => selectSegment(segment));
-  select('#segments').append(button);
-  return { segment, button, value };
-});
-
-function updatePipeReading() {
-  for (const { segment, button, value } of segmentButtons) {
-    button.setAttribute('aria-pressed', String(segment === selected));
-    value.textContent = reading(segment, metric);
-  }
-  pipeMarker.textContent = reading(selected, metric);
-  select('#pipe-reading').textContent = selected.id + ' ' + selected.label + ' ' + reading(selected, metric);
-}
-
-function updateMetric(nextMetric) {
-  metric = nextMetric;
-  const { label, unit, ticks } = metrics[metric];
-  for (const button of metricButtons) {
-    button.setAttribute('aria-pressed', String(button.dataset.metric === metric));
-  }
-  select('#pipe-legend-title').replaceChildren(label + ' ', makeText('span', unit));
-  select('#pipe-ticks').replaceChildren(...ticks.map((tick) => makeText('span', tick)));
-  pipeView?.setMetric(metric);
-  updatePipeReading();
-}
-
-function updatePlayback() {
-  play.textContent = playing ? '일시정지' : '재생';
-  play.setAttribute('aria-label', playing ? '유선 일시정지' : '유선 재생');
-  flowView?.setPlaying(playing && !flowPanel.hidden && !document.hidden);
-}
-
-for (const { tab } of tabs) {
-  tab.addEventListener('click', () => activateScene(tab));
-}
-
-tabList.addEventListener('keydown', (event) => {
-  const current = tabs.findIndex(({ tab }) => tab === event.target);
-  if (current < 0) return;
-  const destinations = {
-    ArrowLeft: (current + tabs.length - 1) % tabs.length,
-    ArrowRight: (current + 1) % tabs.length,
-    Home: 0,
-    End: tabs.length - 1,
+for (const tab of tabs) {
+  tab.onclick = () => activate(tab);
+  tab.onkeydown = event => {
+    const next = { Home: tabs[0], End: tabs[1], ArrowLeft: tabs[1 - tabs.indexOf(tab)],
+      ArrowRight: tabs[1 - tabs.indexOf(tab)] }[event.key];
+    if (!next) return;
+    event.preventDefault();
+    activate(next);
+    next.focus();
   };
-  const index = destinations[event.key];
-  if (index === undefined) return;
-  event.preventDefault();
-  const { tab } = tabs[index];
-  activateScene(tab);
-  tab.focus();
+}
+document.addEventListener('visibilitychange', sync);
+window.addEventListener('pagehide', event => {
+  if (!event.persisted) { pipe?.dispose(); flow?.dispose(); }
 });
-
-metricButtons.forEach((button) => button.addEventListener('click', () => updateMetric(button.dataset.metric)));
-pipeReset.addEventListener('click', () => pipeView?.reset());
-flowReset.addEventListener('click', () => {
-  flowView?.reset();
-  select('#flow-reading-label').textContent = '상류 면 최대';
-  select('#flow-reading').replaceChildren(pressureRange[1] + ' ', makeText('small', 'Pa'));
-});
-play.addEventListener('click', () => {
-  playing = !playing;
-  updatePlayback();
-});
-document.addEventListener('visibilitychange', updatePlayback);
-reducedMotion.addEventListener('change', ({ matches }) => {
-  playing = !matches;
-  updatePlayback();
-});
-
-select('#flow-ticks').replaceChildren(...[0, 10, 20, 30, 40, 50].map((tick) => makeText('span', tick)));
-pipeView?.select(selected);
-updateMetric(metric);
-updatePlayback();

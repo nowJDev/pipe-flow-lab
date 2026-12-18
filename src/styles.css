@@ -16,16 +16,16 @@
 * { box-sizing: border-box; }
 html { scrollbar-gutter: stable; }
 body { margin: 0; }
-button { font: inherit; }
+button, input, select { font: inherit; }
 button:not(:disabled) { cursor: pointer; }
 button:disabled { opacity: 0.5; cursor: default; }
-:where(button, canvas):focus-visible { outline: 3px solid #18847b; outline-offset: 3px; }
+:where(button, canvas, input, select, [role="slider"]):focus-visible { outline: 3px solid #18847b; outline-offset: 3px; }
 [hidden] { display: none !important; }
 
 .workspace {
   width: min(100% - 64px, 1500px);
   margin: 0 auto;
-  padding: clamp(20px, 3.2vh, 38px) 0 14px;
+  padding: 17px 0 12px;
 }
 
 .masthead {
@@ -65,16 +65,11 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 h1 {
   margin: 0;
-  font: 650 clamp(2.5rem, 4.4vw, 4.1rem)/0.97 var(--display);
+  font: 650 clamp(2rem, 3vw, 3rem)/0.97 var(--display);
   letter-spacing: -0.055em;
 }
 
-.intro {
-  margin: 9px 0 0;
-  font-size: 0.91rem;
-  color: var(--quiet);
-  font-weight: 600;
-}
+.intro { display: none; }
 
 .data-label {
   margin: 0;
@@ -134,13 +129,18 @@ h1 {
   position: absolute;
   top: 12px;
   right: 12px;
+  left: 12px;
+  flex-wrap: wrap;
+  pointer-events: none;
   z-index: 2;
   display: flex;
   align-items: center;
   gap: 7px;
 }
 
-.viewport-actions button:focus-visible { outline-color: #a0e9dc; }
+.viewport-actions > * { pointer-events: auto; }
+.viewport-actions .reset { margin-left: auto; }
+.viewport-actions :focus-visible { outline-color: #a0e9dc; }
 
 .metric-switch {
   display: flex;
@@ -188,7 +188,7 @@ h1 {
   overflow: hidden;
   background: #101e29;
   color: #ecf7f5;
-  height: clamp(505px, calc(100dvh - 275px), 950px);
+  height: clamp(455px, calc(100dvh - 305px), 950px);
   border: 1px solid #233b49;
   border-radius: 8px;
 }
@@ -216,23 +216,12 @@ h1 {
 }
 
 .reset:not(:disabled):hover { background: #294555; }
-.inlet,
 .marker {
   position: absolute;
   color: #e3f9fb;
   z-index: 1;
   pointer-events: none;
 }
-
-.inlet {
-  top: 17px;
-  left: 16px;
-  font-size: 0.74rem;
-  font-weight: 700;
-  letter-spacing: -0.05em;
-}
-
-.inlet span { margin-left: 6px; color: #84e0dd; font-size: 1.03rem; }
 
 .marker {
   white-space: nowrap;
@@ -268,7 +257,7 @@ h1 {
 
 .panel-details {
   display: grid;
-  grid-template-columns: minmax(140px, 1fr) minmax(0, 2.1fr);
+  grid-template-columns: minmax(150px, 1fr) auto minmax(340px, auto);
   align-items: center;
   gap: 20px;
   padding: 11px 2px 12px;
@@ -301,64 +290,109 @@ h1 {
   color: #405553;
 }
 
-.measurements {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 5px;
-}
-
-.measurements button {
-  display: grid;
-  justify-items: start;
-  align-content: center;
-  gap: 6px;
-  background: #edf2ee;
-  border: 1px solid #dae5de;
+select, form button, .telemetry button {
+  padding: 7px 11px;
+  border: 1px solid #55737a;
+  background: #153038;
+  color: #eefffd;
   border-radius: 6px;
-  min-height: 58px;
-  padding: 6px 7px;
-  color: #39524e;
-}
-
-.measurements button:hover { border-color: #84aa9e; }
-
-.measurements button[aria-pressed="true"] {
-  color: #214b41;
-  border-color: #559383;
-  background: #dcf0e7;
-}
-
-.measurements span { font-size: 0.64rem; text-align: left; font-weight: 700; }
-.measurements strong, .flow-reading strong {
-  color: #1b3933;
-  font: 750 0.85rem var(--technical);
-  white-space: nowrap;
-}
-
-.flow-summary {
-  display: flex;
-  align-items: stretch;
-  gap: 7px;
-  color: #39524e;
-}
-
-.flow-reading, .flow-key {
-  display: flex;
-  align-items: center;
-  padding: 6px 10px;
-  gap: 8px;
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   font-weight: 700;
-  background: #edf2ee;
-  border: 1px solid #dae5de;
-  border-radius: 6px;
-  min-height: 58px;
+  min-height: 36px;
 }
-
-.flow-reading { flex: 1; justify-content: space-between; }
-.flow-reading small { font-size: 0.73rem; }
-.flow-key span { width: 14px; height: 2px; background: #388a91; }
-
+select { cursor: pointer; }
+form button { background: #1b5349; border-color: #1b5349; }
+form button:hover { background: #28675b; }
+.readings, form, .telemetry, .wind label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  font-weight: bold;
+}
+.readings > div {
+  border-left: 1px solid #ced9d1;
+  padding-inline: 14px;
+  color: #526663;
+}
+.readings strong {
+  display: block;
+  margin-top: 5px;
+  font: 700 0.95rem var(--technical);
+  min-width: 83px;
+  color: var(--ink);
+}
+form { justify-content: flex-end; color: #355650; align-items: end; }
+form label { display: grid; gap: 4px; }
+input {
+  width: 105px;
+  padding: 6px 7px;
+  min-height: 36px;
+  border: 1px solid #bacdc4;
+  border-radius: 5px;
+  background: #f2f6f3;
+  color: var(--ink);
+  font: 700 0.85rem var(--technical);
+}
+.telemetry {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  right: 12px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  color: #d5eaed;
+  background: #0d1c27e8;
+  border-radius: 8px;
+  padding: 7px 9px;
+  border: 1px solid #345361;
+}
+#pipe-time, #iterations { font: 0.8rem var(--technical); color: #8be5da; }
+progress { width: 90px; accent-color: #56d5bc; }
+.diagnostics { font-size: 0.73rem; line-height: 1.9; color: #45655d; text-align: right; }
+.wind {
+  position: absolute;
+  top: 70px;
+  left: 14px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 9px;
+  background: #10242eef;
+  border: 1px solid #365765;
+}
+.wind label { gap: 4px; }
+.wind input { width: 65px; min-height: 30px; }
+#compass {
+  position: relative;
+  width: 100px;
+  aspect-ratio: 1;
+  color: #cfe4e6;
+  font: 700 0.75rem var(--technical);
+  border-radius: 50%;
+  border: 1px solid #71929c;
+  background: radial-gradient(circle, #132e3a 64%, transparent 65%), repeating-conic-gradient(#60828a 0deg 1deg, transparent 1deg 15deg);
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+#compass:active { cursor: grabbing; }
+#compass span, #compass i { position: absolute; transform: translate(-50%, -50%); }
+#compass span:nth-child(1) { left: 50%; top: 14%; }
+#compass span:nth-child(2) { left: 86%; top: 50%; }
+#compass span:nth-child(3) { left: 50%; top: 86%; }
+#compass span:nth-child(4) { left: 14%; top: 50%; }
+#compass i {
+  left: 50%;
+  top: 50%;
+  width: 16%;
+  height: 56%;
+  background: linear-gradient(#68ebd2 50%, #7e9fa9 50%);
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  transform: translate(-50%, -50%) rotate(var(--angle, 270deg));
+}
 .controls-help {
   display: flex;
   justify-content: space-between;
@@ -373,33 +407,34 @@ h1 {
 .controls-help strong { color: #284842; font-weight: 800; }
 .controls-help strong:not(:first-child) { margin-left: 10px; }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 @media (max-width: 960px) {
   .workspace { width: calc(100% - 40px); }
   .viewport { height: clamp(420px, 60dvh, 700px); }
 }
 
-@media (max-width: 740px) {
+@media (max-width: 900px) {
   .panel-details { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  form { justify-content: start; }
+  .diagnostics { text-align: left; }
 }
 
 @media (max-width: 520px) {
   .workspace { width: calc(100% - 24px); }
   .masthead { flex-wrap: wrap; align-items: start; gap: 10px; padding-bottom: 13px; }
-  .intro { font-size: 0.78rem; line-height: 1.55; }
   .scene-tabs button { flex: 1; padding-inline: 8px; }
   .panel { padding: 7px 7px 0; }
   .viewport-actions { top: 8px; right: 8px; gap: 5px; }
-  .inlet { top: 12px; left: 10px; }
+  .data-label { display: none; }
   .panel-details { padding-inline: 1px; }
-  .measurements { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .measurements button { min-height: 49px; }
+  .viewport-actions { left: 8px; }
+  .viewport-actions button, select { padding-inline: 7px; font-size: 0.7rem; }
+  .telemetry { font-size: 0.68rem; gap: 5px; left: 7px; bottom: 7px; }
+  .telemetry button { padding-inline: 6px; font-size: 0.68rem; min-height: 30px; }
+  .wind { top: 58px; left: 7px; padding: 5px; }
+  #compass { width: 74px; }
+  .wind label { font-size: 0.66rem; }
+  .wind input { width: 53px; padding: 2px; }
+  form { gap: 5px; }
+  input { width: 80px; }
+  progress { width: 54px; }
 }

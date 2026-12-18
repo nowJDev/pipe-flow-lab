@@ -12,11 +12,11 @@
     <main class="workspace">
       <header class="masthead">
         <div>
-          <p class="identity"><span class="brand-mark" aria-hidden="true"></span> THREE.JS VISUALIZATION LAB</p>
+          <p class="identity"><span class="brand-mark" aria-hidden="true"></span> THREE.JS SIMULATION LAB</p>
           <h1>Pipe Flow Lab</h1>
           <p class="intro">배관의 온도·압력과 설비 주변 공기 흐름을 살펴봅니다.</p>
         </div>
-        <p class="data-label"><span aria-hidden="true"></span> 샘플 데이터</p>
+        <p class="data-label"><span aria-hidden="true"></span> 브라우저 실시간 계산</p>
       </header>
 
       <div class="scene-tabs" role="tablist" aria-label="3D 장면">
@@ -27,14 +27,26 @@
         <section class="panel" id="pipe-panel" role="tabpanel" aria-labelledby="pipe-tab">
           <div class="viewport" id="pipe-view" data-camera-label="배관 3D 카메라">
             <div class="viewport-actions">
+              <select id="preset" aria-label="배관 형상">
+                <option value="straight">일자 배관</option>
+                <option value="elbow" selected>꺾인 배관</option>
+                <option value="coil">코일 배관</option>
+              </select>
               <div class="metric-switch" role="group" aria-label="배관 표시 값">
                 <button type="button" data-metric="temperature" aria-pressed="true">온도</button>
-                <button type="button" data-metric="pressure" aria-pressed="false">압력</button>
+                <button type="button" data-metric="pressureDemo" aria-pressed="false">압력 분포 예제</button>
               </div>
               <button class="reset" id="pipe-reset" type="button" aria-label="배관 시점 초기화">시점 초기화</button>
             </div>
             <p class="view-error" hidden>이 환경에서는 3D 화면을 열 수 없습니다.</p>
             <span class="marker" id="pipe-marker" aria-hidden="true" hidden></span>
+            <div class="telemetry">
+              <span id="pipe-status" role="status"></span>
+              <button id="pipe-retry" hidden>다시 계산</button>
+              <span id="pipe-time"></span>
+              <button id="pipe-play" class="reset">일시정지</button>
+              <button id="clear" class="reset">소스 초기화</button>
+            </div>
           </div>
           <div class="panel-details">
             <div class="legend" aria-label="배관 색상 범례">
@@ -42,32 +54,60 @@
               <div class="legend-scale"></div>
               <div class="legend-ticks" id="pipe-ticks"></div>
             </div>
-            <div class="measurements" id="segments" role="group" aria-label="배관 구간"></div>
-            <p class="sr-only" id="pipe-reading" aria-live="polite"></p>
+            <div class="readings">
+              <div>소스 최대값 <strong id="pipe-reading" aria-live="polite"></strong></div>
+              <div id="probe">조회 지점 <strong id="probe-value"></strong></div>
+            </div>
+            <form id="coordinates">
+              <label>길이 (%) <input type="number" id="length" min="0" max="100" step="any" required value="50"></label>
+              <label>둘레 (°) <input type="number" id="angle" min="0" max="359.999999" step="any" required value="90"></label>
+              <button>소스 적용</button>
+            </form>
           </div>
         </section>
 
         <section class="panel" id="flow-panel" role="tabpanel" aria-labelledby="flow-tab" hidden>
           <div class="viewport" id="flow-view" data-camera-label="설비 3D 카메라">
             <div class="viewport-actions">
+              <select id="model" aria-label="설비 형상">
+                <option value="sphere">구체</option>
+                <option value="cube">큐브</option>
+                <option value="cylinder">원통</option>
+                <option value="pipe">파이프</option>
+                <option value="cone">원뿔</option>
+                <option value="car">자동차</option>
+                <option value="plane">비행기</option>
+              </select>
               <button class="play-button" id="flow-play" type="button"></button>
               <button class="reset" id="flow-reset" type="button" aria-label="설비 시점 초기화">시점 초기화</button>
             </div>
             <p class="view-error" hidden>이 환경에서는 3D 화면을 열 수 없습니다.</p>
-            <span class="inlet">공기 유입 <span aria-hidden="true">→</span></span>
+            <div class="wind">
+              <div id="compass" role="slider" tabindex="0" aria-label="바람이 불어오는 방향" aria-valuemin="0" aria-valuemax="359" aria-valuenow="270">
+                <span>N</span><span>E</span><span>S</span><span>W</span><i></i>
+              </div>
+              <label>유입 <input type="number" id="degrees" value="270" step="1" aria-label="유입 방위각">°</label>
+            </div>
+            <div class="telemetry">
+              <span id="flow-status" role="status"></span>
+              <button id="flow-retry" hidden>다시 계산</button>
+              <progress id="progress" value="0" max="1800" aria-label="유동 계산 진행도"></progress>
+              <span id="iterations"></span>
+            </div>
           </div>
           <div class="panel-details">
-            <div class="legend" aria-label="설비 표면 압력 색상 범례">
-              <div class="legend-title">표면 압력 <span>Pa</span></div>
+            <div class="legend" aria-label="설비 표면 압력계수 색상 범례">
+              <div class="legend-title">표면 압력계수 <span>Cp</span></div>
               <div class="legend-scale"></div>
-              <div class="legend-ticks" id="flow-ticks"></div>
+              <div class="legend-ticks"><span>−2</span><span>−1</span><span>0</span><span>1</span><span>2</span></div>
             </div>
-            <div class="flow-summary">
-              <div class="flow-reading" aria-live="polite">
-                <span id="flow-reading-label">상류 면 최대</span>
-                <strong id="flow-reading">50 <small>Pa</small></strong>
-              </div>
-              <div class="flow-key"><span aria-hidden="true"></span> 유선과 흐름 방향</div>
+            <div class="readings">
+              <div>선택 지점 <strong id="flow-reading" aria-live="polite">표면 클릭</strong></div>
+              <div>유효 표면 <strong id="coverage">—</strong></div>
+            </div>
+            <div class="diagnostics">
+              <div>CPU · 48 × 32 × 32 · Re 30 <span id="condition"></span></div>
+              <div id="quality"></div>
             </div>
           </div>
         </section>
