@@ -19,17 +19,20 @@
         <p class="data-label"><span aria-hidden="true"></span> 샘플 데이터</p>
       </header>
 
-      <div class="panels">
-        <section class="panel" aria-labelledby="pipe-title">
-          <header class="panel-header">
-            <h2 id="pipe-title">배관 온도·압력</h2>
-            <div class="metric-switch" role="group" aria-label="배관 표시 값">
-              <button type="button" data-metric="temperature" aria-pressed="true">온도</button>
-              <button type="button" data-metric="pressure" aria-pressed="false">압력</button>
-            </div>
-          </header>
+      <div class="scene-tabs" role="tablist" aria-label="3D 장면">
+        <button type="button" id="pipe-tab" role="tab" aria-selected="true" aria-controls="pipe-panel">배관 온도·압력</button>
+        <button type="button" id="flow-tab" role="tab" aria-selected="false" aria-controls="flow-panel" tabindex="-1">설비 주변 유동</button>
+      </div>
+      <div class="scene-panels">
+        <section class="panel" id="pipe-panel" role="tabpanel" aria-labelledby="pipe-tab">
           <div class="viewport" id="pipe-view" data-camera-label="배관 3D 카메라">
-            <button class="reset" id="pipe-reset" type="button" aria-label="배관 시점 초기화">시점 초기화</button>
+            <div class="viewport-actions">
+              <div class="metric-switch" role="group" aria-label="배관 표시 값">
+                <button type="button" data-metric="temperature" aria-pressed="true">온도</button>
+                <button type="button" data-metric="pressure" aria-pressed="false">압력</button>
+              </div>
+              <button class="reset" id="pipe-reset" type="button" aria-label="배관 시점 초기화">시점 초기화</button>
+            </div>
             <p class="view-error" hidden>이 환경에서는 3D 화면을 열 수 없습니다.</p>
             <span class="marker" id="pipe-marker" aria-hidden="true" hidden></span>
           </div>
@@ -44,13 +47,12 @@
           </div>
         </section>
 
-        <section class="panel" aria-labelledby="flow-title">
-          <header class="panel-header">
-            <h2 id="flow-title">설비 주변 유동</h2>
-            <button class="play-button" id="flow-play" type="button"></button>
-          </header>
+        <section class="panel" id="flow-panel" role="tabpanel" aria-labelledby="flow-tab" hidden>
           <div class="viewport" id="flow-view" data-camera-label="설비 3D 카메라">
-            <button class="reset" id="flow-reset" type="button" aria-label="설비 시점 초기화">시점 초기화</button>
+            <div class="viewport-actions">
+              <button class="play-button" id="flow-play" type="button"></button>
+              <button class="reset" id="flow-reset" type="button" aria-label="설비 시점 초기화">시점 초기화</button>
+            </div>
             <p class="view-error" hidden>이 환경에서는 3D 화면을 열 수 없습니다.</p>
             <span class="inlet">공기 유입 <span aria-hidden="true">→</span></span>
           </div>

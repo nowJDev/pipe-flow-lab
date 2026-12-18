@@ -1,4 +1,4 @@
-/* 두 3D 장면, 계측 범례와 상태 패널의 반응형 레이아웃을 정의한다. */
+/* 장면 탭과 각 3D 뷰, 계측 패널의 반응형 레이아웃을 정의한다. */
 :root {
   color-scheme: light;
   font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
@@ -14,6 +14,7 @@
 }
 
 * { box-sizing: border-box; }
+html { scrollbar-gutter: stable; }
 body { margin: 0; }
 button { font: inherit; }
 button:not(:disabled) { cursor: pointer; }
@@ -22,9 +23,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 [hidden] { display: none !important; }
 
 .workspace {
-  width: min(100% - 80px, 1456px);
+  width: min(100% - 64px, 1500px);
   margin: 0 auto;
-  padding: clamp(36px, 6vh, 76px) 0 30px;
+  padding: clamp(20px, 3.2vh, 38px) 0 14px;
 }
 
 .masthead {
@@ -32,14 +33,14 @@ button:disabled { opacity: 0.5; cursor: default; }
   justify-content: space-between;
   align-items: end;
   gap: 20px;
-  padding-bottom: 28px;
+  padding-bottom: 18px;
 }
 
 .identity {
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  margin: 0 0 13px;
+  margin: 0 0 8px;
   color: #395750;
   font: 700 0.68rem/1 var(--technical);
   letter-spacing: 0.12em;
@@ -64,12 +65,12 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 h1 {
   margin: 0;
-  font: 650 clamp(2.8rem, 5.4vw, 5rem)/0.97 var(--display);
+  font: 650 clamp(2.5rem, 4.4vw, 4.1rem)/0.97 var(--display);
   letter-spacing: -0.055em;
 }
 
 .intro {
-  margin: 14px 0 0;
+  margin: 9px 0 0;
   font-size: 0.91rem;
   color: var(--quiet);
   font-weight: 600;
@@ -92,36 +93,54 @@ h1 {
 
 .data-label span { width: 7px; height: 7px; border-radius: 50%; background: #398a70; }
 
-.panels {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: stretch;
-  gap: 18px;
+.scene-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 0 7px;
+}
+
+.scene-tabs button {
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--quiet);
+  padding: 6px 17px;
+  min-height: 42px;
+  font-size: 0.87rem;
+  font-weight: 750;
+}
+
+.scene-tabs button:hover {
+  background: #e1e8e3;
+  color: var(--ink);
+}
+
+.scene-tabs button[aria-selected="true"] {
+  color: #f6fdf7;
+  background: #1b423a;
+  border-color: #153932;
 }
 
 .panel {
   background: var(--paper);
   border: 1px solid var(--edge);
   border-radius: 14px;
-  padding: 0 14px;
+  padding: 10px 10px 0;
   min-width: 0;
   box-shadow: 0 10px 28px #233d3010;
 }
 
-.panel-header {
+.viewport-actions {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  min-height: 65px;
-  gap: 10px;
-  padding: 9px 4px;
+  gap: 7px;
 }
 
-h2 {
-  margin: 0;
-  font-size: clamp(1rem, 1.5vw, 1.22rem);
-  letter-spacing: -0.055em;
-}
+.viewport-actions button:focus-visible { outline-color: #a0e9dc; }
 
 .metric-switch {
   display: flex;
@@ -169,7 +188,7 @@ h2 {
   overflow: hidden;
   background: #101e29;
   color: #ecf7f5;
-  height: clamp(278px, 31vw, 450px);
+  height: clamp(505px, calc(100dvh - 275px), 950px);
   border: 1px solid #233b49;
   border-radius: 8px;
 }
@@ -186,10 +205,6 @@ h2 {
 .viewport canvas:focus-visible { outline-offset: -4px; outline-color: #9cebdb; }
 
 .reset {
-  position: absolute;
-  z-index: 1;
-  top: 12px;
-  right: 12px;
   min-height: 34px;
   padding: 6px 10px;
   border: 1px solid #5e7884;
@@ -201,7 +216,6 @@ h2 {
 }
 
 .reset:not(:disabled):hover { background: #294555; }
-.reset:focus-visible { outline-color: #a0e9dc; }
 .inlet,
 .marker {
   position: absolute;
@@ -252,7 +266,13 @@ h2 {
   text-align: center;
 }
 
-.panel-details { padding: 15px 3px 16px; }
+.panel-details {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(0, 2.1fr);
+  align-items: center;
+  gap: 20px;
+  padding: 11px 2px 12px;
+}
 
 .legend-title {
   color: var(--ink);
@@ -285,7 +305,6 @@ h2 {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 5px;
-  margin-top: 15px;
 }
 
 .measurements button {
@@ -320,7 +339,6 @@ h2 {
   display: flex;
   align-items: stretch;
   gap: 7px;
-  margin-top: 15px;
   color: #39524e;
 }
 
@@ -365,17 +383,22 @@ h2 {
 }
 
 @media (max-width: 960px) {
-  .workspace { width: min(100% - 40px, 748px); }
-  .panels { grid-template-columns: minmax(0, 1fr); }
-  .viewport { height: clamp(270px, 58vw, 405px); }
+  .workspace { width: calc(100% - 40px); }
+  .viewport { height: clamp(420px, 60dvh, 700px); }
+}
+
+@media (max-width: 740px) {
+  .panel-details { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
 
 @media (max-width: 520px) {
-  .workspace { width: calc(100% - 24px); padding-top: 24px; }
-  .masthead { flex-wrap: wrap; align-items: start; gap: 11px; padding-bottom: 17px; }
-  .intro { font-size: 0.78rem; line-height: 1.55; margin-top: 9px; }
-  .panel { padding: 0 8px; }
-  .panel-header { min-height: 58px; }
+  .workspace { width: calc(100% - 24px); }
+  .masthead { flex-wrap: wrap; align-items: start; gap: 10px; padding-bottom: 13px; }
+  .intro { font-size: 0.78rem; line-height: 1.55; }
+  .scene-tabs button { flex: 1; padding-inline: 8px; }
+  .panel { padding: 7px 7px 0; }
+  .viewport-actions { top: 8px; right: 8px; gap: 5px; }
+  .inlet { top: 12px; left: 10px; }
   .panel-details { padding-inline: 1px; }
   .measurements { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .measurements button { min-height: 49px; }

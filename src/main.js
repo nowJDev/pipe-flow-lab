@@ -1,4 +1,4 @@
-// 배관 계측값, 유선 재생과 카메라 조작을 화면 컨트롤에 연결한다.
+// 장면 탭과 배관 계측값, 유선 재생 및 카메라 조작을 연결한다.
 import './styles.css';
 import { metrics, palette, pressureRange, reading, segments } from './demo-data.js';
 import { createFlowView, createPipeView } from './scenes.js';
@@ -10,6 +10,13 @@ const pipeMarker = select('#pipe-marker');
 const pipeReset = select('#pipe-reset');
 const flowReset = select('#flow-reset');
 const play = select('#flow-play');
+const tabList = select('.scene-tabs');
+const tabs = [...tabList.querySelectorAll('[role="tab"]')].map((tab) => ({
+  tab,
+  panel: document.getElementById(tab.getAttribute('aria-controls')),
+}));
+const flowPanel = select('#flow-panel');
+let flowView;
 const metricButtons = [...document.querySelectorAll('[data-metric]')];
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let metric = 'temperature';
@@ -38,10 +45,23 @@ function selectSegment(segment) {
 }
 
 const pipeView = createViewer(pipeContainer, [pipeReset], () => createPipeView(pipeContainer, pipeMarker, selectSegment));
-const flowView = createViewer(flowContainer, [flowReset, play], () => createFlowView(flowContainer, (value) => {
+function selectFlowPressure(value) {
   select('#flow-reading-label').textContent = '선택 지점';
   select('#flow-reading').replaceChildren(value.toFixed(1) + ' ', makeText('small', 'Pa'));
-}));
+}
+
+function activateScene(activeTab) {
+  for (const { tab, panel } of tabs) {
+    const selected = tab === activeTab;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
+  }
+  if (!flowPanel.hidden && !flowView && !play.disabled) {
+    flowView = createViewer(flowContainer, [flowReset, play], () => createFlowView(flowContainer, selectFlowPressure));
+  }
+  updatePlayback();
+}
 
 function makeText(tag, text) {
   const element = document.createElement(tag);
@@ -85,8 +105,29 @@ function updateMetric(nextMetric) {
 function updatePlayback() {
   play.textContent = playing ? '일시정지' : '재생';
   play.setAttribute('aria-label', playing ? '유선 일시정지' : '유선 재생');
-  flowView?.setPlaying(playing && !document.hidden);
+  flowView?.setPlaying(playing && !flowPanel.hidden && !document.hidden);
 }
+
+for (const { tab } of tabs) {
+  tab.addEventListener('click', () => activateScene(tab));
+}
+
+tabList.addEventListener('keydown', (event) => {
+  const current = tabs.findIndex(({ tab }) => tab === event.target);
+  if (current < 0) return;
+  const destinations = {
+    ArrowLeft: (current + tabs.length - 1) % tabs.length,
+    ArrowRight: (current + 1) % tabs.length,
+    Home: 0,
+    End: tabs.length - 1,
+  };
+  const index = destinations[event.key];
+  if (index === undefined) return;
+  event.preventDefault();
+  const { tab } = tabs[index];
+  activateScene(tab);
+  tab.focus();
+});
 
 metricButtons.forEach((button) => button.addEventListener('click', () => updateMetric(button.dataset.metric)));
 pipeReset.addEventListener('click', () => pipeView?.reset());
