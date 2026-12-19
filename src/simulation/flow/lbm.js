@@ -14,9 +14,19 @@ function equilibrium(i, rho, x, y, z) {
   return weights[i] * rho * (1 + 3 * dot + 4.5 * dot * dot - 1.5 * (x*x + y*y + z*z));
 }
 
+const fraction = q => q < 0.5 ? 2*q : 0.5/q;
+
+export function reflect(q, outgoing, returning, behind) {
+  const other = q < 0.5 ? behind ?? outgoing : returning;
+  return other + fraction(q) * (outgoing-other);
+}
+
 // 형상과 각도가 고정된 동안 각 방향에서 읽을 분포 인덱스도 같다.
-export function planLinks({ size, nx, ny, nz, solid, index }, gpu = false) {
-  const links = gpu ? new Uint32Array(size * 19).fill(0xffffffff) : new Int32Array(size * 19);
+export function planLinks({ size, nx, ny, nz, solid, index, boundary }, gpu = false, compact = false) {
+  const links = gpu ? new Uint32Array(compact ? size : size * 19).fill(0xffffffff) : new Int32Array(size * 19);
+  const exceptions = [];
+  const row = new Uint32Array(19);
+  const wall = [];
   const cells = [];
   const ends = [];
   const mirror = [0,1,2,3].map(mask => directions.map(([a,b,c]) =>
@@ -28,23 +38,74 @@ export function planLinks({ size, nx, ny, nz, solid, index }, gpu = false) {
         const k = index(x, y, z);
         if (solid[k]) continue;
         if (!gpu) cells.push(k);
+        let special = y===0 || y===ny-1 || z===0 || z===nz-1;
         for (let i = 0; i < 19; i++) {
           const a = y - cy[i], b = z - cz[i];
           const flipY = a < 0 || a >= ny, flipZ = b < 0 || b >= nz;
           const src = index(x - cx[i], flipY ? y : a, flipZ ? z : b);
           const dir = mirror[Number(flipY) + 2 * Number(flipZ)][i];
-          if (gpu) links[i * size + k] = solid[src] ? opposite[i] * size + k : dir * size + src;
+          if (boundary && i) {
+            const out = opposite[i];
+            const q = boundary.distance(k,out);
+            if (q) {
+              const back = k + cx[i] + nx*(cy[i] + ny*cz[i]);
+              const addr = (cell,j) => gpu ? j*size+cell : cell*19+j;
+              const loc = wall.length;
+              wall.push(addr(k,out),q<0.5 ? addr(back,out) : addr(k,i),fraction(q));
+              special = true;
+              if (compact) row[i] = 0x80000000 + loc;
+              else links[addr(k,i)] = gpu ? 0x80000000 + links.length + loc : ~loc;
+              continue;
+            }
+            if (solid[src]) throw Error('고체 경계 교점 누락 · '+k+'/'+out);
+          }
+          if (gpu) {
+            if (solid[src]) special = true;
+            const id = solid[src] ? opposite[i]*size+k : dir*size+src;
+            if (compact) row[i] = id;
+            else links[i*size+k] = id;
+          }
           else links[19 * k + i] = solid[src] ? 19 * k + opposite[i] : 19 * src + dir;
+        }
+        if (compact) {
+          links[k] = special ? size+exceptions.length : 0;
+          if (special) exceptions.push(...row);
         }
       }
     }
   }
-  return { links, cells: Int32Array.from(cells), ends };
+  if (compact) {
+    const start = size+exceptions.length;
+    const packed = new Uint32Array(start+wall.length);
+    packed.set(links);
+    for (let i=0;i<exceptions.length;i++) {
+      const e=exceptions[i];
+      packed[size+i] = e>=0x80000000 ? e+start : e;
+    }
+    encodeWalls(packed,start,wall);
+    return {links:packed,ends};
+  }
+  if (gpu && wall.length) {
+    const packed = new Uint32Array(links.length+wall.length);
+    packed.set(links);
+    encodeWalls(packed,links.length,wall);
+    return {links:packed,ends};
+  }
+  return { links, cells: Int32Array.from(cells), ends, wall:Float64Array.from(wall) };
+}
+
+export function encodeWalls(packed,offset,wall) {
+  const f = new Float32Array(packed.buffer);
+  for (let j=0;j<wall.length;j+=3) {
+    packed[offset+j]=wall[j];
+    packed[offset+j+1]=wall[j+1];
+    f[offset+j+2]=wall[j+2];
+  }
 }
 
 export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
   const { size, solid, D } = grid;
-  const { links, cells, ends } = planLinks(grid);
+  const { links, cells, ends, wall } = planLinks(grid);
   const rho = new Float64Array(size).fill(1);
   const velocity = new Float64Array(3 * size);
   let input = new Float32Array(19 * size);
@@ -85,7 +146,13 @@ export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
       const base = 19 * k;
       let r = 0;
       for (let i = 0; i < 19; i++) {
-        f[i] = input[links[base+i]];
+        const idx = links[base+i];
+        if (idx >= 0) f[i] = input[idx];
+        else {
+          const j = ~idx;
+          const other = input[wall[j+1]];
+          f[i] = other + wall[j+2]*(input[wall[j]]-other);
+        }
         r += f[i];
       }
       if (!(r > 0 && Number.isFinite(r))) throw Error('격자 밀도가 유효 범위를 벗어났습니다.');

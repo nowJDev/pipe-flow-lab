@@ -13,15 +13,16 @@ export function wind(degrees) {
   };
 }
 
-export function domain(key, degrees, D = 8) {
+export function domain(key, degrees, D = 8, patch) {
   const basis = wind(degrees);
-  const nx = 6 * D, ny = 4 * D, nz = 4 * D;
+  const [nx,ny,nz] = patch?.dims ?? [6*D,4*D,4*D];
+  const offset = patch?.offset ?? [0,0,0];
   const index = (x, y, z) => x + nx * (y + ny * z);
   const size = nx * ny * nz;
   const solid = new Uint8Array(size);
   const center = 2 * D - 0.5;
-  const world = (x, y, z) => basis.world((x - center) / D, (y - center) / D, (z - center) / D);
-  const local = (x, y, z) => basis.local(x, y, z).map(v => v * D + center);
+  const world = (x, y, z) => basis.world((x + offset[0] - center) / D, (y + offset[1] - center) / D, (z + offset[2] - center) / D);
+  const local = (x, y, z) => basis.local(x, y, z).map((v,i) => v * D + center - offset[i]);
   const inside = (x, y, z) => x >= 0 && x < nx && y >= 0 && y < ny && z >= 0 && z < nz;
   const fluid = p => {
     const cell = p.map(Math.round);
@@ -31,7 +32,7 @@ export function domain(key, degrees, D = 8) {
   // 날개와 동체가 두 셀 사이로 사라지는 것을 줄이기 위해 두께 방향에만 여유를 준다.
   const margin = key === 'plane' ? 0.42 / D : 0;
   const counts = parts.map(() => 0);
-  for (let z = D; z < 3 * D; z++) {
+  if (parts.length) for (let z = D; z < 3 * D; z++) {
     for (let y = D; y < 3 * D; y++) {
       for (let x = D; x < 3 * D; x++) {
         const p = world(x, y, z);
@@ -49,5 +50,5 @@ export function domain(key, degrees, D = 8) {
       if (!fluid(local(i / D, 0, 0))) throw Error('파이프 통로의 격자 해상도가 부족합니다.');
     }
   }
-  return { D, nx, ny, nz, size, solid, thin: counts.includes(0) || margin > 0, basis, index, inside, fluid, world, local };
+  return { D, offset, angle:degrees, nx, ny, nz, size, solid, thin: counts.includes(0) || margin > 0, basis, index, inside, fluid, world, local };
 }

@@ -2,6 +2,7 @@
 import './styles.css';
 import { createFlowView, createPipeView } from './scenes.js';
 import { metrics, sample, fullDuration } from './simulation/pipe/solver.js';
+import { choices, geometryKey } from './simulation/flow/models.js';
 import { normalize } from './simulation/flow/domain.js';
 import { palette } from './simulation/palette.js';
 
@@ -275,7 +276,42 @@ function createFlow() {
   let jobId = 0, modelId, angle = 270, worker, snapshot, playing = !reducedMotion.matches;
   const play = $('flow-play');
   const backend = $('backend'), resolution = $('resolution'), finish = $('finish');
-  const labels = { cpu: 'CPU', basic: '기본', medium: '중간', high: '고급' };
+  const labels = { cpu: 'CPU', basic: '기본', medium: '중간', high: '고급', veryHigh: '매우 높음' };
+  const geometry = $('geometry'), parts = $('parts'), meshNote = $('mesh-note');
+  let rendered, vertices;
+  function show(enabled) {
+    const key = geometryKey(modelId,enabled);
+    if (key === rendered) return;
+    vertices = view.model(modelId,enabled);
+    rendered = key;
+    view.paint(!finish.hidden && finish.value === 'paint');
+  }
+  const selectedParts = () => Array.from(parts.querySelectorAll('input:checked'),el=>el.value);
+  function describe(data) {
+    show(data.appliedGeometry==='detail' ? selectedParts() : undefined);
+    const labels = choices[modelId];
+    const text = [];
+    if (data.counts) {
+      text.push(data.appliedGrid==='local' ? '국소 '+data.minD+'→'+data.maxD+'셀' : '균일 '+data.maxD+'셀',
+        '상세 경계 '+data.boundaryLinks+'개', '중간점 대체 '+data.fallbackLinks+'개 ('+(100*data.fallbackLinks/data.boundaryLinks).toFixed(1)+'%)');
+      for (const [key,value] of Object.entries(data.counts)) {
+        if (labels[key]) text.push(labels[key]+' '+value);
+      }
+      if (data.unresolvedIds.length) {
+        const missing=data.unresolvedIds.map(id=>{
+          const key=id.replace(/\d+$/,'');
+          return (labels[key] ?? '외피')+' '+(Number(id.slice(key.length))+1);
+        });
+        text.push('교점 없음 · '+missing.join(', '));
+      }
+      const info = Object.entries(data.hitsById).map(([id,n])=>id+' '+n);
+      if (data.allocatedBytes) info.unshift('GPU '+(data.allocatedBytes/2**20).toFixed(1)+' MiB');
+      if (data.blockCounts) for (const g of data.blockCounts) info.push(g.D+'셀 활성 '+g.active+' / '+g.allocated);
+      meshNote.title = info.join(' · ');
+    } else text.push('기존 외피');
+    if (!data.counts && data.unresolvedParts.length) text.push('격자 해상도 부족으로 제외한 부품 '+data.unresolvedParts.map(p=>labels[p]).join(', '));
+    meshNote.textContent = text.join(' · ');
+  }
   const cacheKey = 'pipe-flow-lab.performance';
   let profile, blocked = '';
   try { profile = JSON.parse(localStorage.getItem(cacheKey)); } catch { /* 메모리만 사용 */ }
@@ -288,9 +324,12 @@ function createFlow() {
   }
   function options(note) {
     const cpu = backend.value === 'cpu';
+    const local = !parts.hidden && $('grid').value!=='uniform';
+    $('grid').disabled = cpu || Boolean(blocked);
+    resolution.disabled = local && !cpu && !blocked;
     $('measure').disabled = cpu;
     for (const option of resolution.options) {
-      if (['medium', 'high'].includes(option.value)) option.disabled = cpu || Boolean(blocked);
+      if (['medium', 'high', 'veryHigh'].includes(option.value)) option.disabled = cpu || Boolean(blocked);
     }
     $('device-note').textContent = cpu ? 'CPU는 기본 품질로 계산합니다.' : note || '';
   }
@@ -327,6 +366,7 @@ function createFlow() {
       return;
     }
     if (data.type === 'selected') {
+      describe(data);
       const { nx, ny, nz } = data;
       if (data.invalidate) cache(null);
       else if (data.profile) cache(data.profile);
@@ -334,14 +374,16 @@ function createFlow() {
         cache(null);
         blocked = data.reason + ' 다시 측정으로 GPU를 재시도할 수 있습니다.';
       }
-      options(blocked || data.reason);
+      options(blocked || data.reason || (data.appliedGrid==='local' ? '국소 격자는 계산에 수십 초가 걸릴 수 있습니다.' : data.quality==='veryHigh' ? '24셀 계산은 3초 이상 걸릴 수 있습니다.' : ''));
       $('engine').textContent = (data.backend === 'cpu' ? 'CPU' : 'WebGPU') + ' · ' + labels[data.quality]
-        + ' · ' + [nx, ny, nz].join(' × ') + ' · ' + (nx*ny*nz).toLocaleString('ko-KR') + '셀';
+        + (data.appliedGrid==='local'?' · 국소 '+data.maxD+' · 활성 ':' · '+[nx,ny,nz].join(' × ')+' · ') + data.activeCells.toLocaleString('ko-KR') + '셀';
       $('progress').max = data.maxSteps;
       $('iterations').textContent = '0 / ' + data.maxSteps;
       $('flow-status').textContent = '유동 초기화 중';
       return;
     }
+    if (data.type === 'flowSnapshot' && (data.geometryKey!==rendered || data.Cp.length!==vertices
+        || data.surfaceValid.length!==vertices || data.lineOffsets.at(-1)*3>data.linePositions.length)) return;
     if (data.steps < $('progress').value) return;
     $('elapsed').textContent = (data.elapsedMs / 1000).toFixed(2) + ' s';
     $('progress').max = data.status === 'converged' ? data.steps : data.maxSteps;
@@ -362,7 +404,7 @@ function createFlow() {
     $('coverage').textContent = (100 * coverage).toFixed(1) + '%';
     $('coverage').title = '전체 ' + data.diagnostics.total + ' · 내부 ' + data.diagnostics.buried
       + ' · 노출 ' + data.diagnostics.exposed + ' · 유효 ' + data.diagnostics.valid;
-    $('quality').textContent = (modelId === 'plane' ? '얇은 단면 두께 보정 · ' : coverage < 0.85 || thin ? '해상도 낮음 · ' : '')
+    $('quality').textContent = (modelId === 'plane' && !data.diagnostics.counts ? '얇은 단면 두께 보정 · ' : coverage < 0.85 || thin ? '해상도 낮음 · ' : '')
       + '잔차 ' + data.residual.toExponential(1) + ' · 유량 차이 ' + (100 * data.fluxImbalance).toFixed(2)
       + '% · 색 포화 ' + saturated;
   }
@@ -377,9 +419,25 @@ function createFlow() {
     if (modelId !== id) {
       modelId = id;
       finish.hidden = !['car', 'plane'].includes(id);
-      view.model(id);
-      view.paint(!finish.hidden && finish.value === 'paint');
-    } else view.update(null);
+      $('geometry-label').hidden = finish.hidden;
+      parts.replaceChildren();
+      for (const [key,name] of Object.entries(choices[id] ?? {})) {
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        Object.assign(box,{type:'checkbox',value:key,checked:true});
+        label.append(box,name);
+        parts.append(label);
+      }
+    }
+    const detail = !finish.hidden && geometry.value === 'detail';
+    parts.hidden = !detail;
+    $('grid-label').hidden = !detail;
+    const local = detail && $('grid').value!=='uniform';
+    meshNote.hidden = finish.hidden;
+    meshNote.title = '';
+    meshNote.textContent = detail ? '삼각형 경계 준비 중' : '기존 외피';
+    show(detail ? selectedParts() : undefined);
+    view.update(null);
     options(blocked);
     sync();
     $('elapsed').textContent = '';
@@ -398,7 +456,9 @@ function createFlow() {
       worker.onmessage = message;
       worker.onerror = fail;
       worker.postMessage({ type: 'start', jobId, modelId, airFromDeg: angle, visible: visible(panel),
-        requestedBackend: backend.value, requestedQuality: resolution.value, cachedProfile: profile,
+        requestedGeometry:detail?'detail':'standard', enabledParts:selectedParts(),
+        requestedBackend: backend.value, requestedGrid:local?'local':'uniform',
+        maxD:local?Number($('grid').value):undefined, requestedQuality:local?'high':resolution.value, cachedProfile: profile,
         remeasure, recovery: Boolean(blocked) });
     } catch (error) { fail(error); }
   }
@@ -416,7 +476,7 @@ function createFlow() {
     if (blocked && backend.value === 'webgpu') retry();
     else start(angle, true);
   };
-  resolution.onchange = () => start(angle, true);
+  $('grid').onchange = parts.onchange = geometry.onchange = resolution.onchange = () => start(angle, true);
   finish.onchange = () => {
     view.paint(finish.value === 'paint');
     sync();

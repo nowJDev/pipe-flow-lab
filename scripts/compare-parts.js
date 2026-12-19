@@ -1,0 +1,79 @@
+// 개발 서버의 Chrome 콘솔에서 부품 유무와 격자 변경에 따른 표면 압력·후류 차이를 측정한다.
+import { domain } from '../src/simulation/flow/domain.js';
+import { buildParts, modelGeometry } from '../src/simulation/flow/models.js';
+import { meshIndex, buildBoundary } from '../src/simulation/flow/mesh-boundary.js';
+import { planBlocks, levelsAt } from '../src/simulation/flow/blocks.js';
+import { surface, interpolate } from '../src/simulation/flow/sample.js';
+import { settings } from '../src/simulation/flow/policy.js';
+import { connect, gpuLattice } from '../src/simulation/flow/webgpu.js';
+import { multigrid } from '../src/simulation/flow/multigrid.js';
+import { U } from '../src/simulation/flow/lbm.js';
+
+function compare(a,b) {
+  let count=0, sum=0, absolute=0, max=0;
+  for(let i=0;i<Math.min(a.length,b.length);i++){
+    if(!Number.isFinite(a[i])||!Number.isFinite(b[i])) continue;
+    const d=a[i]-b[i];
+    count++;
+    sum+=d;
+    absolute+=Math.abs(d);
+    max=Math.max(max,Math.abs(d));
+  }
+  if(!count) throw Error('공통 표본 없음');
+  return {count,mean:sum/count,mae:absolute/count,max};
+}
+
+function downstream(levels,center,dist) {
+  const blocks=levels.map(l=>l.grid);
+  const {basis}=blocks[0];
+  const result=[];
+  for(let i=-10;i<=10;i++) for(let j=-10;j<=10;j++) {
+    const point=basis.world(dist,i*.01,j*.01).map((v,k)=>v+center[k]);
+    const g=levelsAt(blocks,point);
+    const local=g.local(...point);
+    const value=g.fluid(local) && interpolate(g,levels[blocks.indexOf(g)].velocity,local,3);
+    result.push(value ? value[0]/U : NaN);
+  }
+  return result;
+}
+
+async function run(gpu,id,angle,maxD,parts,centers) {
+  const config=settings('high');
+  const grids=planBlocks(domain(null,angle,16),buildParts(id),maxD);
+  const b=buildBoundary(meshIndex(buildParts(id,parts)),grids.at(-1));
+  if(parts.some(p=>!b.counts[p])) throw Error('부품 경계 누락');
+  const sim=maxD===16 ? await gpuLattice(gpu,grids[0],config) : await multigrid(gpu,grids,config);
+  try {
+    let passes=0, first;
+    for(let n=0;n<2128;n+=16) {
+      const inspect=n%64===0;
+      const r=await sim.advance(n,n+16,inspect,n+16===2128);
+      if(!inspect) continue;
+      passes=n+16>=1344 && r.residual<=.001 && r.fluxImbalance<=.03 ? passes+1 : 0;
+      if(passes>=3) first??=n+16;
+    }
+    const {Cp,surfaceValid}=surface(sim,modelGeometry(id,parts));
+    return {first,links:b.counts,cp:Cp.map((v,i)=>surfaceValid[i]?v:NaN),
+      wake:centers.flatMap(c=>[.1,.25].map(d=>downstream(sim.levels??[sim],c,d)))};
+  } finally { sim.dispose(); }
+}
+
+export async function compareParts(id,angle,depths=[16,32,64,128]) {
+  const gpu=await connect();
+  try {
+    const accessory=id==='car'?'mirror':'pylon';
+    const centers=[-1,1].map(side=>id==='car'?[-.125,.078,side*.245]:[-.075,-.043,side*.16]);
+    const rows=[];
+    let previous;
+    for(const depth of depths) {
+      const a=await run(gpu,id,angle,depth,[accessory],centers);
+      const b=await run(gpu,id,angle,depth,[],centers);
+      const row={id,angle,depth,first:[a.first,b.first],links:a.links[accessory],
+        pressure:compare(a.cp,b.cp),wake:a.wake.map((v,i)=>compare(v,b.wake[i])),
+        resolution:previous && compare(a.cp,previous.cp)};
+      rows.push(row);
+      previous=a;
+    }
+    return rows;
+  } finally { gpu.device.destroy(); }
+}

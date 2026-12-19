@@ -16,6 +16,7 @@ if errorlevel 1 goto missing_node
 
 if not exist "node_modules\.bin\vite.cmd" goto install
 if not exist "node_modules\three\package.json" goto install
+if not exist "node_modules\three-mesh-bvh\package.json" goto install
 goto launch
 
 :install

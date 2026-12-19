@@ -352,8 +352,11 @@ export function createFlowView(container, read) {
     container.classList.toggle('vehicle', home.orbit);
     view.render();
   }
-  function model(id) {
-    selected = null;
+  function model(id, enabled) {
+    const changed = modelId !== id;
+    if (changed) selected = null;
+    const prev = selected && mesh.geometry.userData.ranges.find(
+      r => selected.faceIndex>=r.first && selected.faceIndex<r.first+r.count);
     modelId = id;
     home.orbit = id === 'car' || id === 'plane';
     arrow.scale.setScalar(home.orbit ? 0.43 : 1);
@@ -361,16 +364,26 @@ export function createFlowView(container, read) {
       group.remove(trim);
       trim.children.forEach(part => { part.geometry.dispose(); part.material.dispose(); });
     }
-    trim = details(id);
+    trim = details(id,enabled);
     group.add(trim);
     Object.assign(home, id === 'car' ? { width: 6.1, height: 3.35, position: [-0.76, 0.36, 1] }
       : id === 'plane' ? { width: 6.25, height: 3.6, position: [-0.84, 0.77, 1] } : standard);
     mesh.geometry.dispose();
-    mesh.geometry = modelGeometry(id);
+    mesh.geometry = modelGeometry(id,enabled);
+    if (prev) {
+      const range = mesh.geometry.userData.ranges.find(r=>r.id===prev.id);
+      if (!range) selected = null;
+      else {
+        selected.faceIndex += range.first-prev.first;
+        const i = 3*selected.faceIndex, ix = mesh.geometry.index.array;
+        selected.face = { a:ix[i], b:ix[i+1], c:ix[i+2] };
+      }
+    }
     const count = mesh.geometry.attributes.position.count;
     mesh.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
     update(null);
-    view.reset();
+    if (changed) view.reset();
+    return count;
   }
   return { model, paint, update, setPlaying, reset: view.reset,
     dispose() { setPlaying(false); view.dispose(); } };

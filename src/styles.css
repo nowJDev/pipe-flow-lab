@@ -491,7 +491,7 @@ progress { width: 90px; accent-color: #56d5bc; }
   background: #edf4f0;
   border-color: #b5cdc0;
 }
-#resolution { width: 88px; }
+#resolution { width: 102px; }
 #device-note { color: var(--quiet); font-weight: 500; }
 #elapsed { font: 0.76rem var(--technical); }
 #engine { color: var(--ink); }
@@ -502,7 +502,7 @@ progress { width: 90px; accent-color: #56d5bc; }
   #flow-view .wind { top: 100px; }
   .compute-options { gap: 7px; }
   .compute-options select { margin-left: 0; padding-inline: 5px; }
-  #resolution { width: 65px; }
+  #resolution { width: 88px; }
 }
 #flow-view:not(.vehicle) .orbit-help { display: none; }
 #flow-view.vehicle canvas {
@@ -510,3 +510,7 @@ progress { width: 90px; accent-color: #56d5bc; }
   background: radial-gradient(ellipse at 50% 48%, #324b61 0%, #192e40 50%, #0c1b28 92%);
 }
 .orbit-help { color: #bbd3d8; font-weight: 500; }
+#parts:not([hidden]) { display: flex; gap: 10px; }
+#parts label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+#parts input { width: 15px; height: 15px; margin: 0; accent-color: #137468; }
+#mesh-note { color: #246459; font-weight: 600; }

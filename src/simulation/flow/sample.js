@@ -1,41 +1,73 @@
 // 유체 셀의 밀도와 속도를 보간해 표면 압력계수와 중점법 유선을 추출한다.
+import { levelsAt } from './blocks.js';
 import { U } from './lbm.js';
 
-function interpolate(grid, data, point, channels) {
+export function interpolate(grid, data, point, channels, stencil) {
   const [x, y, z] = point;
   const a = Math.floor(x), b = Math.floor(y), c = Math.floor(z);
   const result = Array(channels).fill(0);
+  const tree = grid.boundary?.tree;
+  const start = tree && grid.world(...point);
   let total = 0;
   for (let i = a; i <= a + 1; i++) {
     for (let j = b; j <= b + 1; j++) {
       for (let k = c; k <= c + 1; k++) {
         if (!grid.inside(i, j, k)) continue;
         const index = grid.index(i, j, k);
-        if (grid.solid[index]) continue;
+        if (grid.solid[index] || (grid.active && !grid.active[index])) continue;
+        if (tree?.blocked(start, grid.world(i,j,k))) continue;
         const w = (1 - Math.abs(i - x)) * (1 - Math.abs(j - y)) * (1 - Math.abs(k - z));
         total += w;
+        if (stencil) stencil.push(index,w);
         for (let d = 0; d < channels; d++) result[d] += w * data[index * channels + d];
       }
     }
   }
+  if (stencil && total>=0.5) for(let j=1;j<stencil.length;j+=2) stencil[j]/=total;
   return total >= 0.5 ? result.map(v => v / total) : null;
 }
 
-export function surface({ grid, rho }, geometry, pool = {}) {
+export function surface(sim, geometry, pool = {}) {
+  // 최내부 직육면체는 모든 표면과 2.5셀까지의 보간 이웃을 포함한다.
+  const {grid,rho}=sim.levels?.at(-1) ?? sim;
   const { position, normal } = geometry.attributes;
   const Cp = pool.Cp ?? new Float32Array(position.count);
   const surfaceValid = pool.surfaceValid ?? new Uint8Array(position.count);
   surfaceValid.fill(0);
   Cp.fill(0);
   const { exposed } = geometry.userData;
+  const cache = grid.boundary && (grid.stencils ??= new WeakMap());
+  if (cache && !cache.has(geometry)) cache.set(geometry,[]);
+  const stencils = cache?.get(geometry);
+  const missing = grid.boundary && new Uint8Array(position.count);
+  if (missing) for (const {id,start,end} of geometry.userData.ranges) {
+    if (!grid.boundary.hitsById[id]) missing.fill(1,start,end);
+  }
   let valid = 0, saturated = 0, buried = 0;
   for (let i = 0; i < position.count; i++) {
     if (exposed && !exposed[i]) { buried++; continue; }
+    if (missing?.[i]) continue;
+    const saved = stencils?.[i];
+    if (saved) {
+      if (!saved.length) continue;
+      let delta = 0;
+      for (let j=0;j<saved.length;j+=2) delta += saved[j+1]*(rho[saved[j]]-1);
+      Cp[i] = 2 * delta / (3 * U ** 2);
+      if (Math.abs(Cp[i]) > 2) saturated++;
+      valid++;
+      surfaceValid[i] = 1;
+      continue;
+    }
+    if (stencils) stencils[i]=[];
     const p = grid.local(position.getX(i), position.getY(i), position.getZ(i));
     const n = grid.basis.local(normal.getX(i), normal.getY(i), normal.getZ(i));
     for (const distance of [0.75, 1.25, 2, 2.5]) {
-      const density = interpolate(grid, rho, p.map((x, d) => x + distance * n[d]), 1);
+      const point = p.map((x,d) => x+distance*n[d]);
+      if (grid.boundary?.tree.blocked(grid.world(...p),grid.world(...point))) continue;
+      const stencil = stencils && [];
+      const density = interpolate(grid, rho, point, 1, stencil);
       if (!density) continue;
+      if (stencils) stencils[i]=stencil;
       Cp[i] = 2 * (density[0] - 1) / (3 * U ** 2);
       if (Math.abs(Cp[i]) > 2) saturated++;
       valid++;
@@ -51,7 +83,7 @@ export function surface({ grid, rho }, geometry, pool = {}) {
 
 // 한 스텝이 0.5셀 이내이므로 각 축에서 격자면을 최대 한 번만 지난다.
 function clearSegment(grid, p, q) {
-  if (!grid.fluid(q)) return false;
+  if (!grid.fluid(q) || grid.boundary?.tree.blocked(grid.world(...p),grid.world(...q))) return false;
   const times = [0, 1];
   for (let i = 0; i < 3; i++) {
     const a = Math.round(p[i]), b = Math.round(q[i]);
@@ -62,12 +94,26 @@ function clearSegment(grid, p, q) {
   return times.slice(1).every((t, j) => grid.fluid(p.map((x, i) => x + (q[i] - x) * (t + times[j]) / 2)));
 }
 
-export function streamlines({ grid, velocity }, pool = {}) {
+export function streamlines({ grid, velocity, levels }, pool = {}) {
   const offsets = pool.lineOffsets ?? new Uint32Array(37);
-  const points = pool.linePositions ?? new Float32Array(36 * 640 * 3);
+  const blocks=levels?.map(l=>l.grid);
+  const ratio=blocks ? blocks.at(-1).D/grid.D : 1;
+  const points=blocks ? [] : pool.linePositions ?? new Float32Array(36*640*3);
+  function locate(p) {
+    if(!blocks) return {grid,velocity,local:p};
+    const pos=grid.world(...p);
+    const g=levelsAt(blocks,pos);
+    return {grid:g,velocity:levels[blocks.indexOf(g)].velocity,local:g.local(...pos)};
+  }
+  function clear(p,q) {
+    if(!blocks) return clearSegment(grid,p,q);
+    const {grid:g,local}=locate(p);
+    return clearSegment(g,local,g.local(...grid.world(...q)));
+  }
   let count = 0, line = 0;
   const direction = p => {
-    const u = interpolate(grid, velocity, p, 3);
+    const cell=locate(p);
+    const u=interpolate(cell.grid,cell.velocity,cell.local,3);
     if (!u) return;
     const speed = Math.hypot(...u);
     if (speed >= 1e-4) return u.map(v => v / speed);
@@ -77,20 +123,27 @@ export function streamlines({ grid, velocity }, pool = {}) {
     for (let k = 0; k < 6; k++) {
       offsets[line++] = count;
       let p = [1, seed(j), seed(k)];
-      for (let step = 0; step < 640; step++) {
-        points.set(grid.world(...p), 3 * count++);
+      for (let step = 0; step < 640*ratio; step++) {
+        if (blocks) points.push(...grid.world(...p));
+        else points.set(grid.world(...p),3*count);
+        count++;
         const a = direction(p);
         if (!a) break;
-        const mid = p.map((v, i) => v + 0.25 * a[i]);
-        if (!grid.fluid(mid)) break;
+        const mid = p.map((v, i) => v + 0.25 * a[i]/ratio);
+        if (!clear(p,mid)) break;
         const b = direction(mid);
         if (!b) break;
-        const q = p.map((v, i) => v + 0.5 * b[i]);
-        if (!clearSegment(grid, p, q)) break;
+        const q = p.map((v, i) => v + 0.5 * b[i]/ratio);
+        if (!clear(p,q)) break;
         p = q;
       }
     }
   }
   offsets[line] = count;
+  if (blocks) {
+    const out=pool.linePositions?.length>=points.length ? pool.linePositions : new Float32Array(points.length);
+    out.set(points);
+    return {linePositions:out,lineOffsets:offsets};
+  }
   return { linePositions: points, lineOffsets: offsets };
 }

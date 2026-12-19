@@ -2,7 +2,7 @@
 import { directions, weights } from './lbm.js';
 
 export const wgsl = `
-struct Params { inflow:f32, du:f32, omega:f32, nx:u32, size:u32 };
+struct Params { inflow:f32, du:f32, omega:f32, nx:u32, size:u32, ny:u32, localGrid:u32 };
 @group(0) @binding(0) var<storage,read> fin:array<f32>;
 @group(0) @binding(1) var<storage,read_write> fout:array<f32>;
 @group(0) @binding(2) var<storage,read> link:array<u32>;
@@ -13,6 +13,14 @@ fn eq(w:f32, c:vec3f, h:vec4f)->f32 {
  let dot3=3.*dot(h.yzw,c);
  return w*h.x*(1. + dot3 + .5*dot3*dot3 - 1.5*dot(h.yzw,h.yzw));
 }
+fn population(base:u32, i:u32, regular:u32)->f32 {
+ if(base==0u){return fin[regular];}
+ let idx=link[base+i];
+ if(idx<0x80000000u){return fin[idx];}
+ let j=idx&0x7fffffffu;
+ let b=fin[link[j+1u]];
+ return b+bitcast<f32>(link[j+2u])*(fin[link[j]]-b);
+}
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) id:vec3u) {
  let k=id.x;
@@ -20,7 +28,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
  if (k>=n || link[k]==0xffffffffu) {return;}
  var r=0.;
  var m=vec3f(0.);
- ${directions.map((d,i)=>'let f'+i+'=fin[link['+i+'u*n+k]]; r+=f'+i+'; m+=f'+i+'*vec3f('+d+');').join('\n')}
+ ${directions.map((d,i)=>'let f'+i+'=population(link[k],'+i+'u,'+i+'u*n+k-bitcast<u32>(dot(vec3i('+d+'),vec3i(1,i32(p.nx),i32(p.nx*p.ny))))); r+=f'+i+'; m+=f'+i+'*vec3f('+d+');').join('\n')}
  if (!(r>0.) || bitcast<u32>(r)>=0x7f800000u) { atomicOr(&fault,1u); return; }
  let u=m/r;
  let v=u+vec3f(p.du,0.,0.);
@@ -30,7 +38,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
  let h=vec4f(r,v);
  field[k]=h;
  let x=k%p.nx;
- let edge=x==1u || x==p.nx-2u;
+ let edge=p.localGrid==0u && (x==1u || x==p.nx-2u);
  let b=select(k+1u,k-1u,x==1u);
  let hb=select(vec4f(1.,v),vec4f(r,p.inflow,0.,0.),x==1u);
  if (edge){field[b]=hb;}

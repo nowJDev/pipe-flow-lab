@@ -1,8 +1,8 @@
 // 렌더 메시와 고체 판정에 동일한 정규화 형상과 부품 좌표를 사용한다.
-import { BoxGeometry, CylinderGeometry, RingGeometry, SphereGeometry } from 'three';
+import { CatmullRomCurve3, TubeGeometry, Vector3, BoxGeometry, CylinderGeometry, RingGeometry, SphereGeometry } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-import { car, plane } from './vehicles.js';
+import { car, plane, wings, sides } from './vehicles.js';
 
 function oval(x, y, z, w, h, d) {
   return {
@@ -48,10 +48,60 @@ export const models = {
   car, plane,
 };
 
-export function modelGeometry(key) {
+export const choices = {
+  car: { mirror: '사이드미러', spoiler: '스포일러' },
+  plane: { pylon: '엔진 지지대', fairing: '플랩 덮개' },
+};
+
+// 재질 병합 전의 모델 좌표로 렌더러와 해석기가 같은 형상을 생성한다.
+export function accessories(key, enabled = Object.keys(choices[key] ?? {})) {
+  const parts = [];
+  function add(group, color, geometry, position, angle = 0) {
+    if (!enabled.includes(group)) return;
+    if (position) geometry.rotateZ(angle).translate(...position);
+    geometry.deleteAttribute('uv');
+    parts.push({ group, id: group + parts.filter(p => p.group === group).length, color, geometry, kind: 'solid' });
+  }
+  const oval = (...size) => new SphereGeometry(1,20,10).scale(...size);
+  if (key === 'car') {
+    for (const s of sides) {
+      const path = [[-0.133,0.052,s*0.175],[-0.12,0.069,s*0.214],[-0.124,0.074,s*0.242]];
+      add('mirror','seal',new TubeGeometry(new CatmullRomCurve3(path.map(p=>new Vector3(...p))),10,0.005,6));
+      add('mirror','trim',oval(0.023,0.013,0.033),[-0.125,0.078,s*0.245]);
+      add('spoiler','trim',new BoxGeometry(0.02,0.042,0.007),[0.435,0.074,s*0.131],-0.41);
+      add('spoiler','seal',new BoxGeometry(0.07,0.027,0.005),[0.448,0.094,s*0.208]);
+    }
+    add('spoiler','trim',new BoxGeometry(0.058,0.008,0.42),[0.448,0.093,0],0.08);
+  }
+  if (key === 'plane') sides.forEach((s,i) => {
+    add('pylon','steel',oval(0.087,0.015,0.009),[-0.075,-0.043,s*0.16],0.28);
+    for (const t of [0.25,0.41,0.59,0.72])
+      add('fairing','steel',oval(0.045,0.006,0.005),wings[i].point(t,0.88,-1,0.003));
+  });
+  return parts;
+}
+
+export function buildParts(key, enabled) {
+  return models[key].map((part,i) => ({
+    id: key+i, group: key, kind:'solid', geometry:part.geometry(), cap: true,
+  })).concat(accessories(key,enabled).map(p => ({ ...p, cap:p.geometry.type==='TubeGeometry' })));
+}
+
+export const geometryKey = (key, enabled) => [key,...(enabled ? ['detail',...enabled.slice().sort()] : [])].join('/');
+
+export function modelGeometry(key, enabled) {
   const parts = models[key];
-  const meshes = parts.map(part => part.geometry());
+  const pieces = buildParts(key, enabled ?? []);
+  const meshes = pieces.map(p => p.geometry);
   const geometry = mergeGeometries(meshes);
+  let first = 0, end = 0;
+  geometry.userData.ranges = pieces.map(({id,geometry:geo}) => {
+    const count = geo.index.count / 3;
+    first += count;
+    const start=end;
+    end+=geo.attributes.position.count;
+    return { id, first:first-count, count, start, end };
+  });
   if (parts.length === 1) return geometry;
   const exposed = new Uint8Array(geometry.attributes.position.count);
   let k = 0;

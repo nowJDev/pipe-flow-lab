@@ -135,6 +135,20 @@
             </div>
           </div>
           <div class="compute-options">
+            <label id="geometry-label" hidden>해석 형상
+              <select id="geometry">
+                <option value="standard">기존 외피</option>
+                <option value="detail">상세 형상</option>
+              </select>
+            </label>
+            <div id="parts" hidden></div>
+            <label id="grid-label" hidden>격자
+              <select id="grid">
+                <option value="uniform">균일</option>
+                <option value="64">국소 64셀</option>
+                <option value="128">국소 128셀</option>
+              </select>
+            </label>
             <label>계산 장치
               <select id="backend" aria-describedby="device-note">
                 <option value="auto">자동</option><option value="cpu">CPU</option><option value="webgpu">WebGPU</option>
@@ -144,10 +158,11 @@
               <select id="resolution" aria-describedby="device-note">
                 <option value="auto">자동</option><option value="basic">기본</option>
                 <option value="medium">중간</option><option value="high">고급</option>
-                <option disabled>매우 높음 (검증 중)</option>
+                <option value="veryHigh">매우 높음</option>
               </select>
             </label>
             <button class="reset" id="measure">다시 측정</button>
+            <span id="mesh-note" hidden></span>
             <span id="device-note" role="status"></span>
           </div>
         </section>

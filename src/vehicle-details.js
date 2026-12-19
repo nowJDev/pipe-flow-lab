@@ -11,7 +11,9 @@ const finishes = {
   led: [0xdeffff,0.2,0,0xb0f6ff], amber: [0xff940f,0.4,0,0xff6812], green: [0x07f19b,0.3,0,0x00bf64],
 };
 
-export function details(id) {
+import { accessories } from './simulation/flow/models.js';
+
+export function details(id, enabled) {
   const group = new T.Group();
   const batches = {};
   function add(name, geo, at, angles) {
@@ -89,10 +91,10 @@ export function details(id) {
       pane((u,v) => cabin.point(0.119+u*(0.155-0.109*v),
         s*(1.84-0.86*v-0.12*u),0.002));
       line('alloy',0.0017,path(u => cabin.point(-0.166+0.45*u,s*(1.96-0.25*u),0.003)));
-      line('seal',0.005,[[-0.133,0.052,s*0.175],[-0.12,0.069,s*0.214],[-0.124,0.074,s*0.242]]);
-      oval('trim',[-0.125,0.078,s*0.245],[0.023,0.013,0.033]);
-      oval('glass',[-0.112,0.078,s*0.245],[0.011,0.0105,0.03]);
-      line('led',0.0014,[[-0.145,0.077,s*0.237],[-0.14,0.076,s*0.262],[-0.13,0.076,s*0.276]]);
+      if (!enabled || enabled.includes('mirror')) {
+        oval('glass',[-0.112,0.078,s*0.245],[0.011,0.0105,0.03]);
+        line('led',0.0014,[[-0.145,0.077,s*0.237],[-0.14,0.076,s*0.262],[-0.13,0.076,s*0.276]]);
+      }
       const side = (x,a) => body.point(x,s*a,0.002);
       for (const sign of sides) {
         line('trim',0.0011,path(t => side(-0.012+sign*(0.156-0.023*t**5),0.73+1.53*t),40));
@@ -122,8 +124,6 @@ export function details(id) {
         disc('alloy',[0.49,-0.088,s*z],0.019,0.034,true);
         disc('seal',[0.508,-0.088,s*z],0.015,0.002,true);
       }
-      box('trim',[0.435,0.074,s*0.131],[0.02,0.042,0.007],[0,0,-0.41]);
-      box('seal',[0.448,0.094,s*0.208],[0.07,0.027,0.005]);
     }
     panel('trim',(u,v) => [-0.451-0.055*Math.sin(u*Math.PI)+0.015*v,-0.117+0.034*v,(2*u-1)*(0.202-0.022*v)]);
     box('seal',[0.498,-0.053,0],[0.007,0.034,0.107]);
@@ -140,7 +140,6 @@ export function details(id) {
       [-0.5,-0.117,0.158],[-0.441,-0.118,0.211]]);
     panel('seal',(u,v) => [-0.438-v*0.071*Math.sin(u*Math.PI),-0.117,(2*u-1)*0.203]);
     for (let i=-3; i<=3; i++) box('seal',[0.459,-0.117,i*0.029],[0.083,0.022,0.004],[0,0,0.12]);
-    box('trim',[0.448,0.093,0],[0.058,0.008,0.42],[0,0,0.08]);
   }
 
   function turbofan(s) {
@@ -160,7 +159,6 @@ export function details(id) {
     disc('steel',at(-0.064),0.036,0.029,true);
     disc('seal',at(-0.049),0.033,0.004,true);
     oval('trim',at(-0.049),[0.04,0.02,0.02]);
-    oval('steel',[-0.075,-0.043,z],[0.087,0.015,0.009],[0,0,0.28]);
     for (let i=0; i<10; i++) box('seal',at(-0.084,0.042,i*tau/10),[0.008,0.001,0.004],[i*tau/10,0,0]);
   }
 
@@ -206,9 +204,6 @@ export function details(id) {
         panel('aqua',(u,v) => upper(0.967+u*0.013,v),6,24);
         panel('steel',(u,v) => foil.point(1,u,2*v-1),24,2);
       }
-      for (const station of [0.25,0.41,0.59,0.72]) {
-        oval('steel',wing.point(station,0.88,-1,0.003),[0.045,0.006,0.005]);
-      }
       oval(s>0 ? 'red' : 'green',wing.point(1,0.08),[0.006,0.003,0.004]);
       oval('led',wing.point(0.22,0.002),[0.004,0.005,0.01]);
       panel('blue',(u,v) => fin.point(u,v,s,0.0007),32,32);
@@ -225,6 +220,7 @@ export function details(id) {
     oval('steel',[-0.032,-0.055,0],[0.202,0.021,0.063]);
   }
 
+  if (!enabled) for (const part of accessories(id)) add(part.color,part.geometry);
   if (id === 'car') coupe();
   if (id === 'plane') jet();
   for (const [name, parts] of Object.entries(batches)) {
