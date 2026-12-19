@@ -1,20 +1,28 @@
 // 용기 조작과 실험 적용, 화면 아래 계측 패널을 생성한다.
-import { names, vessel, minHeight } from './vessels.js';
+import { allNames, vessel, minHeight } from './vessels.js';
 
 export const $=id=>document.getElementById('l-'+id);
-export const homes=types=>types.map((type,i)=>vessel(type,i?.08:-.08));
+export function homes(types){
+  const pair=types.map((type,i)=>vessel(type,i?.08:-.08));
+  const [a,b]=pair;
+  if(b&&(a.shape||b.shape)){
+    const gap=Math.max(.16,(a.bounds?.[3]??.05)-(b.bounds?.[0]??-.075)+.012);
+    a.x=-gap/2;b.x=gap/2;
+  }
+  return pair;
+}
 export const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 export function target(c) {
   const a=clamp(c.a,-Math.PI,Math.PI);
   return {...c,a,x:clamp(c.x,-.18,.18),y:clamp(c.y,minHeight(c,a),.32),z:clamp(c.z,-.1,.1)};
 }
 export function setup(){
-  for(const [value,name] of Object.entries(names))$('type').add(new Option(name,value));
+  for(const [value,name] of Object.entries(allNames))$('type').add(new Option(name,value));
   $('tools').innerHTML=`
     <div class="l-row">
       <button id="l-pour" class="l-key" aria-pressed="false">물 붓기</button>
       <label>급수 <input id="l-rate" type="range" min="5" max="100" step="5" value="50"><output id="l-rate-out">50 mL/s</output></label>
-      <label>기울기 <input id="l-angle" type="range" min="-180" max="180" value="0"><output id="l-angle-out">0°</output></label>
+      <label>기울기 Z <input id="l-angle" type="range" min="-180" max="180" value="0"><output id="l-angle-out">0°</output></label>
       <button id="l-transfer">A → B 따르기</button>
       <button id="l-back">B → A 따르기</button>
       <button id="l-empty">비우기</button>
@@ -23,11 +31,14 @@ export function setup(){
       <button id="l-reset">초기화</button>
     </div>
     <p id="l-legend"></p><div id="l-meters"></div><p id="l-detail"></p>
+    <p id="l-constraint" role="alert"></p>
     <p id="l-note" role="status"></p>
     <details>
       <summary>용기와 수도꼭지</summary>
       <div class="l-row">
-        <label>조작 <select id="l-grip"><option value="move">이동</option><option value="tilt">기울이기</option></select></label>
+        <label>회전 X <input id="l-rx" type="range" min="-180" max="180" value="0"><output id="l-rx-out">0°</output></label>
+        <label>회전 Y <input id="l-ry" type="range" min="-180" max="180" value="0"><output id="l-ry-out">0°</output></label>
+        <label>조작 <select id="l-grip"><option value="move">이동</option><option value="tilt">회전 고리</option></select></label>
         <label>X <input type="number" id="l-x" min="-180" max="180" value="-80"></label>
         <label>Y <input type="number" id="l-y" min="0" max="320" value="4"></label>
         <label>Z <input type="number" id="l-z" min="-100" max="100" value="0"></label>
@@ -37,13 +48,26 @@ export function setup(){
         <button id="l-drain">받침대 배수</button>
       </div>
       <p>좌클릭 드래그로 이동 · Shift + 드래그로 기울이기 · Space 재생 전환 · 위치 단위 mm</p>
+      <p>회전 고리 모드에서는 바닥 중심을 기준으로 X(빨강)는 위아래, Y(초록)와 Z(파랑)는 좌우로 끕니다. 양의 Z 기울기는 시계 방향입니다.</p>
+    </details>
+    <details id="l-comparison">
+      <summary>A와 B 독립 비교</summary>
+      <p>두 용기에 각각 초기 A 설정량을 채우고 0.1초부터 90°까지 같은 속도로 기울입니다. CPU PBF로 1.05초씩 계산합니다. 원래 장면은 보존됩니다.</p>
+      <div class="l-row">
+        <select id="l-basis" aria-label="비교 기준"><option value="volume">같은 부피</option><option value="fraction">같은 충전율</option><option value="boot">부츠 앞코 세 방향 · 150 mL</option></select>
+        <button id="l-compare" class="l-key">비교 실행</button><button id="l-cancel" disabled>비교 중단</button>
+        <span id="l-progress" role="status"></span>
+      </div>
+      <p id="l-boot-help" hidden>부츠 비교는 A·B 선택과 별개입니다. 5 mm로 150 mL를 채우고 앞코를 아래·옆·위로 놓아 3초 동안 60°까지 기울입니다. 각 6초를 해석하며 수 분 걸릴 수 있습니다.</p>
+      <div id="l-results"></div>
     </details>
     <details id="l-options">
       <summary>실험 설정과 계산 장치</summary>
       <div class="l-row">
         <label>해석 <select id="l-model"><option value="pbf">단상 · PBF</option><option value="dfsph">DFSPH 실험</option>
           <option value="oil">물·기름 안정층</option><option value="inverse">물·기름 역전층</option>
-          <option value="bubble">수중 기포</option><option value="neck">뒤집힌 병 · 물과 기체</option></select></label>
+          <option value="bubble">수중 기포</option><option value="neck">뒤집힌 병 · 물과 기체</option><option value="pockets">공기 포켓 · 특수 용기</option></select></label>
+        <label>기체 사례 <select id="l-scenario"></select></label>
         <label>병 시험 <select id="l-neck">
           <option value="5">기본 병목 · 5 mm</option><option value="5w">넓은 병목 · 5 mm</option>
           <option value="2.5">기본 병목 · 2.5 mm (저속)</option><option value="2.5w">넓은 병목 · 2.5 mm (저속)</option>
@@ -54,7 +78,7 @@ export function setup(){
         <label>접촉각 <input id="l-theta" type="number" min="0" max="180" value="90">°</label>
         <label>반복 상한 <input id="l-limit" type="number" min="2" max="50" value="50"></label>
         <label>유체 <select id="l-fluid"><option value="water">물</option><option value="light">경량 시험액</option></select></label>
-        <label>장치 <select id="l-device"><option value="auto">자동</option><option value="cpu">CPU</option><option value="webgpu">WebGPU</option></select></label>
+        <label>장치 <select id="l-device"><option value="auto">자동</option><option value="cpu">CPU</option><option value="webgpu">WebGPU 혼합</option><option value="resident">WebGPU 상주 실험</option></select></label>
         <label>입자 간격 <select id="l-spacing"><option value="0">자동</option><option>5</option><option>4</option><option>2.5</option><option>2</option><option>1.5</option><option>1.25</option></select> mm</label>
         <label>초기 A <input id="l-fill" type="number" min="0" max="400" value="100"> mL</label>
         <label>재생 <select id="l-speed"><option value="1">1×</option><option value=".5">0.5×</option><option value=".25">0.25×</option></select></label>

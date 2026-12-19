@@ -1,16 +1,27 @@
 // 열린 용기의 로컬 거리와 움직이는 벽 접촉을 계산한다.
+import {matrix} from './pose.js';
 import {local,lip,radius} from './vessels.js';
+
+import {model} from './geometry/compile.js';
+import {contact,crosses,blocked} from './geometry/distance.js';
 
 export function contains(c,X,Y,Z){
   const [x,y,z]=local(c,X,Y,Z),t=Math.atan2(z,x);
+  if(c.shape)return !!model(c.type).region(x*1000,y*1000,z*1000);
   return y>=0&&y<=lip(c,t)&&x*x+z*z<=radius(c,y,t)**2;
 }
-export function wallVelocity(c,x,y){
+export function wallVelocity(c,x,y,z=c.z){
+  if(c.spin&&!(c.omega&&c.spin.every(v=>v===0))){
+    const [i,j,k]=c.spin;
+    return [(c.u||0)+j*(z-c.z)-k*(y-c.y),(c.v||0)+k*(x-c.x)-i*(z-c.z),(c.w||0)+i*(y-c.y)-j*(x-c.x)];
+  }
   return [(c.u||0)+(c.omega||0)*(y-c.y),(c.v||0)-(c.omega||0)*(x-c.x),c.w||0];
 }
 
 function box(a,b){return a<=0||b<=0?Math.max(a,b):Math.sqrt(a*a+b*b);}
+export {distance as wallDistance};
 function distance(c,x,y,z){
+  if(c.shape)return .001*model(c.type).wall(x*1000,y*1000,z*1000);
   const t=c.type==='beaker'||c.type==='square'?Math.atan2(z,x):0;
   const H=lip(c,t),r=Math.sqrt(x*x+z*z);
   const h=Math.max(0,Math.min(H,y));
@@ -39,6 +50,7 @@ function distance(c,x,y,z){
 }
 export function sweep(c,a,b,r=0){
   const n=Math.max(1,Math.ceil(Math.hypot(...a.map((v,k)=>v-b[k]))/.001));
+  if(c.shape&&n>12&&crosses(c,local(c,...a),local(c,...b)))return true;
   for(let j=0;j<=n;j++)if(distance(c,...local(c,...a.map((v,k)=>v+(b[k]-v)*j/n)))<=r)return true;
   return false;
 }
@@ -62,7 +74,14 @@ function clipSegment(s,i){
 export function project(s,checkMotion=false){
   const {d,n,x,y,z}=s,r=d*.5;
   const side=s.side??=new Uint8Array(s.capacity);
-  s.separated??=(i,j)=>side[i]!==side[j]&&s.cups.some(c=>sweep(c,[x[i],y[i],z[i]],[x[j],y[j],z[j]]));
+  const caches=s.wallCaches??=s.cups.map(c=>c.shape?{
+    x:new Float32Array(s.capacity),y:new Float32Array(s.capacity),z:new Float32Array(s.capacity),
+    dist:new Float32Array(s.capacity),wall:model(c.type).wall,
+  }:null);
+  s.separated??=(i,j)=>{
+    for(let k=0;k<caches.length;k++)if(caches[k]&&blocked(caches[k],i,j,d))return true;
+    return side[i]!==side[j]&&s.cups.some(c=>!c.shape&&sweep(c,[x[i],y[i],z[i]],[x[j],y[j],z[j]]));
+  };
   for(let i=0;i<n;i++){
     if(checkMotion)clipSegment(s,i);
     side[i]=0;
@@ -79,20 +98,29 @@ export function project(s,checkMotion=false){
     const C=Math.cos(c.a),S=Math.sin(c.a),pad=1.4*d;
     const extent=(c.type==='mug'?.08:c.R+.016)+pad;
     for(let i=0;i<n;i++){
-      const Z=z[i]-c.z;
+      const cache=caches[k];
+      if(cache)cache.dist[i]=Infinity;
+      const [X,Y,Z]=local(c,x[i],y[i],z[i]);
       if(Math.abs(Z)>extent)continue;
-      const X=(x[i]-c.x)*C-(y[i]-c.y)*S,Y=(x[i]-c.x)*S+(y[i]-c.y)*C;
       if(Math.abs(X)>extent||Y>c.H+pad||Y< -c.base-pad)continue;
       const t=c.type==='square'||c.type==='beaker'?Math.atan2(Z,X):0;
-      if(Y>=0&&Y<lip(c,t)&&X*X+Z*Z<radius(c,Y,t)**2)side[i]=k+1;
+      if(!c.shape&&Y>=0&&Y<lip(c,t)&&X*X+Z*Z<radius(c,Y,t)**2)side[i]=k+1;
       const f=distance(c,X,Y,Z);
+      if(cache){
+        cache.x[i]=X;cache.y[i]=Y;cache.z[i]=Z;cache.dist[i]=Math.max(f,r);
+      }
       if(f>=pad)continue;
       const e=.00001;
       let a=distance(c,X+e,Y,Z)-distance(c,X-e,Y,Z);
       let b=distance(c,X,Y+e,Z)-distance(c,X,Y-e,Z);
       let h=distance(c,X,Y,Z+e)-distance(c,X,Y,Z-e);
+      if(c.shape&&a*a+b*b+h*h<1e-17)[a,b,h]=contact(c,X,Y,Z).normal;
       const inv=1/Math.sqrt(a*a+b*b+h*h||1);
-      const nx=(a*C+b*S)*inv,ny=(b*C-a*S)*inv,nz=h*inv;
+      let nx=(a*C+b*S)*inv,ny=(b*C-a*S)*inv,nz=h*inv;
+      if(c.rx||c.ry){
+        const m=matrix(c);
+        nx=(a*m[0]+b*m[4]+h*m[8])*inv;ny=(a*m[1]+b*m[5]+h*m[9])*inv;nz=(a*m[2]+b*m[6]+h*m[10])*inv;
+      }
       const step=Math.max(0,r-f);
       x[i]+=nx*step;y[i]+=ny*step;z[i]+=nz*step;
       if(y[i]<r)y[i]=r;
@@ -104,6 +132,10 @@ function hit(s,i,f,a,b,h,c){
   const w=.205*Math.min(1,(1.4-f/s.d)/.9)**2;
   if(s.solid[i]>w)return;
   s.solid[i]=w;s.nx[i]=a;s.ny[i]=b;s.nz[i]=h;
+  if(c?.spin){
+    [s.wallU[i],s.wallV[i],s.wallW[i]]=wallVelocity(c,s.x[i],s.y[i],s.z[i]);
+    return;
+  }
   s.wallU[i]=c?(c.u||0)+(c.omega||0)*(s.y[i]-c.y):0;
   s.wallV[i]=c?(c.v||0)-(c.omega||0)*(s.x[i]-c.x):0;
   s.wallW[i]=c?.w||0;

@@ -1,5 +1,5 @@
 // 물리 스텝 경계에서만 입력을 적용하고 승인된 상태를 표본으로 내보낸다.
-import {isTank,tank,stepTwo,summary} from './phases.js';
+import {isTank,tank,stepTwo,summary,phaseStep} from './phases.js';
 import {stepDF} from './dfsph.js';
 import {measure,drain,totals} from './inventory.js';
 import {materials} from './materials.js';
@@ -33,8 +33,8 @@ export function control(s,m){
   }
 }
 export function prepare(s,factor=1){
-  if(s.box)return .2*s.d/(s.sound+s.maxSpeed);
-  const moving=s.cups.some((c,i)=>['x','y','z','a'].some(k=>Math.abs(c[k]-s.targets[i][k])>1e-8));
+  if(s.box)return phaseStep(s);
+  const moving=s.cups.some((c,i)=>['x','y','z','a','rx','ry'].some(k=>Math.abs((c[k]||0)-(s.targets[i][k]||0))>1e-8));
   const jet=s.pour?s.rate*1e-6/(Math.PI*.008**2):0;
   const dt=factor*Math.min(jet?.25*s.d/jet:Infinity,timeStep(s,moving||s.action ? .68:0),
     s.model==='dfsph'&&s.sigma>0?.2*Math.sqrt(s.material.density*s.d**3/s.sigma):Infinity,

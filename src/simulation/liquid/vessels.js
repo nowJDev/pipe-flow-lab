@@ -1,8 +1,11 @@
 // 용기 내부 단면과 화면·계산 사이의 강체 변환을 정의한다.
+import {matrix,extent} from './pose.js';
+import {catalog,model,compileVessel} from './geometry/compile.js';
 export const names = {
   glass:'유리컵', tall:'긴 유리컵', mug:'머그컵', paper:'종이컵',
   square:'사각 컵', wine:'와인잔', beaker:'비커', bottle:'페트병',
 };
+export const allNames={...names,...Object.fromEntries(Object.entries(catalog).map(([id,s])=>[id,s.name]))};
 export const profiles = {
   glass:[[0,40],[250000/(Math.PI*1600),40]],
   tall:[[0,30],[250000/(Math.PI*900),30]],
@@ -19,17 +22,31 @@ export function nextTab(i,key,n) {
 }
 
 export function vessel(type,x=0,y=null,z=0,a=0) {
+  const spec=model(type);
+  if(spec){
+    const bounds=spec.bounds.map(x=>x*.001),[l,b,n,r,H,f]=bounds;
+    const R=Math.max(-l,-n,r,f),base=Math.max(0,-b);
+    return {type,shape:true,bounds,x,y:y??base,z,a,H,base,R,rx:0,ry:0};
+  }
   if (!Object.hasOwn(profiles,type)) throw Error('알 수 없는 용기');
   const profile=profiles[type].map(row=>row.map(v=>v/1000));
   const H=profile.at(-1)[0], base=type==='wine'?.055:.004;
   return {type,x,y:y??base,z,a,H,base,profile,R:Math.max(...profile.map(p=>p[1]))};
 }
 export function world(b,x,y,z) {
+  if(b.rx||b.ry){
+    const m=matrix(b);
+    return [b.x+m[0]*x+m[4]*y+m[8]*z,b.y+m[1]*x+m[5]*y+m[9]*z,b.z+m[2]*x+m[6]*y+m[10]*z];
+  }
   const c=Math.cos(b.a),s=Math.sin(b.a);
   return [b.x+c*x+s*y,b.y-s*x+c*y,b.z+z];
 }
 export function local(b,X,Y,Z) {
   const c=Math.cos(b.a),s=Math.sin(b.a),x=X-b.x,y=Y-b.y;
+  if(b.rx||b.ry){
+    const m=matrix(b),z=Z-b.z;
+    return [m[0]*x+m[1]*y+m[2]*z,m[4]*x+m[5]*y+m[6]*z,m[8]*x+m[9]*y+m[10]*z];
+  }
   return [x*c-y*s,x*s+y*c,Z-b.z];
 }
 export const lip = (b,t) => b.H-(b.type==='beaker' ? .004*spout(t) : 0);
@@ -57,6 +74,7 @@ export function crossSection(b,y) {
   return Math.PI*(b.R**2+(b.R*u+u*u/3)/9);
 }
 export function capacity(b,h=lip(b,0)) {
+  if(b.shape)return compileVessel(model(b.type)).volumeAt(h);
   const max=Math.max(0,Math.min(h,lip(b,0)));
   const points=[0,...b.profile.map(p=>p[0]).filter(y=>y>0&&y<max),max];
   if(b.type==='beaker' && max>.07) points.splice(1,0,.07);
@@ -68,6 +86,7 @@ export function capacity(b,h=lip(b,0)) {
   return sum*1e6;
 }
 export function minHeight(b,a) {
+  if(b.shape||b.rx||b.ry)return Math.max(0,-extent({...b,a})[1]);
   return Math.max(0,Math.cos(a)*b.base)+Math.max(0,-Math.cos(a)*b.H)
     + Math.abs(Math.sin(a))*(b.R+(b.type==='mug'?.04:b.type==='beaker'?.012:.002));
 }

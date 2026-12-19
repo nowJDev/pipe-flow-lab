@@ -1,4 +1,6 @@
 // 격자 초기 충전과 체적 유량 기반 급수를 처리한다.
+import {reachable} from './geometry/regions.js';
+import {model} from './geometry/compile.js';
 import {add} from './particles.js';
 import {world,lip,radius} from './vessels.js';
 import {sweep,contains} from './boundaries.js';
@@ -6,6 +8,25 @@ import {sweep,contains} from './boundaries.js';
 export function fill(s,ml,c=s.cups[0]){
   const wanted=Math.round(ml/s.unit),d=s.d,r=d/2,m=Math.ceil((c.R+.012)/d);
   let seed=17,count=0;
+  if(c.shape){
+    const spec=model(c.type),[l,b,n,h,t,f]=c.bounds;
+    const zones=reachable(spec);
+    for(let y=b+r;y<t&&count<wanted;y+=d){
+      const layer=[];
+      for(let x=l+r;x<h;x+=d)for(let z=n+r;z<f;z+=d){
+        const X=x*1000,Y=y*1000,Z=z*1000;
+        if(!zones.has(spec.region(X,Y,Z))||spec.fill&&!spec.fill(X,Y,Z)||spec.wall(X,Y,Z)<r*1000-1e-6)continue;
+        layer.push([seed=seed*16807%2147483647,world(c,x,y,z)]);
+      }
+      layer.sort((a,b)=>a[0]-b[0]);
+      for(const [,p] of layer){
+        if(count>=wanted||add(s,...p)<0)break;
+        count++;
+      }
+    }
+    s.initial=count;s.shortfall=Math.max(0,ml-count*s.unit);
+    return count;
+  }
   for(let y=r;y<=lip(c,0)-r+1e-9&&count<wanted;y+=d){
     const layer=[];
     for(let a=-m;a<=m;a++)for(let b=-m;b<=m;b++){

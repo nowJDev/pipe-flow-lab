@@ -33,9 +33,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-outlets.test.js`에 사례를 추가한다. 같은 입자의 왕복과 경계 떨림, 닫힌 모래시계의 내부 이동을 분리한다.
-- [ ] `node --test test/liquid-outlets.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `shapes/outlets.js`, `ports.js`, `inventory.js`, `instruments.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 출구별 유량 합, 배수량, 사이펀의 미검증 표시를 확인한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-outlets.test.js`에서 일곱 출구 중 하나를 왕복하는 입자와 경계 떨림 항목을 검사한다.
+- [x] `node --test test/liquid-outlets.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `shapes/outlets.js`, `ports.js`, `inventory.js`, `instruments.js`에 이 단계의 변경을 반영한다.
+- [ ] 닫힌 모래시계의 장시간 내부 이동과 출구별 유량·배수량의 일치를 검증한다.
+- [x] Chrome에서 깔때기 입구와 배출구의 통과량 차이를 잔량과 비교한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

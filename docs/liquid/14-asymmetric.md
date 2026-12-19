@@ -38,9 +38,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-asymmetric.test.js`에 사례를 추가한다. 부츠의 무회전 용량, 60° 세 방향의 기하 기준과 좌우 반전을 비교한다. 자동 따르기 중 부츠와 뿔잔의 돌출부가 받침대를 통과하지 않는지 확인한다.
-- [ ] `node --test test/liquid-asymmetric.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `shapes/asymmetric.js`, `vessels.js`, `instruments.js`, `cases.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 앞코를 위·옆·아래로 놓고 같은 궤적을 반복해 잔량과 유량을 비교한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-asymmetric.test.js`에서 직각 부츠의 세 방향 용량과 둥근 부츠 앞코의 충전 항목을 검사한다.
+- [x] `node --test test/liquid-asymmetric.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `shapes/asymmetric.js`, `vessels.js`, `instruments.js`, `compare.js`에 이 단계의 변경을 반영한다.
+- [ ] 부츠 좌우 반전과 뿔잔 자동 따르기의 전체 궤적에서 돌출부 간섭을 수치로 검증한다.
+- [x] Chrome에서 앞코를 위·옆·아래로 놓고 같은 궤적을 반복해 잔량과 유량을 비교한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

@@ -33,9 +33,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-geometry.test.js`에 사례를 추가한다. 뚫린 벽과 뒤집힌 삼각형을 거부하고 원통의 용량과 열린 입구를 확인한다.
-- [ ] `node --test test/liquid-geometry.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `geometry/compile.js`, `geometry/regions.js`, `vessels.js`, `view.js`, `emitter.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 기본 8종과 구멍이 있는 시험체의 벽·입구를 단면에서 대조한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-geometry.test.js`에서 메시의 구멍·방향과 입구, 원통 용량 항목을 검사한다.
+- [x] `node --test test/liquid-geometry.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `geometry/compile.js`, `geometry/regions.js`, `vessels.js`, `view.js`, `emitter.js`에 이 단계의 변경을 반영한다.
+- [ ] 임의 메시의 자기 교차와 구역 폐쇄를 전수 검사하고 기울인 경우의 용량 오차를 측정한다.
+- [x] Chrome에서 기본 8종과 도넛의 세로 단면에서 벽과 입구를 대조한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

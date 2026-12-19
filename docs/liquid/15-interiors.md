@@ -28,9 +28,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-interiors.test.js`에 사례를 추가한다. 격실 간 통과, 도넛 중심 구멍과 막힌 통로의 유입량을 확인한다.
-- [ ] `node --test test/liquid-interiors.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `shapes/interiors.js`, `geometry/regions.js`, `emitter.js`, `inventory.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 단면을 움직여 칸막이와 통로가 실제 입자 이동을 제약하는지 확인한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-interiors.test.js`에서 도넛 중앙, 벌집의 막힌 창과 구역별 잔량 항목을 검사한다.
+- [x] `node --test test/liquid-interiors.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `shapes/interiors.js`, `geometry/regions.js`, `emitter.js`, `inventory.js`에 이 단계의 변경을 반영한다.
+- [ ] 모든 칸막이·창의 개폐 대조군에서 최초 도착 시각과 장시간 재고 차이를 측정한다.
+- [x] Chrome에서 세로 단면으로 이중 격실을 돌려 보고 통로별 이동량을 확인한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

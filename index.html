@@ -231,7 +231,11 @@
           <div id="liquid-view" class="viewport">
             <div class="viewport-actions">
               <select id="l-cup" aria-label="선택 용기"><option value="0">용기 A</option><option value="1">용기 B</option></select>
+              <button class="reset" style="margin-left:0" id="l-gallery" aria-haspopup="dialog">용기 28종 보기</button>
               <select id="l-type" aria-label="용기 종류"></select>
+              <select id="l-shell" aria-label="용기 벽 표시">
+                <option value="glass">기본 벽</option><option value="solid">불투명 벽</option><option value="cut">세로 단면</option>
+              </select>
               <select id="l-display" aria-label="액체 표시">
                 <option value="surface">수면</option><option value="particles">입자</option>
                 <option value="speed">속도</option><option value="density">밀도 오차</option><option value="grid">격자</option>
@@ -241,6 +245,14 @@
             <p class="view-error" hidden>액체 화면을 열지 못했습니다.</p>
             <div class="telemetry"><span role="status" id="l-status">액체 실험 준비 중</span><span id="l-perf"></span></div>
           </div>
+          <dialog id="l-catalog" aria-labelledby="l-catalog-title">
+            <div class="l-row"><h2 id="l-catalog-title">용기 선택</h2><button id="l-close">닫기</button></div>
+            <div class="l-row"><input id="l-search" type="search" aria-label="용기 검색" placeholder="이름으로 검색">
+              <select id="l-group" aria-label="용기 분류"><option value="">전체 분류</option></select>
+              <span id="l-count" role="status"></span>
+            </div>
+            <div id="l-cards"></div>
+          </dialog>
           <div id="l-tools"></div>
         </section>
       </div>

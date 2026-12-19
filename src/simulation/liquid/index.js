@@ -1,7 +1,10 @@
 // 액체 탭의 용기 선택, 실험 설정, 렌더 표본과 해설을 연결한다.
 import './liquid.css';
 import { $, setup, homes, target } from './controls.js';
-import {isTank} from './phases.js';
+import {isTank,pocketCases,pocketSpacing} from './phases.js';
+import {gallery,comparison,spacingPlan} from './gallery.js';
+import {model} from './geometry/compile.js';
+import {startResident} from './gpu/resident.js';
 import {meters} from './instruments.js';
 import { createView } from './view.js';
 import { createSurface } from './surface.js';
@@ -20,10 +23,12 @@ function remember(bucket,v){
 }
 export function createLiquid(panel,publish){
   setup();
+  for(const [key,label] of Object.entries(pocketCases))$('scenario').add(new Option(label,key));
   const types=['glass','beaker'];
   let selected=0,targets=homes(types);
   let worker,seq=0,jobId=0,visible=false,playing=true,latest,pour=false,applied;
   const view=createView(document.getElementById('liquid-view'),{
+    camera:(...args)=>worker?.camera?.(...args),
     select,move,rotate:()=>$('grip').value==='tilt',toggle:()=>$('play').click(),
   });
   view.setSurface(createSurface(view.renderer,reason=>{
@@ -34,18 +39,23 @@ export function createLiquid(panel,publish){
   function pose(){
     const c=targets[selected];
     for(const k of ['x','y','z'])$(k).value=Math.round(c[k]*1000);
+    for(const k of ['rx','ry']){
+      $(k).value=Math.round((c[k]||0)*180/Math.PI);$(k+'-out').textContent=$(k).value+'°';
+    }
     $('angle').value=Math.round(c.a*180/Math.PI);
     $('angle-out').textContent=$('angle').value+'°';
   }
   function select(i){
     selected=i;
     $('cup').value=i;
+    if(latest&&!latest.multi)$('empty').disabled=latest.active==null&&types[i]==='hourglass';
     $('type').value=types[i];
     view.select(i);
     pose();
   }
   const send=(type,data={},transfer=[])=>worker?.postMessage({type,jobId,seq:++seq,...data},transfer);
-  const run=()=>send('run',{visible,playing,speed:+$('speed').value});
+  let comparing=false,qualityNote='';
+  const run=()=>send('run',{visible,playing:playing&&!comparing,speed:+$('speed').value});
   function move(i,c){
     targets[i]=target(c);
     pose();
@@ -69,12 +79,14 @@ export function createLiquid(panel,publish){
     const legend={grid:'z=0 단면 · 셀별 0~10개',speed:'파랑 → 빨강 · 0~2 m/s',density:'파랑 → 초록 → 빨강 · −10~0~+10%'};
     $('legend').textContent=legend[$('display').value]||'';
     $('note').textContent=[
-      s.block,s.obstacle?'용기가 겹쳐 이동을 제한했습니다.':'',
-      s.shortfall>s.unit?'초기량 중 '+s.shortfall.toFixed(2)+' mL 초과':'',
+      qualityNote,s.block,s.obstacle?'용기가 겹쳐 이동을 제한했습니다.':'',
+      types[0]!=='funnel'&&s.shortfall>s.unit?'초기량 중 '+s.shortfall.toFixed(2)+' mL 초과':'',
       s.active!=null?'자동 이동 중 · '+s.time.toFixed(2)+' s':''].filter(Boolean).join(' · ');
-    if(s.lastSeq>=lastInlet)pour=s.pour;
+    if(!s.multi&&s.lastSeq>=lastInlet)pour=s.pour;
     if((s.active!=null||latest?.active!=null)&&s.lastSeq>=lastMove){targets=structuredClone(s.cups);pose();}
-    $('transfer').disabled=$('back').disabled=!!s.multi||s.active!=null;
+    $('transfer').disabled=$('back').disabled=!!s.multi||s.active!=null||types.includes('hourglass');
+    $('pour').disabled=!!s.multi||s.active!=null;
+    $('empty').disabled=!!s.multi||(s.active==null&&types[selected]==='hourglass');
     $('empty').textContent=s.active!=null?'동작 중지':'비우기';
     button();
     const {buffer,...stats}=s;
@@ -82,34 +94,63 @@ export function createLiquid(panel,publish){
   }
   let lastInlet=0,lastMove=0;
   function start(reset=false,measure=false){
+    const prev=applied;
     if(!reset){
-      if([...panel.querySelectorAll('input')].some(el=>!el.closest('[hidden]')&&(!el.reportValidity()||!el.value)))return;
-      applied={fill:+$('fill').value,mm:+$('spacing').value,neck:$('neck').value,tension:+$('tension').value,ratio:+$('ratio').value,sigma:+$('sigma').value,theta:+$('theta').value,limit:+$('limit').value,fluid:$('fluid').value,model:$('model').value,device:$('device').value};
+      if([...panel.querySelectorAll('input')].some(el=>el.type!=='search'&&!el.closest('[hidden]')&&(!el.reportValidity()||!el.value)))return;
+      applied={scenario:$('scenario').value,fill:+$('fill').value,mm:+$('spacing').value,neck:$('neck').value,tension:+$('tension').value,ratio:+$('ratio').value,sigma:+$('sigma').value,theta:+$('theta').value,limit:+$('limit').value,fluid:$('fluid').value,model:$('model').value,device:$('device').value};
     }
-    targets=homes(types);select(selected);
-    worker?.terminate();latest=null;
+    const pair=homes(types),plan=spacingPlan(pair,applied.mm);
+    if(!isTank(applied.model)&&!plan.ok){
+      applied=prev;
+      $('constraint').textContent=plan.reason;
+      return false;
+    }
+    $('constraint').textContent='';
+    cancelComparison();
+    targets=pair;select(selected);
+    worker?.terminate();worker=null;latest=null;
     jobId++;pour=false;button();
     $('note').textContent=$('detail').textContent='';
     $('meters').replaceChildren();
     $('empty').textContent='비우기';
     $('status').textContent='계산 장치 준비 중';$('perf').textContent='';
+    const port=model(types[0])?.ports.find(p=>p.to==='outside');
+    if(reset&&selected===0){
+      $('nozzle').value=Math.round(targets[0].x*1000+(port?.center[0]??0));
+      $('height').value=Math.max(170,Math.ceil(1000*targets[0].y+(port?.center[1]??0)+35));
+    }
     const spec={...applied,cups:targets,...inlet(),full:measure};
     const tank=isTank(spec.model);
-    for(const id of ['cup','type','pour','transfer','empty','back','drain','move','home','angle','rate','nozzle','height']){
+    const special=!tank&&targets.some(c=>c.shape);
+    qualityNote=special?plan.reason:'';
+    if(special){
+      spec.mm=plan.mm;
+      if(types.includes('hourglass'))qualityNote+=' · 모래시계는 밀폐형입니다. 기울기 180° 또는 공기 포켓 실험을 사용하세요.';
+      if(types[0]==='funnel')qualityNote+=' · 깔때기는 비어 있는 상태에서 물 붓기로 시작하세요.';
+      if(types.includes('pythagoras'))qualityNote+=' · 단상 계산에서 사이펀 지속성은 미확정입니다.';
+    }
+    $('gallery').disabled=tank;
+    $('compare').disabled=tank;
+    for(const id of ['cup','type','pour','transfer','empty','back','drain','move','home','angle','rx','ry','rate','nozzle','height']){
       $(id).disabled=tank;
     }
     if(tank)spec.mm=5;
+    if(spec.model==='pockets')spec.mm=pocketSpacing(spec.scenario);
     if(spec.model==='neck'){
       spec.mm=parseFloat(spec.neck);spec.wide=spec.neck.endsWith('w');
     }
-    const bucket=[2,spec.model,Math.ceil(spec.fill/50),spec.mm,Math.ceil(innerWidth*innerHeight*devicePixelRatio**2/1e6)].join('/');
-    if(!measure)spec.record=cached(bucket);
+    const bucket=[2,spec.model,Math.ceil(spec.fill/50),spec.mm,Math.ceil(innerWidth*innerHeight*devicePixelRatio**2/1e6)];
+    if(special)bucket.push('resident-v2',...types,spec.fluid,spec.fill);
+    const cacheKey=bucket.join('/');
+    if(!measure&&(special?spec.device==='auto':spec.device!=='resident'))spec.record=cached(cacheKey);
     view.updates(spec);
-    worker=new Worker(new URL('./liquid.worker.js',import.meta.url),{type:'module'});
-    worker.onerror=e=>{$('status').textContent='계산 오류 · '+e.message;};
+    const resident=spec.model==='pbf'&&(spec.device==='resident'||special&&['auto','webgpu'].includes(spec.device));
+    worker=resident?startResident(document.getElementById('liquid-view')):new Worker(new URL('./liquid.worker.js',import.meta.url),{type:'module'});
+    const current=worker;
+    worker.onerror=e=>{if(current!==worker)return;$('status').textContent='계산 오류 · '+e.message;};
     worker.onmessage=({data:s})=>{
       if(s.jobId!==jobId)return;
-      if(s.type==='ready'&&s.record)remember(bucket,s.record);
+      if(s.type==='ready'&&s.record&&(!resident||special))remember(cacheKey,s.record);
       if(s.type==='error'){
         publish({channel:'liquid',kind:'error',jobId,error:s.reason,step:s.step});
         $('status').textContent='정지 · '+s.reason;playing=false;button();return;
@@ -123,26 +164,33 @@ export function createLiquid(panel,publish){
         fps=Math.round(frames*1000/(now-lastFrame));frames=0;lastFrame=now;
       }
       report(s);
-      if(latest)send('recycle',{buffer:latest.buffer},[latest.buffer]);
+      if(latest?.buffer)send('recycle',{buffer:latest.buffer},[latest.buffer]);
       latest=s;
     };
-    send('init',{spec});run();
+    send('init',{spec});view.render();run();
   }
   $('cup').onchange=()=>select(+$('cup').value);
-  $('type').onchange=()=>{
-    const type=$('type').value;
+  const cancelComparison=comparison(()=>({...applied,cups:homes(types)}),value=>{comparing=value;run();});
+  function change(type){
     if(types[selected]===type)return;
+    const previous=types[selected];
     types[selected]=type;
-    // 컵만 바꿀 때는 편집 중인 실험 설정을 적용하지 않는다.
-    start(true);
-  };
+    if(start(true)===false){
+      types[selected]=previous;select(selected);
+    }
+  }
+  const closeGallery=gallery(change);
+  $('type').onchange=()=>change($('type').value);
   $('move').onclick=()=>{
     if(['x','y','z'].some(k=>!$(k).value||!$(k).reportValidity()))return;
     move(selected,{...targets[selected],x:+$('x').value/1000,y:+$('y').value/1000,z:+$('z').value/1000});
   };
+  for(const k of ['rx','ry'])$(k).oninput=()=>move(selected,{...targets[selected],[k]:+$(k).value*Math.PI/180});
   $('angle').oninput=()=>move(selected,{...targets[selected],a:+$('angle').value*Math.PI/180});
   $('home').onclick=()=>move(selected,homes(types)[selected]);
   $('camera').onclick=view.reset;
+  $('grip').onchange=view.render;
+  $('shell').onchange=()=>view.shell($('shell').value);
   $('display').onchange=()=>{
     view.display($('display').value);
     if(latest)report(latest);
@@ -172,7 +220,8 @@ export function createLiquid(panel,publish){
     for(const id of ['theta','sigma','limit'])$(id).closest('label').hidden=model!=='dfsph';
     $('tension').closest('label').hidden=!tank;
     $('neck').closest('label').hidden=model!=='neck';
-    $('ratio').closest('label').hidden=!['bubble','neck'].includes(model);
+    $('scenario').closest('label').hidden=model!=='pockets';
+    $('ratio').closest('label').hidden=!['bubble','neck','pockets'].includes(model);
     for(const id of ['fluid','fill','spacing'])$(id).closest('label').hidden=tank;
     $('device').closest('label').hidden=model!=='pbf';
     $('remeasure').hidden=model!=='pbf';
@@ -180,5 +229,5 @@ export function createLiquid(panel,publish){
   $('model').onchange=configure;configure();
   start();
   return {sync(on=true){visible=on&&!document.hidden&&!panel.hidden;view.show(visible);run();},
-    dispose(){worker.terminate();view.dispose();}};
+    dispose(){cancelComparison();closeGallery();worker.terminate();view.dispose();}};
 }

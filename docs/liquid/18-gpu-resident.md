@@ -38,9 +38,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-resident.test.js`에 사례를 추가한다. 한도 초과, 장치 손실과 복구 중 재선택에서 중복 이벤트와 오래된 표본을 검사한다.
-- [ ] `node --test test/liquid-resident.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `gpu/resident.js`, `gpu/contacts.wgsl`, `gpu/surface.wgsl`, `backend.js`, `runner.js`, `checkpoint.js`, `liquid.worker.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 CPU·혼합·GPU 상주 경로를 비교하고 장치 손실과 복귀를 재현한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-resident.test.js`에서 장치 한도, 복구점과 명령 재생, 통과 후보 검증과 자동 선택 항목을 검사한다.
+- [x] `node --test test/liquid-resident.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `gpu/resident.js`, `gpu/contacts.wgsl`, `gpu/surface.wgsl`, `gpu/resident.worker.js`, `gpu/probe.js`, `gpu/integrate.js`, `gpu/resume.js`, `gpu/draw.js`, `runner.js`에 이 단계의 변경을 반영한다.
+- [ ] GPU의 BVH 정밀 검사와 누수 계측을 추가하고 여러 입자 간격과 장치 손실 시점을 대조한다.
+- [x] Chrome에서 CPU·혼합·GPU 상주 경로를 비교하고 장치 손실과 복귀를 재현한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

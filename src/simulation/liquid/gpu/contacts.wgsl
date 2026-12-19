@@ -1,0 +1,257 @@
+// 두 용기의 부호 거리와 저장 구역을 조회해 GPU에서 직접 입자 제약과 재고를 적분한다.
+struct Point {p:vec4f, v:vec4f, normal:vec4f, wall:vec4f}
+struct Cup {
+  pivot:vec4f, q:vec4f, low:vec4f, size:vec4f, speed:vec4f, spin:vec4f,
+  lastPivot:vec4f, lastQ:vec4f
+}
+struct Config {fluid:vec4f, tap:vec4f, cups:array<Cup,2>}
+@group(0) @binding(0) var<storage,read> src:array<Point>;
+@group(0) @binding(1) var<storage,read_write> dst:array<Point>;
+@group(0) @binding(2) var<storage,read_write> offsets:array<atomic<u32>>;
+@group(0) @binding(3) var<storage,read_write> order:array<u32>;
+@group(0) @binding(4) var<storage,read_write> info:array<vec2f>;
+@group(0) @binding(5) var<storage,read_write> stats:array<atomic<u32>>;
+@group(0) @binding(6) var<uniform> cfg:Config;
+@group(0) @binding(7) var cupA:texture_3d<f32>;
+@group(0) @binding(8) var cupB:texture_3d<f32>;
+@group(0) @binding(9) var linearField:sampler;
+struct Port {center:vec4f, normal:vec4f}
+@group(0) @binding(10) var<storage,read> ports:array<Port>;
+@group(0) @binding(11) var<storage,read_write> oldPosition:array<vec4f>;
+
+fn turn(q:vec4f,v:vec3f)->vec3f{return v+2.*cross(q.xyz,cross(q.xyz,v)+q.w*v);}
+fn field(k:u32,p:vec3f)->vec2f{
+  let c=cfg.cups[k];
+  let r=turn(vec4f(-c.q.xyz,c.q.w),p-c.pivot.xyz);
+  let uv=((r-c.low.xyz)/c.low.w+.5)/c.size.xyz;
+  if(any(uv<vec3f(0.))||any(uv>vec3f(1.))){return vec2f(1.,0.);}
+  if(k==0u){return textureSampleLevel(cupA,linearField,uv,0.).xy;}
+  return textureSampleLevel(cupB,linearField,uv,0.).xy;
+}
+fn projected(input:Point)->Point{
+  var a=input;
+  var p=a.p.xyz;
+  let d=cfg.fluid.y;
+  let r=d*.5;
+  p=clamp(p,vec3f(-.28+r,r,-.18+r),vec3f(.28-r,10.,.18-r));
+  var near=p.y;
+  var n=vec3f(0.,1.,0.);
+  var vel=vec3f(0.);
+  for(var k=0u;k<2u;k++){
+    let c=cfg.cups[k];
+    let f=field(k,p).x;
+    if(f>=1.4*d||f>near){continue;}
+    let e=vec2f(.5*c.low.w,0.);
+    let g=vec3f(field(k,p+e.xyy).x-field(k,p-e.xyy).x,
+      field(k,p+e.yxy).x-field(k,p-e.yxy).x,field(k,p+e.yyx).x-field(k,p-e.yyx).x);
+    if(length(g)<1e-7||f< -c.low.w*.5){
+      atomicStore(&stats[10],2u);
+      continue;
+    }
+    n=normalize(g);
+    p+=n*max(r-f,0.);
+    near=f;
+    vel=c.speed.xyz+cross(c.spin.xyz,p-c.pivot.xyz);
+  }
+  let f=clamp((1.4-near/d)/.9,0.,1.);
+  a.p=vec4f(p,a.p.w);
+  a.normal=vec4f(n,.205*f*f);
+  a.wall=vec4f(vel,a.wall.w);
+  return a;
+}
+
+@compute @workgroup_size(64)
+fn predict(@builtin(global_invocation_id) tid:vec3u){
+  let i=tid.x;
+  if(i>=u32(cfg.fluid.x)){return;}
+  oldPosition[i]=src[i].p;
+  let dt=cfg.fluid.z;
+  var a=src[i];
+  a.p=vec4f(a.p.xyz+dt*(a.v.xyz-vec3f(0.,cfg.tap.z*dt,0.)),1.);
+  a.v=vec4f(src[i].p.xyz,a.v.w);
+  dst[i]=projected(a);
+}
+
+fn cell(x:vec3f)->vec3i{return vec3i(floor(x/(2.*cfg.fluid.y)));}
+fn hash(c:vec3i)->u32 {
+  let h=vec3u(c)*vec3u(73856093u,19349663u,83492791u);
+  return (h.x^h.y^h.z)%(arrayLength(&offsets)-1u);
+}
+@compute @workgroup_size(64)
+fn countCells(@builtin(global_invocation_id) tid:vec3u){
+  if(tid.x<u32(cfg.fluid.x)){atomicAdd(&offsets[hash(cell(src[tid.x].p.xyz))],1u);}
+}
+// 연속 구간의 국소 합을 병렬로 만들고 구간별 오프셋으로 누적합을 완성한다.
+var<workgroup> partial:array<u32,256>;
+@compute @workgroup_size(256)
+fn scan(@builtin(local_invocation_index) lane:u32){
+  let length=arrayLength(&offsets);
+  let span=(length+255u)/256u;
+  let start=lane*span;
+  let end=min(start+span,length);
+  var total=0u;
+  for(var k=start;k<end;k++){total+=atomicLoad(&offsets[k]);}
+  partial[lane]=total;
+  workgroupBarrier();
+  for(var j=1u;j<256u;j*=2u){
+    var extra=0u;
+    if(lane>=j){extra=partial[lane-j];}
+    workgroupBarrier();
+    partial[lane]+=extra;
+    workgroupBarrier();
+  }
+  var base=partial[lane]-total;
+  for(var k=start;k<end;k++){
+    base+=atomicLoad(&offsets[k]);
+    atomicStore(&offsets[k],base);
+  }
+}
+@compute @workgroup_size(64)
+fn scatter(@builtin(global_invocation_id) tid:vec3u){
+  let i=tid.x;
+  if(i>=u32(cfg.fluid.x)){return;}
+  let index=atomicSub(&offsets[hash(cell(src[i].p.xyz))],1u)-1u;
+  order[index]=i;
+}
+
+fn blocked(a:Point,b:Point)->bool{
+  if(a.normal.w==0.||b.normal.w==0.||dot(a.normal.xyz,b.normal.xyz)>.25){return false;}
+  let p=(a.p.xyz+b.p.xyz)*.5;
+  return field(0u,p).x<=0.||field(1u,p).x<=0.;
+}
+fn visit(i:u32,mode:u32)->vec4f{
+  let a=src[i];
+  let c=cell(a.p.xyz);
+  var rho=.193939394+a.normal.w;
+  var diag=0.;
+  var grad=-2.*a.normal.w*a.normal.xyz;
+  var shift=vec3f(0.);
+  if(mode==1u){shift=grad*info[i].x;}
+  for(var k=0;k<27;k++){
+    let key=c+vec3i(k%3,k/3%3,k/9)-vec3i(1);
+    let h=hash(key);
+    let end=atomicLoad(&offsets[h+1u]);
+    for(var index=atomicLoad(&offsets[h]);index<end;index++){
+      let j=order[index];
+      let b=src[j];
+      if(j==i||any(cell(b.p.xyz)!=key)){continue;}
+      let dp=(a.p.xyz-b.p.xyz)/cfg.fluid.y;
+      let r2=dot(dp,dp);
+      if(r2>=4.||blocked(a,b)){continue;}
+      let q=1.-r2*.25;
+      let w=.193939394*q*q*q;
+      let r=sqrt(max(r2,1e-10));
+      let g=dp*(-.44762328*(1.-.5*r)*(1.-.5*r)/r);
+      if(mode==0u){rho+=w;grad+=g;diag+=dot(g,g);}
+      if(mode==1u){shift+=(info[i].x+info[j].x)*g;}
+      if(mode==2u){shift+=cfg.fluid.w*w*(b.v.xyz-a.v.xyz);}
+    }
+  }
+  if(mode==0u){return vec4f(-max(0.,rho-1.)/(diag+dot(grad,grad)+.03),rho,0.,0.);}
+  return vec4f(shift,0.);
+}
+@compute @workgroup_size(64)
+fn density(@builtin(global_invocation_id) tid:vec3u){
+  let i=tid.x;
+  if(i<u32(cfg.fluid.x)){info[i]=visit(i,0u).xy;}
+}
+@compute @workgroup_size(64)
+fn correct(@builtin(global_invocation_id) tid:vec3u){
+  let i=tid.x;
+  if(i>=u32(cfg.fluid.x)){return;}
+  let dx=visit(i,1u).xyz;
+  var a=src[i];
+  a.p=vec4f(a.p.xyz+dx*cfg.fluid.y*min(.72,.23/max(length(dx),1e-8)),info[i].y);
+  dst[i]=projected(a);
+}
+@compute @workgroup_size(64)
+fn velocity(@builtin(global_invocation_id) tid:vec3u){
+  let i=tid.x;
+  if(i>=u32(cfg.fluid.x)){return;}
+  var a=src[i];
+  a.p.w=info[i].y;
+  a.v=vec4f((a.p.xyz-a.v.xyz)/cfg.fluid.z,a.v.w);
+  dst[i]=a;
+}
+
+fn zone(k:u32,q:vec3f)->u32{
+  let c=cfg.cups[k];
+  let voxel=vec3i(round((q-c.low.xyz)/c.low.w));
+  if(any(voxel<vec3i(0))||any(voxel>=vec3i(c.size.xyz))){return 0u;}
+  var v=0.;
+  if(k==0u){v=textureLoad(cupA,voxel,0).y;}
+  else{v=textureLoad(cupB,voxel,0).y;}
+  return u32(max(0.,round((v-1.)*256.)));
+}
+// 실제 유한 단면과 방향 판정은 CPU 경로와 동일한 코드를 사용한다.
+fn account(i:u32,k:u32,p:vec3f,inside:bool){
+  let c=cfg.cups[k];
+  let q=turn(vec4f(-c.q.xyz,c.q.w),p-c.pivot.xyz);
+  if(inside){
+    let z=zone(k,q);
+    if(z>0u){atomicAdd(&stats[1040u+k*32u+z-1u],1u);}
+  }
+  let before=turn(vec4f(-c.lastQ.xyz,c.lastQ.w),oldPosition[i].xyz-c.lastPivot.xyz);
+  for(var j=u32(c.pivot.w);j<u32(c.size.w);j++){
+    let port=ports[j];
+    let delta=q-port.center.xyz;
+    let pad=distance(before,q)+cfg.fluid.y*.3;
+    if(abs(dot(delta,port.normal.xyz))>pad||length(delta)>port.center.w+pad){continue;}
+    let slot=atomicAdd(&stats[14],1u);
+    if(slot<1024u){
+      let a=1104u+slot*8u;
+      atomicStore(&stats[a],i);atomicStore(&stats[a+1u],k);
+      for(var axis=0u;axis<3u;axis++){
+        atomicStore(&stats[a+2u+axis],bitcast<u32>(before[axis]*1000.));
+        atomicStore(&stats[a+5u+axis],bitcast<u32>(q[axis]*1000.));
+      }
+    }
+    break;
+  }
+}
+@compute @workgroup_size(64)
+fn finish(@builtin(global_invocation_id) tid:vec3u){
+  let i=tid.x;
+  if(i>=u32(cfg.fluid.x)){return;}
+  var a=src[i];
+  var v=a.v.xyz+visit(i,2u).xyz;
+  if(a.normal.w>.19){v-=min(0.,dot(a.normal.xyz,v-a.wall.xyz))*a.normal.xyz;}
+  let p=a.p.xyz;
+  if(!(length(v)<100.&&length(p)<10.&&a.p.w<100.)){atomicStore(&stats[10],1u);}
+  atomicMax(&stats[8],bitcast<u32>(length(v)));
+  atomicMax(&stats[9],bitcast<u32>(max(0.,a.p.w-1.)));
+  let old=u32(a.wall.w);
+  var place=select(0u,3u,p.y<=.006);
+  for(var k=0u;k<2u;k++){
+    let inside=field(k,p).y>select(.55,.45,old==k+1u);
+    if(inside){place=k+1u;}
+    account(i,k,p,inside);
+  }
+  atomicAdd(&stats[place],1u);
+  if(old!=place){
+    if(old==1u||old==2u){
+      atomicAdd(&stats[3u+old],1u);
+      a.v.w=f32(old);
+    }
+    if(place==1u||place==2u){
+      atomicAdd(&stats[5u+place],1u);
+      if(place==2u&&a.v.w==1.){atomicAdd(&stats[11],1u);}
+      if(place==1u&&a.v.w==2.){atomicAdd(&stats[12],1u);}
+      a.v.w=0.;
+    }
+  }
+  a.wall.w=f32(place);
+  a.v=vec4f(v,a.v.w);
+  dst[i]=a;
+  // 급수구 충돌 검사용 국소 표본만 호스트로 보낸다.
+  if(distance(p,vec3f(cfg.tap.x,cfg.tap.y-.006,0.))<.009+cfg.fluid.y){
+    let slot=atomicAdd(&stats[13],1u);
+    if(slot<256u){
+      let j=16u+slot*4u;
+      atomicStore(&stats[j],i);
+      atomicStore(&stats[j+1u],bitcast<u32>(p.x));
+      atomicStore(&stats[j+2u],bitcast<u32>(p.y));
+      atomicStore(&stats[j+3u],bitcast<u32>(p.z));
+    }
+  }
+}

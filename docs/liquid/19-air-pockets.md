@@ -35,9 +35,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-pockets.test.js`에 사례를 추가한다. 알려진 기체 연결·분리와 합체, 기체 유입 및 액체 유출 부호를 확인한다.
-- [ ] `node --test test/liquid-pockets.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `pockets.js`, `phases.js`, `riemann.js`, `interfacial.js`, `cases.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 병목과 부츠의 기체 단면, 기체 질량과 접속 상태, 사이펀 대조군을 비교한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-pockets.test.js`에서 기체의 연결·분리·합체, 출입 부호와 밀도 이상 처리 항목을 검사한다.
+- [x] `node --test test/liquid-pockets.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `pockets.js`, `phases.js`, `shapes/variants.js`, `instruments.js`에 이 단계의 변경을 반영한다.
+- [ ] 부츠의 기체 유입과 최대 유량 시차, 사이펀의 지속 배출을 장시간 검증한다.
+- [x] Chrome에서 부츠, 모래시계, 사이펀과 이중 격실의 포켓 수와 연결 상태를 확인한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

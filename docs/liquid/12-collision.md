@@ -32,9 +32,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-collision.test.js`에 사례를 추가한다. 끝점이 모두 벽 밖인 횡단, 좁은 틈, 가려진 이웃 쌍을 검사한다.
-- [ ] `node --test test/liquid-collision.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `geometry/distance.js`, `geometry/sweep.js`, `boundaries.js`, `neighbors.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 거친 거리 격자와 정밀 경로에서 얇은 칸막이 양쪽의 물을 비교한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-collision.test.js`에서 얇은 칸막이의 양방향 횡단, 입구 통과와 차폐 항목을 검사한다.
+- [x] `node --test test/liquid-collision.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `geometry/distance.js`, `boundaries.js`, `engine.js`에 이 단계의 변경을 반영한다.
+- [ ] 최초 접촉 시각과 벽 밀도 적분을 적용하고 같은 모의 시각의 CPU·GPU 오차를 대조한다.
+- [x] Chrome에서 이중 격실의 연결창과 양쪽 재고를 CPU와 상주 GPU로 확인한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

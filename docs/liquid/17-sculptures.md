@@ -29,9 +29,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-sculptures.test.js`에 사례를 추가한다. 외부 장식만 바꾼 복제 형상의 용량과 내부 통로 연결성을 비교한다.
-- [ ] `node --test test/liquid-sculptures.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `shapes/sculptures.js`, `geometry/compile.js`, `view.js`, `motion.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 다섯 조형 용기의 절단면을 돌려 보고 손잡이·뿔의 충돌과 내부 잔량을 확인한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-sculptures.test.js`에서 장식의 용량 영향과 덤벨 내부 연결 항목을 검사한다.
+- [x] `node --test test/liquid-sculptures.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `shapes/sculptures.js`, `geometry/compile.js`, `view.js`, `motion.js`에 이 단계의 변경을 반영한다.
+- [ ] 다섯 용기의 손잡이·뿔 충돌과 최소 벽 두께를 전수 검사하고 단면별 범례를 추가한다.
+- [x] Chrome에서 조형 5종을 세로 단면으로 돌려 보고 잔량과 질량 오차를 확인한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

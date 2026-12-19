@@ -7,7 +7,8 @@ import {vessel} from './vessels.js';
 export async function runner(spec){
   let mm=spec.mm||5;
   let gpu,cpu=0,cost=0,why,record;
-  const supported=spec.model==='pbf'&&spec.device!=='cpu';
+  const special=spec.cups.some(c=>c.shape);
+  const supported=!special&&spec.model==='pbf'&&spec.device!=='cpu';
   if(supported){
     try{
       gpu=await createGPU(spec.mm||2.5);
@@ -25,6 +26,7 @@ export async function runner(spec){
     }catch(e){why=e.message;gpu?.dispose();gpu=null;record=null;}
   }
   const plan=choose(supported?spec.device:'cpu',record?.cpu,record?.cost);
+  if(special)plan.reason='특수 용기 · CPU 형상 해석';
   if(why)plan.reason='WebGPU 초기화 실패 · '+why;
   if(spec.model!=='pbf')plan.reason='연구 사례 · CPU 기준 계산';
   if(plan.backend==='CPU'){gpu?.dispose();gpu=null;}
@@ -48,7 +50,7 @@ export async function runner(spec){
       plan.backend='CPU';plan.reason='품질 측정 중 WebGPU 중단 · '+e.message;
     }
   }
-  const state=experiment({...spec,...plan,...quality(mm),...(spec.model==='neck'?{capacity:mm<5?80000:10000}:{})});
+  const state=experiment({...spec,...plan,...(spec.model==='pockets'?{capacity:180000,d:mm*.001}:quality(mm)),...(spec.model==='neck'?{capacity:mm<5?80000:10000}:{})});
   if(!gpu&&mm<4)state.reason+=' · 고해상도 CPU 저속 실행';
   async function advance(s,dt){
     if(gpu&&s.n){

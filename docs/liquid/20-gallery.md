@@ -13,7 +13,7 @@
 3. 새 종류를 확정하면 별도 적용 없이 모델을 바꾼다. [현재 즉시 교체 규칙](06-transfer.md#컵-종류-변경-회귀-시험)을 유지한다. 형상 준비 중에는 새 이름과 준비 상태를 함께 표시하고 이전 입자와 이전 계측을 섞지 않는다. 재선택은 앞선 작업을 취소한다.
 4. 지원하지 않는 조합은 이유와 가능한 실험을 안내한다. 예를 들어 밀폐형 모래시계는 일반 급수·따르기 대신 뒤집기 시험을 제공한다. 해석기나 기체 물성을 뒤에서 몰래 바꾸지 않는다. 투명도, 절단면, 입자·수면 전환은 계산 상태를 보존한다.
 
-수정 위치는 `index.html`, `src/guide/liquid.js`, `src/guide/content.js`, `src/guide/diagrams/liquid.mmd`와 아래 액체 제어기다. 기존 단원의 수식·대체 목록·표를 유지하고 현재 형상에서 측정할 수 없는 항목과 사유를 표시한다.
+수정 위치는 `index.html`, `src/guide/content.js`, `src/guide/diagrams/liquid.mmd`와 아래 액체 제어기다. 기존 단원의 수식·대체 목록·표를 유지하고 현재 형상에서 측정할 수 없는 항목과 사유를 표시한다.
 
 ## 동일 조건 비교
 
@@ -37,9 +37,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-gallery.test.js`에 사례를 추가한다. 등록 수, 키보드 선택, 지연 응답 무시, 독립 비교와 취소를 확인한다.
-- [ ] `node --test test/liquid-gallery.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `gallery.js`, `compare.js`, `index.js`, `controls.js`, `liquid.css`, `validation.worker.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 세 화면 폭에서 검색·즉시 교체·비교·탭 전환·저사양 경로를 회귀 시험한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-gallery.test.js`에서 28종 조합, 간격 제한, 비교 조건과 취소 후 응답 순서 항목을 검사한다.
+- [x] `node --test test/liquid-gallery.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `gallery.js`, `compare.js`, `index.js`, `controls.js`, `liquid.css`, `compare.worker.js`, `thumbnail.worker.js`에 이 단계의 변경을 반영한다.
+- [ ] 스크린 리더에서 카드와 표를 구분하고 실측한 실물 대조군과 수치 오차를 비교한다.
+- [x] Chrome에서 세 화면 폭의 갤러리, 키보드 검색, 즉시 교체, 비교와 탭 전환, CPU 복귀를 검사한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.

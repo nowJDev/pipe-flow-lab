@@ -61,8 +61,8 @@ export function createSurface(renderer,fail){
     for(let i=0;i<s.n;i++){
       const k=i*6,x=raw[k],y=raw[k+1],z=raw[k+2];
       if(s.multi&&mode==='surface'){
-        if(s.model==='neck'&&raw[k+5]&&z>0)continue;
-        if(s.model!=='neck'&&z>0&&(!s.gas||!raw[k+5]))continue;
+        if((s.model==='neck'||s.model==='pockets')&&raw[k+5]&&z>0)continue;
+        if(s.model!=='neck'&&s.model!=='pockets'&&z>0&&(!s.gas||!raw[k+5]))continue;
       }
       if(grid){
         if(Math.abs(z)>s.d)continue;

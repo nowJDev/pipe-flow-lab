@@ -1,0 +1,145 @@
+// 용기 검색과 해상도 판정, 키보드 탐색 및 미리보기를 관리한다.
+import {allNames} from './vessels.js';
+import {model} from './geometry/compile.js';
+import {levels} from './backend.js';
+import {$} from './controls.js';
+
+const groups=['기본','비대칭','내부 구조','특수 배출','조형'];
+const keys=Object.keys(allNames);
+const group=id=>groups[Math.ceil(Math.max(0,keys.indexOf(id)-7)/5)];
+export function filterModels(text,kind=''){
+  return keys.filter(id=>(!kind||group(id)===kind)&&(id+' '+allNames[id]+' '+group(id)).toLowerCase()
+    .replaceAll(' ','').includes(text.toLowerCase().replaceAll(' ','')));
+}
+
+export function spacingPlan(cups,requested){
+  const width=Math.min(...cups.map(c=>model(c.type)?.width??Infinity));
+  const mm=requested||Array.from(levels.keys()).find(v=>width/v>=4);
+  const cells=width/mm,ok=levels.has(mm)&&cells>=4;
+  return {mm,cells,ok,reason:!ok?'통로 폭 '+width+' mm · 입자 간격을 자동 또는 '+width/4+' mm 이하로 설정하세요.':
+    cells<8?'통로 '+cells.toFixed(1)+'간격 · 정성 관찰용':''};
+}
+
+export function gallery(pick){
+  const popup=$('catalog'),q=$('search'),grid=$('cards'),cat=$('group');
+  const cards=new Map();
+  let worker;
+  for(const name of groups)cat.add(new Option(name,name));
+  function show(){
+    const ids=filterModels(q.value,cat.value);
+    $('count').textContent=ids.length+'종';
+    grid.replaceChildren(...ids.map(id=>{
+      const b=cards.get(id);
+      b.setAttribute('aria-pressed',String(id===$('type').value));
+      return b;
+    }));
+    if(!ids.length)grid.textContent='일치하는 용기가 없습니다.';
+  }
+  for(const id of keys){
+    const item=document.createElement('button'),image=document.createElement('canvas');
+    const name=document.createElement('strong'),note=document.createElement('small'),detail=document.createElement('small');
+    image.width=144;image.height=108;image.setAttribute('aria-hidden','true');
+    name.textContent=allNames[id];note.textContent=group(id);
+    const s=model(id);
+    detail.textContent=s?s.width+' mm 통로 · '+spacingPlan([{type:id}],0).mm+' mm 간격':'기본 실험';
+    if(id==='hourglass')detail.textContent='밀폐 · 뒤집기 실험';
+    if(id==='funnel')detail.textContent='열린 출구 · 연속 급수';
+    item.append(image,note,name,detail);
+    item.onclick=()=>{popup.close();pick(id);};
+    cards.set(id,item);
+  }
+  $('gallery').onclick=()=>{
+    if(!worker){
+      worker=new Worker(new URL('./thumbnail.worker.js',import.meta.url),{type:'module'});
+      worker.onmessage=({data:{id,pixels,ml}})=>{
+        const card=cards.get(id);
+        card.firstChild.getContext('2d').putImageData(new ImageData(pixels,144,108),0,0);
+        card.children[1].textContent=group(id)+(id==='funnel'?'':' · 약 '+Math.round(ml)+' mL');
+      };
+      worker.postMessage(keys);
+    }
+    $('catalog-title').textContent='용기 '+(+$('cup').value?'B':'A')+' 선택';
+    q.value=cat.value='';show();popup.showModal();q.focus();
+  };
+  $('close').onclick=()=>popup.close();
+  popup.onclose=()=>$('gallery').focus();
+  q.oninput=cat.onchange=show;
+  popup.onkeydown=e=>{
+    if(e.key==='Enter'&&e.target===q){e.preventDefault();grid.querySelector('button')?.click();return;}
+    const buttons=Array.from(grid.querySelectorAll('button'));
+    const cols=getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+    const step={ArrowUp:-cols,ArrowDown:cols,ArrowRight:1,ArrowLeft:-1}[e.key];
+    if(step&&(e.target===q&&e.key==='ArrowDown'||grid.contains(e.target))){
+      e.preventDefault();
+      const i=buttons.indexOf(e.target);
+      buttons[i<0?0:Math.max(0,Math.min(buttons.length-1,i+step))]?.focus();
+    }
+  };
+  return ()=>worker?.terminate();
+}
+
+function draw(results,mm){
+  const boot=!!results[0].direction,end=boot?6:1.05;
+  const host=$('results'),table=document.createElement('table');
+  const add=(items,tag='td')=>{
+    const row=table.insertRow();
+    for(const v of items){
+      const cell=document.createElement(tag);cell.textContent=v;row.append(cell);
+    }
+  };
+  add(['용기','초기 mL','잔량 mL','첫 유출','최대 mL/s','누수','질량 오차','계산 시간'],'th');
+  for(const [i,r] of results.entries())add([boot?'앞코 '+r.direction:(i?'B · ':'A · ')+allNames[r.type],r.initial.toFixed(2),r.remaining.toFixed(2),
+    r.angle===null?'미관측':r.angle.toFixed(1)+'°',r.peak.toFixed(2),r.leaks+'회',r.error.toFixed(3)+'%',(r.ms/1000).toFixed(2)+' s']);
+  const graph=document.createElement('canvas'),g=graph.getContext('2d');
+  graph.width=760;graph.height=185;graph.setAttribute('role','img');
+  graph.setAttribute('aria-label','모의 시간별 잔량과 유출량');
+  g.font='13px system-ui';
+  for(const [i,key] of ['ml','rate'].entries()){
+    const x=45+375*i,peak=Math.max(1,...results.flatMap(r=>r.points.map(p=>p[key])));
+    g.fillStyle='#234348';g.fillText(i?'유출량 (mL/s)':'잔량 (mL)',x,18);
+    g.fillText(peak.toFixed(0),x-36,41);g.fillText('0',x-14,152);g.fillText(end+' s',x+258,171);
+    g.strokeStyle='#b9cec2';g.strokeRect(x,38,295,110);
+    for(const [j,r] of results.entries()){
+      g.strokeStyle=g.fillStyle=['#137b8b','#c56424','#7845b1'][j];
+      g.fillText(boot?r.direction:j?'B':'A',x+187+j*41,18);
+      g.lineWidth=2;g.beginPath();
+      for(const [k,p] of r.points.entries()){
+        const X=x+295*Math.min(p.time/end,1);
+        if(k&&!i)g.lineTo(X,148-r.points[k-1][key]*110/peak);
+        g.lineTo(X,148-p[key]*110/peak);
+      }
+      g.stroke();
+    }
+  }
+  host.replaceChildren(graph,table);
+  $('progress').textContent='비교 완료 · '+mm+' mm · CPU PBF';
+}
+export function comparison(spec,pause){
+  let task;
+  function stop(message=''){
+    if(task){
+      task.terminate();task=null;pause(false);
+    }
+    $('progress').textContent=message;
+    $('cancel').disabled=true;
+  }
+  $('basis').onchange=()=>{
+    stop();$('results').replaceChildren();$('boot-help').hidden=$('basis').value!=='boot';
+  };
+  $('compare').onclick=()=>{
+    stop();pause(true);
+    $('results').replaceChildren();$('progress').textContent='비교 준비 중';
+    const w=task=new Worker(new URL('./compare.worker.js',import.meta.url),{type:'module'});
+    $('cancel').disabled=false;
+    w.onmessage=({data})=>{
+      if(w!==task)return;
+      if(data.error)stop(data.error);
+      else if(data.results){stop();draw(data.results,data.mm);}
+      else $('progress').textContent='독립 계산 중 · '+data.progress+'%';
+    };
+    w.onerror=e=>{if(task===w)stop('비교 실패 · '+e.message);};
+    w.postMessage({spec:spec(),boot:$('basis').value==='boot',fraction:$('basis').value==='fraction'});
+  };
+  $('cancel').onclick=()=>stop('비교 중단');
+  return ()=>{stop();$('results').replaceChildren();};
+}

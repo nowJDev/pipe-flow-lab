@@ -25,9 +25,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-pose.test.js`에 사례를 추가한다. 회전 왕복과 접점 속도, 두 용기의 경유점 충돌을 검사한다.
-- [ ] `node --test test/liquid-pose.test.js`로 새 계약이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `pose.js`, `motion.js`, `controls.js`, `view.js`, `index.js`, `inventory.js`에 이 단계의 변경을 반영한다.
-- [ ] 같은 시험을 다시 실행해 정상·경계·실패 조건을 대조한다.
-- [ ] Chrome에서 드래그와 축 입력, 자동 따르기 중지, 탭 왕복과 제자리 복귀를 확인한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 코드·시험·검증 기록을 함께 커밋한다.
+위 내용은 개발 목표다. [현재 구현과 검증 범위](results-11-20.md)에서 설계와의 차이를 확인한다.
+
+- [x] `test/liquid-pose.test.js`에서 세 축의 역변환, 최단 회전 보간과 각속도 항목을 검사한다.
+- [x] `node --test test/liquid-pose.test.js`로 해당 단계의 시험을 실행한다.
+- [x] `src/simulation/liquid/` 아래 `pose.js`, `motion.js`, `controls.js`, `view.js`, `index.js`, `inventory.js`에 이 단계의 변경을 반영한다.
+- [ ] 두 돌출부가 경유점 사이에서 교차하는 경로와 고리별 포인터 드래그 오차를 측정한다.
+- [x] Chrome에서 축 입력과 회전 고리 표시, 탭 왕복, 따르기 중 제자리 복귀를 확인한다.
+- [x] [공통 검사](README.md#단계별-완료-기준) 중 실행한 항목과 남은 검증을 [결과 문서](results-11-20.md)에 기록하고 코드·시험과 함께 커밋한다.
