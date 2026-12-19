@@ -2,9 +2,9 @@
 import { momentShader } from './moments.js';
 import { directions, weights, opposite } from './lbm.js';
 
-function collisionSource(rates) {
+function collisionSource(rates,shifted) {
   if(rates.collision==='bgk') return {prefix:'',delta:i=>`p.omega*(e-f${i})`};
-  const prefix=directions.map((d,i)=>`let d${i}=eq(${weights[i]},vec3f(${d}),vec4f(r,u))-f${i};`).join('\n');
+  const prefix=directions.map((d,i)=>`let d${i}= ${shifted?'eqDr':'eq'}(${weights[i]},vec3f(${d}),vec4f(r,u)${shifted?',dr':''})-f${i};`).join('\n');
   if(rates.collision==='mrt') {
     const {code,delta}=momentShader(directions,weights,rates);
     return {prefix:prefix+'\n'+code,delta};
@@ -13,8 +13,10 @@ function collisionSource(rates) {
     `(.5*p.omega*(d${i}+d${opposite[i]})+.5*${rates.odd}f*(d${i}-d${opposite[i]}))`};
 }
 
-export function flowShader(rates,extended=false,face=false) {
-  const collision=collisionSource(rates);
+export function flowShader(rates,extended=false,face=false,{population,workgroupSize=128,wallRule,block}={}) {
+  const conservative=wallRule==='conservative';
+  const shifted=population==='shifted';
+  const collision=collisionSource(rates,shifted);
   return `
 struct Params { inflow:f32, du:f32, omega:f32, nx:u32, size:u32, ny:u32, localGrid:u32, channel:u32 };
 @group(0) @binding(0) var<storage,read> fin:array<f32>;
@@ -23,26 +25,45 @@ struct Params { inflow:f32, du:f32, omega:f32, nx:u32, size:u32, ny:u32, localGr
 @group(0) @binding(3) var<storage,read_write> field:array<vec4f>;
 @group(0) @binding(4) var<uniform> p:Params;
 @group(0) @binding(5) var<storage,read_write> fault:atomic<u32>;
-fn eq(w:f32, c:vec3f, h:vec4f)->f32 {
+${shifted?`fn eqDr(w:f32,c:vec3f,h:vec4f,dr:f32)->f32 {
+ let s=3.*dot(h.yzw,c);
+ return w*(dr+h.x*(s+.5*s*s-1.5*dot(h.yzw,h.yzw)));
+}
+fn eq(w:f32,c:vec3f,h:vec4f)->f32 {
+ return eqDr(w,c,h,h.x-1.);
+}`:`fn eq(w:f32, c:vec3f, h:vec4f)->f32 {
  let dot3=3.*dot(h.yzw,c);
  return w*h.x*(1. + dot3 + .5*dot3*dot3 - 1.5*dot(h.yzw,h.yzw));
-}
-fn population(base:u32, i:u32, regular:u32)->f32 {
+}`}
+fn population(base:u32, i:u32, regular:u32${conservative?',leak:ptr<function,f32>':''})->f32 {
  if(base==0u){return fin[regular];}
  let idx=link[base+i];
  if(idx<0x80000000u){return fin[idx];}
  let j=idx&0x7fffffffu;
  let b=fin[link[j+1u]];
- return b+bitcast<f32>(link[j+2u])*(fin[link[j]]-b)${extended?'+bitcast<f32>(link[j+4u])*(fin[link[j+3u]]-b)':''};
+ let back=b+bitcast<f32>(link[j+2u])*(fin[link[j]]-b)${extended?'+bitcast<f32>(link[j+4u])*(fin[link[j+3u]]-b)':''};
+ ${conservative?'*leak+=back-fin[link[j]];':''}
+ return back;
 }
-@compute @workgroup_size(128)
+@compute @workgroup_size(${workgroupSize})
 fn main(@builtin(global_invocation_id) id:vec3u) {
  let k=id.x;
  let n=p.size;
  if (k>=n || link[k]==0xffffffffu) {return;}
+ ${block?`let base=(k>>9u)<<9u;
+ let width=min(512u,n-base);
+ let cell=k+18u*base;
+ let stride=vec3i(1,8,64);`:`let width=n;
+ let cell=k;
+ let stride=vec3i(1,i32(p.nx),i32(p.nx*p.ny));`}
  var r=0.;
  var m=vec3f(0.);
- ${directions.map((d,i)=>'let f'+i+'=population(link[k],'+i+'u,'+i+'u*n+k-bitcast<u32>(dot(vec3i('+d+'),vec3i(1,i32(p.nx),i32(p.nx*p.ny))))); r+=f'+i+'; m+=f'+i+'*vec3f('+d+');').join('\n')}
+ ${conservative?'var leak=0.;':''}
+ ${directions.map((d,i)=>(conservative&&i===0?'var f':'let f')+i+'=population(link[k],'+i+'u,'+i+'u*width+cell-bitcast<u32>(dot(vec3i('+d+'),stride))'+(conservative?',&leak':'')+'); r+=f'+i+'; m+=f'+i+'*vec3f('+d+');').join('\n')}
+ ${conservative?`
+ f0-=leak;r-=leak;
+ if(link[k]!=0u && !(${weights.map((w,i)=>`f${i}>=(-${shifted?w:0}f)`).join(' && ')})){atomicOr(&fault,4u);return;}`:''}
+ ${shifted?'let dr=r; r=1.+dr;':''}
  if (!(r>0.) || bitcast<u32>(r)>=0x7f800000u) { atomicOr(&fault,1u); return; }
  let u=m/r;
  let v=u+vec3f(p.du,0.,0.);
@@ -63,7 +84,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
    }
    field[b]=hb;
  }
- let baseEq=1.-1.5*dot(u,u);
+ let baseEq=${shifted?'':'1.'}-1.5*dot(u,u);
  ${collision.prefix}
  let diff=-1.5*p.du*(2.*u.x+p.du);
  ${directions.map((d,i)=>`{
@@ -71,9 +92,9 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
  let w=${weights[i]};
  let s=3.*dot(c,u);
  let ds=3.*c.x*p.du;
- let e=w*r*(baseEq+s+.5*s*s);
+ let e=${shifted?'w*(dr+r*(baseEq+s+.5*s*s))':'w*r*(baseEq+s+.5*s*s)'};
  let q=f${i}+${collision.delta(i)}+w*r*(diff+ds*(1.+s+.5*ds));
- fout[${i}u*n+k]=q;
+ fout[${i}u*width+cell]=q;
  if(edge){fout[${i}u*n+b]=eq(w,c,hb)+q-eq(w,c,h);}
  }`).join('\n')}
 }

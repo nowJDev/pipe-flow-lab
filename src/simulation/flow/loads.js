@@ -1,15 +1,27 @@
 // 실제 반사 분포로 벽 운동량과 모델 기준 모멘트를 적분하고 동기 구간별로 평균한다.
 import { wallLink, returning } from './wall.js';
-import { directions, opposite } from './lbm.js';
+import { directions, opposite, weights } from './lbm.js';
 
 const cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a];
 export const wallImpulse=(out,back,direction)=>direction.map(v=>(out+back)*v);
 
+// 벽 일부만 하중을 집계하는 경우에도 정지 압력과 원점 기준 모멘트가 남는다.
+export function restLoads(rows,stride=9,perLink=false){
+  const result=new Float64Array(perLink?rows.length/stride*6:6);
+  for(let i=0;i<rows.length;i+=stride){
+    const d=i+stride-6,weight=rows[d]**2+rows[d+1]**2+rows[d+2]**2===1?1/18:1/36;
+    const offset=perLink?6*i/stride:0;
+    for(let j=0;j<6;j++)result[offset+j]+=2*weight*rows[d+j];
+  }
+  return result;
+}
+
 // 한 행은 두 분포 주소, 보간 계수, 유동축 방향, 모델축 모멘트 팔이다.
-export function loadPlan(grid,origin,gpu=false) {
+export function loadPlan(grid,origin,gpu=false,solver=grid.solver) {
   const {size,nx,ny,boundary:b,solid,basis,world,active}=grid;
   const addr=(k,i)=>gpu?i*size+k:19*k+i;
   const rows=[];
+  const shifted=solver?.population==='shifted';
   const extended=grid.solver?.wallRule==='quadratic';
   const stride=extended?11:9;
   function link(k,i,q,geom) {
@@ -30,6 +42,8 @@ export function loadPlan(grid,origin,gpu=false) {
       }
     }
   }
+  const centered=solver?.forceMode==='centered';
+  const reference=centered?restLoads(rows,stride):null;
   const data=gpu?Float32Array.from(rows):Float64Array.from(rows);
   if(gpu) {
     const ids=new Uint32Array(data.buffer);
@@ -37,16 +51,23 @@ export function loadPlan(grid,origin,gpu=false) {
       ids[t]=rows[t]; ids[t+1]=rows[t+1];
       if(extended) ids[t+3]=rows[t+3];
     }
-    return {data};
+    return {data,reference};
   }
   const sum=new Float64Array(6);
+  let steps=0;
   function add(input) {
+    steps++;
     for(let t=0;t<data.length;t+=stride) {
-      const impulse=input[data[t]]+returning(input,data,t,extended);
+      const w=weights[data[t]%19],a=input[data[t]],b=returning(input,data,t,extended);
+      const impulse=centered?(shifted?a+b:(a-w)+(b-w)):a+b+(shifted?2*w:0);
       for(let j=0;j<6;j++) sum[j]+=impulse*data[t+stride-6+j];
     }
   }
-  return {data,add,take(){const result=Array.from(sum);sum.fill(0);return result;}};
+  return {data,reference,add,take(){
+    const result=Array.from(sum,(v,i)=>v+(reference?steps*reference[i]:0));
+    sum.fill(0);steps=0;
+    return result;
+  }};
 }
 
 export function summarizeLoads(values,c) {

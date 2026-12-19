@@ -40,3 +40,12 @@ export function returning(f,table,k,extended) {
   const linear=b+table[k+2]*(f[table[k]]-b);
   return extended ? linear+table[k+4]*(f[table[k+3]]-b) : linear;
 }
+
+// 0번 분포만 변경하면 운동량은 그대로 유지된다. 음수 검사는 물리 분포에서 한다.
+export function conserveRest(f,leak,weights,shifted){
+  f[0]-=leak;
+  for(let i=0;i<f.length;i++){
+    const physical=f[i]+(shifted?weights[i]:0);
+    if(!(physical>=0 && Number.isFinite(physical)))throw Error('보존형 반사 후 음수 또는 비유한 분포');
+  }
+}

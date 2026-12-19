@@ -120,6 +120,7 @@ export function validationPanel(run,stop,observe) {
     const opts=r.applied;
     const solver=opts?.solver;
     if(solver)note([solver.lattice.toUpperCase(),solver.collision.toUpperCase(),
+      solver.population==='shifted'?'이동 분포':'기본 분포',solver.forceMode==='centered'?'정지항 분리':'기존 하중',
       solver.collision==='trt'?'Λ '+solver.lambda:null,solver.wallRule,solver.inletRule,solver.probeRule,
       'U '+solver.uLat,opts.backend==='cpu'?solver.storage:solver.accumulation,opts.repeats+'회',
       '판정 '+opts.profile+' v'+opts.criteriaVersion].filter(Boolean).join(' · '));
@@ -141,33 +142,43 @@ export function validationPanel(run,stop,observe) {
       };
       out.append(save);
     }
-    table(['셀/D','최초 수렴','종료','T*','하중','Cd','Cl','Δp (Pa)','유량 차이','기존 기준','판정','사유'],
+    const overview=table(['셀/D','최초 수렴','종료','T*','하중','Cd','Cl','Δp (Pa)','유량 차이','기존 기준','판정','사유'],
       r.rows.map(a=>[a.d,a.first??'—',a.steps??'—',value(a.timeD),a.converged?'안정':'미확정',
         value(a.loads?.coefficients?.Cd),value(a.loads?.coefficients?.Cl),value(a.pressure),
-        Number.isFinite(a.fluxImbalance)?value(a.fluxImbalance*100)+'%p':'—',labels[a.legacyStatus]??'—',labels[a.status],a.reason??'']));
+        Number.isFinite(a.fluxImbalance)?value(a.fluxImbalance*100)+'%p':'—',labels[a.legacyStatus]??'—',labels[a.status],a.reasons?.join(' · ')||a.reason||'']));
+    const other=r.rows.filter(a=>a.alternative);
+    if(other.length)note('같은 10구간 재판정 · '+other.map(a=>a.d+'셀 '+(a.alternative.profile==='target'?'최종':'정밀')+
+      ' '+labels[a.alternative.status]+' '+a.alternative.reasons.join(' · ')).join(' / '));
+    if(opts?.schemaVersion==='3.0')table(['셀/D','τ','짝 이완율','홀 이완율','GPU 버퍼 (MiB)','실행 (s)'],
+      r.rows.map(a=>[a.d,value(a.relaxation?.tau),value(a.relaxation?.shear),value(a.relaxation?.odd),
+        value(a.allocatedBytes/2**20),value(a.ms/1000)]));
+    const balances=r.rows.filter(a=>a.massBalance);
+    if(balances.length)table(['셀/D','영역 변화','외부 순유입','벽 순유입','질량원','수지 잔차','보정 이전 벽','보정량'],
+      balances.map(a=>[a.d,...['deltaMass','boundary','wall','source','residual','wallRaw','correction'].map(k=>value(a.massBalance[k]))]));
     if(opts?.stopT)note('기존 기준은 같은 종료 시각의 마지막 3구간 하중과 마지막 압력·유량으로 판정합니다. 선택한 판정은 10구간을 검사합니다.');
     const metrics=r.rows.flatMap(a=>a.metrics.map(m=>({...m,id:a.d+'셀 '+m.id})));
+    let body;
     if(metrics.length){
-      const body=table(['항목','단위','기준','실측','오차','허용','판정'],metrics.map(m=>{
+      body=table(['항목','단위','기준','실측','오차','허용','남은 허용폭','판정'],metrics.map(m=>{
         const error=x=>m.errorKind==='relative'&&Number.isFinite(x)?fmt(x*100)+'%':value(x);
-        return [m.id,m.unit,value(m.reference),value(m.value),error(m.error),error(m.tolerance),
+        return [m.id,m.unit,value(m.reference),value(m.value),error(m.error),error(m.tolerance),error(m.margin),
           [labels[m.status],m.reason].filter(Boolean).join(' · ')];
       }));
-      const target=body.querySelector('[data-error=true]')?.parentElement;
-      if(target){
-        button.hidden=false;
-        target.tabIndex=-1;
-        button.onclick=()=>{target.focus();target.scrollIntoView({block:'center'});};
-      }
+    }
+    const target=(body?.querySelector('[data-error=true]')??overview.querySelector('[data-error=true]'))?.parentElement;
+    if(target){
+      button.hidden=false;
+      target.tabIndex=-1;
+      button.onclick=()=>{target.focus();target.scrollIntoView({block:'center'});};
     }
     const windows=r.rows.filter(a=>a.window?.stats);
     if(windows.length){
       note('마지막 10구간의 시간 안정성입니다. 압력은 각 구간 끝에서 읽습니다.');
-      table(['셀/D','구간','최대 잔차','Cl 표준편차','Cl 범위','Δp 범위','압력 마지막 값','독립 출구 잔차'],
+      table(['셀/D','구간','최대 잔차','Cl 표준편차','Cl 범위 / 한계','Cl 전후반 차이 / 한계','Δp 범위','압력 마지막 값','독립 출구 잔차'],
         windows.map(a=>[a.d,a.window.startStep+'~'+a.window.endStep,value(a.window.maxResidual),value(a.window.stats.Cl.sd),
-          value(a.window.stats.Cl.span),value(a.window.stats.pressure.span),value(a.pressures?.[a.applied?.probeRule]),value(a.faceResidual)]));
+          value(a.window.stats.Cl.span)+' / '+value(a.window.stats.Cl.tolerance),value(a.window.stats.Cl.drift)+' / '+value(a.window.stats.Cl.tolerance/2),value(a.window.stats.pressure.span),value(a.pressures?.[a.applied?.probeRule]),value(a.faceResidual)]));
     }
-    const groups=Object.entries(r.gridSeries??{}).flatMap(([k,items])=>items.map(g=>[k,g.grids.join(' → '),
+    const groups=Object.entries(r.gridSeries??{}).flatMap(([k,items])=>items.map(g=>[k+' ('+g.unit+')',g.grids.join(' → '),
       value(g.p),value(g.extrapolated),g.fine===null?'—':value(100*g.fine)+'%',value(g.absolute),describeStudy(g)]));
     if(groups.length){
       note('공간 수렴은 기준해와 따로 판정합니다. 공통 시각에서 4개 이상 연속 격자를 3회 반복해야 연속 판정이 가능합니다.');

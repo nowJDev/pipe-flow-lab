@@ -1,5 +1,12 @@
 // CPU 기준 격자와 WebGPU 후보의 실행 한도 및 측정 결과를 비교한다.
-export const version = 3;
+export const version = 4;
+export function dispatchArgs(limits,n,workgroupSize=128) {
+  const groups=Math.ceil(n/workgroupSize);
+  if(!Number.isSafeInteger(n)||n<1||![64,128,256].includes(workgroupSize)
+    ||workgroupSize>Math.min(limits.maxComputeInvocationsPerWorkgroup,limits.maxComputeWorkgroupSizeX)
+    ||groups>limits.maxComputeWorkgroupsPerDimension) throw RangeError('GPU 작업 그룹 한도 초과');
+  return new Uint32Array([groups,1,1]);
+}
 export const levels = { basic: 8, medium: 12, high: 16, veryHigh: 24 };
 export const settings = quality => {
   const D = levels[quality];

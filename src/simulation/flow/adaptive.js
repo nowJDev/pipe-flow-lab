@@ -3,6 +3,26 @@ import { U } from './lbm.js';
 import { levelsAt } from './blocks.js';
 import { interpolate } from './sample.js';
 
+export function runOptions(job){
+  const {surfaceMode='vertex',population='raw',distancesOverD,blockMode='box',dispatch='direct',
+    workgroupSize=128,doubleRead=false,reduceFlux=false,layout='direction',benchmarkSteps}=job;
+  const local=job.requestedGrid==='local';
+  const opts={population,surfaceMode,distancesOverD,blockMode,dispatch,workgroupSize,doubleRead,reduceFlux,layout,benchmarkSteps};
+  if(!['2.0','3.0'].includes(job.schemaVersion??'2.0')||
+    job.schemaVersion!=='3.0'&&Object.keys(opts).some(k=>job[k]!==undefined)||
+    !['raw','shifted'].includes(population)||local&&population==='shifted'||
+    !['vertex','offset','wall'].includes(surfaceMode)||surfaceMode!=='vertex'&&job.requestedGeometry!=='detail'||
+    surfaceMode==='offset'&&(!Array.isArray(distancesOverD)||!distancesOverD.length||
+      distancesOverD.length>16||new Set(distancesOverD).size!==distancesOverD.length||distancesOverD.some(x=>!Number.isFinite(x)||x<=0))||
+    !['box','tiles'].includes(blockMode)||blockMode==='tiles'&&(!local||job.maxD>128)||
+    !['direct','indirect'].includes(dispatch)||dispatch==='indirect'&&blockMode!=='tiles'||
+    !['direction','block'].includes(layout)||layout==='block'&&blockMode!=='tiles'||
+    benchmarkSteps!==undefined&&(!local||![32,2128].includes(benchmarkSteps))||
+    ![64,128,256].includes(workgroupSize)||typeof doubleRead!=='boolean'||typeof reduceFlux!=='boolean')
+    throw new RangeError('격자·분포·표면 조건이 올바르지 않습니다.');
+  return opts;
+}
+
 export const comparisonStep=2128;
 export function schedule(policy='fixed',maxD) {
   if (![32,64,128,256].includes(maxD) || (policy==='adaptive'&&maxD===256))
@@ -97,7 +117,7 @@ export function flowRefinement({grid:g,rho,velocity:u},extraSlots=Math.floor(g.s
       if(!value[i]) continue;
       for(const offset of cross) {
         const p=origin.map((v,j)=>v+8*offset[j]);
-        if(p.every((v,j)=>v>=2&&v<[nx,ny,nz][j]-2)) continue;
+        if(p.every((v,j)=>v>=2&&v<[nx,ny,nz][j]-2)&&(!g.tiles||active[index(...p)])) continue;
         const key=p.join(',');
         const score=value[i]/peaks[i];
         if(score>(candidates.get(key)?.score??0)) candidates.set(key,{p,score});
@@ -105,14 +125,39 @@ export function flowRefinement({grid:g,rho,velocity:u},extraSlots=Math.floor(g.s
     }
   }
   const lo=g.offset.map(v=>v-2*d+2),hi=lo.map((v,j)=>v+[nx,ny,nz][j]-4);
-  const result={d,candidates:candidates.size,selected:0,lo,hi,peaks};
+  const result={d,candidates:candidates.size,selected:0,lo,hi,peaks,tiles:[]};
   for(const {p} of [...candidates.values()].sort((a,b)=>b.score-a.score)) {
     const start=p.map((v,j)=>v+g.offset[j]-2*d);
     const a=start.map((v,j)=>Math.min(lo[j],v)),b=start.map((v,j)=>Math.max(hi[j],v+8));
     if(b.reduce((n,v,j)=>n*(v-a[j]+4),1)>g.size+extraSlots) continue;
     lo.splice(0,3,...a);
     hi.splice(0,3,...b);
+    result.tiles.push(start);
     result.selected++;
   }
   return result;
+}
+
+// 같은 면의 두 격자값을 비교해 다음 레벨에서 벽 바깥 완충 영역을 넓힌다.
+export function pressureRefinement(grid,previous,record,limit=32){
+  const d=record.d*2,byId=new Map(previous.samples.map((p,i)=>[p.id,i]));
+  const candidates=new Map(),a=previous.rows[0],b=record.rows[0];
+  for(const [i,p] of record.samples.entries()){
+    const j=byId.get(p.id);
+    const missing=j===undefined||!a.valid[j]||!b.valid[i];
+    const delta=missing?0:Math.abs(b.values[i]-a.values[j]);
+    const thin=(grid.boundary.hitsById[p.partId]??0)<5;
+    const fallback=grid.boundary.fallbackByPart?.[p.partId]??0;
+    if(!thin&&!missing&&!fallback&&delta<=.01)continue;
+    const point=p.pointD.map((v,k)=>v+12*p.normal[k]/d);
+    const tile=grid.basis.local(...point).map(v=>8*Math.floor(v*d/8));
+    const key=tile.join(',');
+    const score=(missing?4:0)+(thin?2:0)+(fallback?1:0)+Math.min(1,delta);
+    const item=candidates.get(key);
+    if(!item||score>item.score)candidates.set(key,{key,tile,score});
+  }
+  const ranked=[...candidates.values()].sort((a,b)=>b.score-a.score||a.key.localeCompare(b.key))
+    .map(x=>x.tile);
+  const tiles=ranked.slice(0,Math.max(0,limit));
+  return {d,candidates:candidates.size,selected:tiles.length,tiles,reserve:ranked.slice(tiles.length)};
 }

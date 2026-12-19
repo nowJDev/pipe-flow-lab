@@ -153,6 +153,18 @@
                 <option value="256">연구용 256셀</option>
               </select>
             </label>
+            <label id="flow-population-label">분포
+              <select id="flow-population"><option value="raw">기본</option><option value="shifted">이동 분포</option></select>
+            </label>
+            <label id="surface-label" hidden>표면 Cp
+              <select id="surface-mode"><option value="vertex">기존 정점</option><option value="offset">공통 거리</option><option value="wall">벽면 추정</option></select>
+            </label>
+            <label id="surface-distance-label" hidden>표시 거리
+              <select id="surface-distance"><option>0.01171875</option><option>0.015625</option><option selected>0.01953125</option></select> D
+            </label>
+            <label id="block-label" hidden>블록
+              <select id="block-mode"><option value="box">단일 영역</option><option value="direct">다중 · 직접</option><option value="indirect">다중 · 간접</option></select>
+            </label>
             <label id="sparse-label" hidden><input id="sparse" type="checkbox">희소 저장 실험</label>
             <label>계산 장치
               <select id="backend" aria-describedby="device-note">
@@ -171,6 +183,7 @@
             <span id="device-note" role="status"></span>
           </div>
           <div id="grid-evidence" hidden></div>
+          <button id="save-flow" class="reset" type="button" hidden>유동 진단 저장 (JSON)</button>
           <details class="lab" id="loads-panel">
             <summary>운전 조건과 공력 하중</summary>
             <div id="conditions">
@@ -238,10 +251,12 @@
                   <option value="10,20,40">10 · 20 · 40셀</option><option value="10">10셀</option><option value="20">20셀</option>
                   <option value="40">40셀</option><option value="80">80셀</option>
                   <option value="10,20,40,80">10 ~ 80셀</option><option value="40,80,160">40 · 80 · 160셀</option>
-                  <option value="10,20,40,80,160">10 ~ 160셀</option>
+                  <option value="20,40,80,160">20 · 40 · 80 · 160셀</option><option value="10,20,40,80,160">10 ~ 160셀</option>
                 </select></label>
                 <label>모델 <select id="dfg-lattice"><option>D3Q19</option><option>D2Q9</option></select></label>
                 <label>충돌 <select id="dfg-collision"><option>BGK</option><option selected>TRT</option><option>MRT</option></select></label>
+                <label>분포 표현 <select id="dfg-population"><option value="raw">기본</option><option value="shifted">이동 분포</option></select></label>
+                <label>하중 <select id="dfg-force"><option value="legacy">기존</option><option value="centered">정지항 분리</option></select></label>
                 <label id="lambda-label">Λ <select id="dfg-lambda"><option value="0.1875">3/16</option><option value="0.25">1/4</option></select></label>
                 <label id="sum-label">합산 <select id="dfg-sum"><option value="plain">기존</option><option value="kahan" selected>보상 합산</option></select></label>
                 <label id="storage-label">분포 <select id="dfg-storage"><option value="mixed">혼합 정밀도</option><option value="f64q32">배정밀 · 교점 f32</option><option value="f64">배정밀 · 교점 f64</option></select></label>
@@ -249,7 +264,7 @@
               <details>
                 <summary>경계조건과 시간 비교</summary>
                 <div class="lab-row">
-                  <label>반사 <select id="dfg-wall"><option value="bfl">선형 BFL</option><option value="quadratic">2차 보간</option><option value="half">절반 거리</option></select></label>
+                  <label>반사 <select id="dfg-wall"><option value="bfl">선형 BFL</option><option value="quadratic">2차 보간</option><option value="conservative">보존형 실험</option><option value="half">절반 거리</option></select></label>
                   <label>입구 <select id="dfg-inlet"><option value="legacy">복사층</option><option value="face">경계면</option></select></label>
                   <label>탐침 <select id="dfg-probe"><option value="linear">선형</option><option value="transverse">횡방향 보정</option><option value="quadratic">2차 외삽</option><option value="both">2차와 횡방향</option></select></label>
                   <label>격자 속도 <select id="dfg-speed"><option>0.04</option><option>0.02</option></select></label>

@@ -4,6 +4,7 @@ import { buildParts, modelGeometry } from '../src/simulation/flow/models.js';
 import { meshIndex, buildBoundary } from '../src/simulation/flow/mesh-boundary.js';
 import { planBlocks, levelsAt } from '../src/simulation/flow/blocks.js';
 import { surface, interpolate } from '../src/simulation/flow/sample.js';
+import { surfaceStudy, compareSurfaces } from '../src/simulation/flow/surface-study.js';
 import { settings } from '../src/simulation/flow/policy.js';
 import { connect, gpuLattice } from '../src/simulation/flow/webgpu.js';
 import { multigrid } from '../src/simulation/flow/multigrid.js';
@@ -39,7 +40,7 @@ function downstream(levels,center,dist) {
   return result;
 }
 
-async function run(gpu,id,angle,maxD,parts,centers,tick) {
+async function run(gpu,id,angle,maxD,parts,centers,tick,study) {
   const config=settings('high');
   const grids=planBlocks(domain(null,angle,16),buildParts(id),maxD);
   const b=buildBoundary(meshIndex(buildParts(id,parts)),grids.at(-1));
@@ -60,22 +61,26 @@ async function run(gpu,id,angle,maxD,parts,centers,tick) {
       loads=monitor.record(n+16,sim.takeLoads(),passes>=3);
       if(passes>=3) first??=n+16;
     }
-    const {Cp,surfaceValid}=surface(sim,modelGeometry(id,parts));
-    return {first,loads,links:b.counts,cp:Cp.map((v,i)=>surfaceValid[i]?v:NaN),
+    const geometry=modelGeometry(id,parts);
+    const {Cp,surfaceValid}=surface(sim,geometry);
+    const {record,summary}=await surfaceStudy(sim,geometry,{...study,steps:2128,gpu});
+    return {first,loads,record,pressureGpu:summary.gpu,links:b.counts,cp:Cp.map((v,i)=>surfaceValid[i]?v:NaN),
       wake:centers.flatMap(c=>[.1,.25].map(d=>downstream(sim.levels??[sim],c,d)))};
   } finally { sim.dispose(); }
 }
 
-export async function compareParts(id,angle,depths=[16,32,64,128],tick=async()=>{}) {
+export async function compareParts(id,angle,depths=[16,32,64,128],tick=async()=>{},options={}) {
   const gpu=await connect();
   try {
     const centers=[-1,1].map(side=>id==='car'?[-.125,.078,side*.245]:[-.075,-.043,side*.16]);
-    return await compareDepths(id,angle,depths,(depth,parts)=>run(gpu,id,angle,depth,parts,centers,tick));
+    const accessory=options.accessory??(id==='car'?'mirror':'pylon');
+    const study={surfaceMode:'offset',distancesOverD:[.75/64,1/64,1.25/64],...options,
+      partitionTree:meshIndex(buildParts(id,[accessory]))};
+    return await compareDepths(id,angle,depths,(depth,parts)=>run(gpu,id,angle,depth,parts,centers,tick,study),accessory);
   } finally { gpu.device.destroy(); }
 }
 
-export async function compareDepths(id,angle,depths,solve) {
-  const accessory=id==='car'?'mirror':'pylon';
+export async function compareDepths(id,angle,depths,solve,accessory=id==='car'?'mirror':'pylon') {
   const rows=[];
   let previous;
   for(const depth of depths) {
@@ -89,6 +94,9 @@ export async function compareDepths(id,angle,depths,solve) {
     const stable=[a,b].every(v=>v.loads.state==='stable');
     const delta=Object.fromEntries(['Cd','Cl','Cm'].map(k=>[k,a.loads.coefficients[k]-b.loads.coefficients[k]]));
     rows.push({stable,delta,id,angle,depth,first:[a.first,b.first],links:a.links[accessory],
+      surface:a.record && compareSurfaces(b.record,a.record,{paired:true}),
+      surfaceResolution:a.record && previous && compareSurfaces(previous.record,a.record),
+      pressureGpu:a.pressureGpu,
       pressure:compare(a.cp,b.cp),wake:a.wake.map((v,i)=>compare(v,b.wake[i])),
       resolution:previous && compare(a.cp,previous.cp)});
     previous=a;

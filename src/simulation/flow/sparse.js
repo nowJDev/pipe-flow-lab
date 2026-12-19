@@ -5,7 +5,7 @@ import { loadPlan } from './loads.js';
 const skip=0xffffffff, reflected=0x80000000;
 
 // 레벨 사이의 두 층 고스트는 공유하며 같은 레벨의 타일은 직접 이웃 슬롯을 참조한다.
-function tileMap(g,child) {
+function tileMap(g,child,sparse,block) {
   const {nx,ny,nz,solid,hidden,index,size}=g;
   const map=new Int32Array(size).fill(-1);
   for(const k of g.ghosts) map[k]=k;
@@ -14,14 +14,22 @@ function tileMap(g,child) {
     map[k]=k;
   }
   const tiles=[];
-  for(let z=2;z<nz-2;z+=8) for(let y=2;y<ny-2;y+=8) for(let x=2;x<nx-2;x+=8) {
+  let next=0;
+  function add(x,y,z) {
     let count=0;
     for(let iz=z;iz<z+8;iz++) for(let iy=y;iy<y+8;iy++) for(let ix=x;ix<x+8;ix++) {
       const k=index(ix,iy,iz);
-      if(!solid[k]&&!hidden[k]) map[k]=k;
+      if(!sparse||(!solid[k]&&!hidden[k])) map[k]=k;
+      if(block&&map[k]!==-1) map[k]=next++;
       if(map[k]!==-1) count++;
     }
     if(count) tiles.push({origin:[x,y,z],count});
+  }
+  if(g.tiles) for(const tile of g.tiles) add(...tile.origin);
+  else for(let z=2;z<nz-2;z+=8) for(let y=2;y<ny-2;y+=8) for(let x=2;x<nx-2;x+=8) add(x,y,z);
+  if(block) {
+    for(const k of g.ghosts) map[k]=next++;
+    return {map,tiles,slots:next};
   }
   // 연속 주소는 유지하고 사용 중인 꼬리 부분만 빈 슬롯으로 옮긴다.
   const slots=map.reduce((n,v)=>n+Number(v>=0),0);
@@ -35,18 +43,24 @@ function tileMap(g,child) {
 
 export function packLocal(g,child,config) {
   if(!g.ghosts) return g;
-  const {map,tiles,slots}=tileMap(g,child);
-  if(slots===g.size) return g;
+  const offsets=g.boundary?.offsets;
+  if(offsets) for(let k=0;k<g.size;k++) {
+    if(offsets[k]!==offsets[k+1]&&!g.active[k]) throw Error('벽 링크 필수 영역 누락');
+  }
+  const block=config.layout==='block';
+  const {map,tiles,slots}=tileMap(g,child,!g.tiles||config.sparse,block);
+  if(slots===g.size&&!block) return g;
   const n=g.size;
   const {links:dense}=planLinks(g,true,true);
   const delta=directions.map(([x,y,z])=>x+g.nx*(y+g.ny*z));
+  const step=block?directions.map(([x,y,z])=>x+8*y+64*z):delta;
   const special=new Uint8Array(n);
   let rows=0;
   const ghosts=new Uint8Array(n);
   for(const k of g.ghosts) ghosts[k]=1;
   for(let k=0;k<n;k++) {
-    if(map[k]<0 || g.hidden[k] || ghosts[k]) continue;
-    if(dense[k] || delta.some(s=>map[k-s]!==map[k]-s)) {
+    if(map[k]<0 || g.solid[k] || g.hidden[k] || ghosts[k]) continue;
+    if(dense[k] || delta.some((s,j)=>map[k-s]!==map[k]-step[j] || block&&((map[k-s]^map[k])>>>9)!==0)) {
       special[k]=1;
       rows++;
     }
@@ -57,11 +71,14 @@ export function packLocal(g,child,config) {
   function address(a) {
     const cell=map[a%n];
     if(cell<0) throw Error('희소 격자 필수 이웃 누락');
-    return Math.floor(a/n)*slots+cell;
+    const j=Math.floor(a/n);
+    if(!block) return j*slots+cell;
+    const base=cell&~511;
+    return 19*base+j*Math.min(512,slots-base)+(cell-base);
   }
   for(let k=0;k<n;k++) {
     const p=map[k];
-    if(p<0 || g.hidden[k] || ghosts[k]) continue;
+    if(p<0 || g.solid[k] || g.hidden[k] || ghosts[k]) continue;
     active[p]=g.active[k];
     links[p]=special[k]?pos:0;
     if(!special[k]) continue;
@@ -88,7 +105,7 @@ export function packLocal(g,child,config) {
     }
   }
   return {...g,size:slots,active,hidden:undefined,
-    packed:{links,ends:[],loadData,map,tiles,logical:g,denseLinks:dense.byteLength,remaps:child?2:1}};
+    packed:{links,ends:[],loadData,map,tiles,block,logical:g,denseLinks:dense.byteLength,remaps:child?2:1}};
 }
 
 export function compressedBytes(g) {
@@ -104,8 +121,8 @@ export function logicalView(level) {
   const p=level.grid.packed;
   if(!p) return level;
   const grid=p.logical,rho=new Float32Array(grid.size).fill(1),velocity=new Float32Array(grid.size*3);
-  const read=async(inspect,display)=>{
-    const result=await level.read(inspect,display);
+  const read=async(inspect,display,staging)=>{
+    const result=await level.read(inspect,display,staging);
     if(display) for(let k=0;k<grid.size;k++) {
       const i=p.map[k];
       if(i<0) continue;

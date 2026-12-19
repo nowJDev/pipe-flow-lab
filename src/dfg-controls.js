@@ -5,7 +5,9 @@ export function dfgOptions(gpu){
   const solver={lattice:val('lattice').toLowerCase(),collision:val('collision').toLowerCase(),
     lambda:Number(val('lambda')),accumulation:gpu?val('sum'):'plain',storage:gpu?'mixed':val('storage'),
     wallRule:val('wall'),inletRule:val('inlet'),probeRule:val('probe'),uLat:Number(val('speed'))};
-  return {solver,profile:val('profile'),gridList:val('grids').split(',').map(Number),
+  const extended=val('population')==='shifted'||val('force')==='centered'||val('wall')==='conservative';
+  if(extended)Object.assign(solver,{population:val('population'),forceMode:val('force')});
+  return {schemaVersion:extended?'3.0':'2.0',solver,profile:val('profile'),gridList:val('grids').split(',').map(Number),
     repeats:Number(val('repeat')),stopT:val('time')==='auto'?undefined:Number(val('time'))};
 }
 
@@ -14,8 +16,9 @@ export function setDfgControls(active,gpu){
   panel.hidden=!active;
   if(!active)return;
   const two=val('lattice')==='D2Q9',target=val('profile')==='target';
-  $('collision').querySelector('option:last-child').disabled=two;
-  if(two&&val('collision')==='MRT')$('collision').value='TRT';
+  const shifted=val('population')==='shifted';
+  $('collision').querySelector('option:last-child').disabled=two||shifted;
+  if((two||shifted)&&val('collision')==='MRT')$('collision').value='TRT';
   for(const option of $('grids').options){
     const ds=option.value.split(',').map(Number);
     option.disabled=target&&ds[0]<40||!two&&ds.includes(160);
@@ -39,6 +42,8 @@ export function gridSummary(info){
   const text=[];
   if(info.planHistory?.length)text.push('검사 이력  '+info.planHistory.map(p=>p.d+'셀'+
     (p.missing?.length?' (누락 '+p.missing.join(', ')+')':p.low?.length?' (저표본)':'')).join(' → '));
+  const extra=info.pressureRefinement;
+  if(extra)text.push(extra.d+'셀 압력 정련  '+(extra.skipped?'예산 초과로 생략':extra.candidates+'개 후보 중 '+extra.selected+'개 추가'));
   const focus=info.flowRefinement;
   if(focus)text.push(focus.d+'셀 유동장 정련  '+(focus.skipped?'예산 초과로 생략':focus.candidates+'개 후보 중 '+focus.selected+'개 반영'));
   if(info.lowSampleIds?.length)text.push('교점 1~4개  '+info.lowSampleIds.join(', '));
@@ -49,11 +54,34 @@ export function gridSummary(info){
     const mb=x=>(x/2**20).toFixed(1)+' MiB';
     text.push('GPU 메모리  '+mb(info.allocatedBytes)+(info.sparse?' · 희소 저장 (조밀 '+mb(info.denseBytes)+')':''));
   }
+  const {applied,blockStats,timing,surfaceStudy:s}=info;
+  if(applied)text.push('세대 '+info.planEpoch+' · '+(applied.population==='shifted'?'이동 분포':'기본 분포')+
+    (applied.blockMode==='tiles'?' · 다중 블록 '+applied.dispatch:'')+' · '+(s?surfaceName(s):'정점 Cp'));
+  if(blockStats?.length)text.push('활성 블록  '+blockStats.map(b=>b.d+'셀 '+b.blocks+'/'+b.candidates).join(' · '));
+  if(timing)text.push('첫 표시 '+Math.round(timing.firstMs)+' ms · 누적 '+Math.round(timing.totalMs)+' ms'+
+    (timing.readBytes!=null?' · 읽기 '+(timing.readBytes/2**20).toFixed(2)+' MiB':'')+(timing.interrupted?' · 시간 비교 제외':''));
   const a=info.accuracy;
   if(a){
     const fmt=x=>Number.isFinite(x)?x.toFixed(6):'—';
-    text.push('격자 비교  '+[a.fromD&&a.toD?a.fromD+'→'+a.toD+'셀':'',a.pass?'목표 충족':a.reason||'목표 미달',
+    text.push('정점 격자 비교  '+[a.fromD&&a.toD?a.fromD+'→'+a.toD+'셀':'',a.pass?'목표 충족':a.reason||'목표 미달',
       'ΔCd '+fmt(a.deltaCd),'ΔCl '+fmt(a.deltaCl),'Cp 평균 절대 차이 '+fmt(a.cpMAE),'후류 '+fmt(a.wakeMAE)].filter(Boolean).join(' · '));
   }
-  return text.join('\n');
+  if(s){
+    const f=n=>Number.isFinite(n)?n.toFixed(6):'—';
+    const status={diagnostic:'거리 진단 전용',pass:'통과',fail:'미달',incomparable:'비교 불가'};
+    text.push(surfaceName(s)+' · '+status[s.status]+' · 유효 '+s.valid+'/'+s.count+' · 공통 '+s.commonCount+
+      ' · 면적 '+f(s.commonAreaD2)+' / '+f(s.areaD2)+' D² ('+(100*s.coverage).toFixed(1)+'%)',
+      'Cp 평균 절대 차이 '+f(s.mae)+' · 편향 '+f(s.bias)+' · 95백분위 '+f(s.p95));
+    if(s.reason)text.push(s.reason);
+    if(s.gpu)text.push('벽면 계산 '+(s.gpu.used?'WebGPU · CPU 최대 차이 '+(s.gpu.maxCpError?.toExponential(2)??'—'):'CPU '+(s.gpu.reason??'')));
+    if(s.mode==='offset')text.push('모든 거리에 공통인 표본  '+(s.perDistance??[]).map(x=>
+      x.distanceOverD+'D '+f(x.strict?.mae)+' ('+(x.strict?.commonCount??0)+'개)').join(' · '));
+    const gaps=Object.entries(s.byPart).filter(([,p])=>!p.valid||p.valid<p.count||p.coverage<.9);
+    if(gaps.length)text.push('부품별 유효/노출 (공통)  '+gaps.map(([id,p])=>id+' '+p.valid+'/'+p.count+' ('+(p.commonCount??0)+')').join(' · '));
+  }
+  return text.filter(Boolean).join('\n');
+}
+
+export function surfaceName(study){
+  return study?.mode==='wall'?'벽면 추정 Cp':study?.mode==='offset'?'공통 거리 '+study.distanceOverD+'D Cp':'정점 Cp';
 }

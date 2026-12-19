@@ -2,11 +2,11 @@
 import {buildCase} from '../src/simulation/flow/benchmarks.js';
 import {connect,gpuLattice} from '../src/simulation/flow/webgpu.js';
 import {loadShader} from '../src/simulation/flow/load-gpu.js';
-import {loadPlan} from '../src/simulation/flow/loads.js';
+import {loadPlan,restLoads} from '../src/simulation/flow/loads.js';
 
 const f=Math.fround;
 const zeros=()=>Array(6).fill(0);
-export function replay(samples,n){
+export function replay(samples,n,rest){
   const steps=samples.length/(6*n);
   if(!(n>0&&Number.isInteger(n)&&steps>0&&Number.isInteger(steps)))throw RangeError('불완전한 하중 구간');
   const result={reference:zeros(),plain:zeros(),kahan:zeros(),paired:zeros()};
@@ -49,19 +49,27 @@ export function replay(samples,n){
       for(const [a,b] of pairs)result.paired[j]+=f(samples[offset+6*a]+(b===undefined?0:samples[offset+6*b]));
     }
   }
+  if(rest){
+    if(rest.length!==6*n)throw RangeError('링크별 정지 충격량 누락');
+    const shifted=Float32Array.from(samples,(v,i)=>v-rest[i%rest.length]);
+    const centered=replay(shifted,n).kahan;
+    for(let i=0;i<rest.length;i++)centered[i%6]+=steps*rest[i];
+    result.centered=centered;
+  }
   return result;
 }
 
 // 개발 서버에서만 수동 호출한다. 작은 고정 사례로 읽기 크기를 제한한다.
-export async function captureLoads(collision='trt'){
-  const {grid,config}=buildCase('dfg',10,{collision,accumulation:'kahan'});
+export async function captureLoads(collision='trt',d=10){
+  if(![10,40].includes(d))throw RangeError('고정 재생은 10·40셀만 지원합니다.');
+  const {grid,config}=buildCase('dfg',d,{collision,accumulation:'kahan',uLat:d===40?.02:.04});
   const {data}=loadPlan(grid,config.conditions.reference.originD,true);
   const n=data.length/9,bytes=n*24,groups=Math.ceil(n/128);
   const gpu=await connect(),{device}=gpu,B=GPUBufferUsage;
   let sim;
   try{
     sim=await gpuLattice(gpu,grid,config);
-    const end=18880,start=end-config.period;
+    const end=d===10?18880:160*d/config.conditions.uLat,start=end-config.period;
     for(let i=0;i<start;i+=config.period)await sim.advance(i,i+config.period,true,false);
     const module=device.createShaderModule({code:loadShader('kahan',9,true)});
     const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}});
@@ -87,7 +95,7 @@ export async function captureLoads(collision='trt'){
     await sim.read(true,false);
     await staging.mapAsync(GPUMapMode.READ);
     try{
-      return {n,start,end,gpu:sim.takeLoads(),...replay(new Float32Array(staging.getMappedRange()),n)};
+      return {n,start,end,gpu:sim.takeLoads(),...replay(new Float32Array(staging.getMappedRange()),n,restLoads(data,9,true))};
     }finally{staging.unmap();}
   }finally{sim?.dispose();device.destroy();}
 }

@@ -2,7 +2,7 @@
 import './styles.css';
 import { nextTab } from './simulation/liquid/vessels.js';
 import { createGuide } from './guide/index.js';
-import { gridSummary } from './dfg-controls.js';
+import { gridSummary, surfaceName } from './dfg-controls.js';
 import { validationPanel } from './validation-panel.js';
 import { engineering, fmt } from './engineering.js';
 import { createFlowView, createPipeView } from './scenes.js';
@@ -321,7 +321,7 @@ function bindCompass(commit) {
 function createFlow() {
   const panel = $('flow-panel');
   const view = createFlowView($('flow-view'), (value, cp = null) => {
-    $('flow-reading').textContent = value ?? '표면 클릭';
+    $('flow-reading').textContent = value==null?'표면 클릭':value+' · '+surfaceName(snapshot?.diagnostics?.surfaceStudy)+' · '+angle+'° 유입';
     report('pick', { cp, jobId: snapshot?.jobId ?? jobId });
   });
   let jobId = 0, modelId, angle = 270, worker, snapshot, playing = !reducedMotion.matches;
@@ -407,6 +407,10 @@ function createFlow() {
   function options(note) {
     const cpu = backend.value === 'cpu';
     const local = !parts.hidden && $('grid').value!=='uniform';
+    $('flow-population-label').hidden=local;
+    $('surface-label').hidden=parts.hidden;
+    $('surface-distance-label').hidden=parts.hidden||$('surface-mode').value!=='offset';
+    $('block-label').hidden=!local||cpu||Boolean(blocked)||$('grid').value==='256';
     $('grid').disabled = cpu || Boolean(blocked);
     $('sparse-label').hidden=!local||cpu||Boolean(blocked);
     resolution.disabled = local && !cpu && !blocked;
@@ -430,6 +434,7 @@ function createFlow() {
     if(validation.running) return finishValidation({status:'fail',reason:error.message});
     report('error', { error:error.message, code:error.code, cp:null, loads:null, appliedConditions:null });
     loads.clear();
+    showEvidence(null);
     snapshot = null;
     view.update(null);
     $('flow-status').textContent = '계산 실패 · ' + error.message;
@@ -474,7 +479,7 @@ function createFlow() {
       showEvidence(data);
       const { geometryKey, appliedConditions, backend, appliedGrid, maxD, blockCounts, fluxVariant, reason, maxSteps } = data;
       report('selected', { planEpoch, geometryKey, appliedConditions, backend, appliedGrid, maxD,
-        blockCounts, fluxVariant, reason, maxSteps, stage:'initializing', steps:0 });
+        applied:data.applied,blockCounts, fluxVariant, reason, maxSteps, stage:'initializing', steps:0 });
       loads.selected(data.appliedConditions);
       $('condition').textContent='· Re '+fmt(data.appliedConditions.reD)+' · '+angle+'° 유입';
       const { nx, ny, nz } = data;
@@ -497,7 +502,7 @@ function createFlow() {
     if (data.steps < $('progress').value) return;
     loads.render(data);
     report(data.type, { planEpoch,stage:data.status ?? data.stage, steps:data.steps, residual:data.residual,
-      loads:data.loads });
+      ...(data.diagnostics?{surfaceStudy:data.diagnostics.surfaceStudy,accuracy:data.diagnostics.accuracy}:{}),loads:data.loads });
     $('elapsed').textContent = (data.elapsedMs / 1000).toFixed(2) + ' s';
     $('progress').max = data.status === 'converged' ? data.steps : data.maxSteps;
     $('progress').value = data.steps;
@@ -510,13 +515,14 @@ function createFlow() {
     if (previous) {
       const { Cp, surfaceValid, lineOffsets, linePositions } = previous;
       const arrays = { Cp, surfaceValid, lineOffsets, linePositions };
-      worker.postMessage({ type: 'recycle', jobId, arrays }, Object.values(arrays).map(v => v.buffer));
+      worker.postMessage({ type: 'recycle', jobId, planEpoch:previous.planEpoch, arrays }, Object.values(arrays).map(v => v.buffer));
     }
     $('flow-status').textContent = { initializing: '유동 초기화 중', running: '계산 중', converged: '수렴', limit: '미수렴 미리보기' }[data.status];
     showEvidence(data.diagnostics);
     const { coverage, thin, saturated } = data.diagnostics;
     $('coverage').textContent = (100 * coverage).toFixed(1) + '%';
-    $('coverage').title = '전체 ' + data.diagnostics.total + ' · 내부 ' + data.diagnostics.buried
+    const study=data.diagnostics.surfaceStudy;
+    $('coverage').title = study?'유효 면적 '+study.validAreaD2.toFixed(5)+' / '+study.areaD2.toFixed(5)+' D²':'전체 ' + data.diagnostics.total + ' · 내부 ' + data.diagnostics.buried
       + ' · 노출 ' + data.diagnostics.exposed + ' · 유효 ' + data.diagnostics.valid;
     $('quality').textContent = (modelId === 'plane' && !data.diagnostics.counts ? '얇은 단면 두께 보정 · ' : coverage < 0.85 || thin ? '해상도 낮음 · ' : '')
       + '잔차 ' + data.residual.toExponential(1) + ' · 유량 차이 ' + (100 * data.fluxImbalance).toFixed(2)
@@ -525,9 +531,20 @@ function createFlow() {
 
   function showEvidence(info){
     const box=$('grid-evidence');
-    box.textContent=info?.counts?gridSummary(info):'';
+    box.textContent=info?gridSummary(info):'';
+    $('save-flow').hidden=!info?.timing||!['limit','converged'].includes(snapshot?.status);
     box.hidden=!box.textContent;
   }
+
+  $('save-flow').onclick=()=>{
+    if(!snapshot)return;
+    const {Cp,surfaceValid,lineOffsets,linePositions,...data}=snapshot;
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(new Blob([JSON.stringify({schemaVersion:'3.0',modelId,angle,...data},null,2)],{type:'application/json'}));
+    link.download='flow-'+modelId+'-'+angle+'.json';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  };
 
   function start(deg, force = false, remeasure = false, recovery = '') {
     const id = $('model').value;
@@ -577,7 +594,13 @@ function createFlow() {
     $('coverage').textContent = '—';
     $('coverage').title = '';
     $('quality').textContent = '고체 경계와 유동장 계산 중';
-    submit({ type: 'start', jobId, conditions:loads.input, modelId, airFromDeg: angle, visible: visible(panel),
+    const surfaceMode=detail?$('surface-mode').value:'vertex';
+    const distance=Number($('surface-distance').value);
+    const block=local&&$('grid').value!=='256'?$('block-mode').value:'box';
+    submit({ type: 'start', jobId, schemaVersion:'3.0',surfaceMode,
+        distancesOverD:surfaceMode==='offset'?[...new Set([distance,.75/64,1/64,1.25/64])]:undefined,
+        blockMode:block==='box'?'box':'tiles',dispatch:block==='indirect'?'indirect':'direct',
+        population:local?'raw':$('flow-population').value,conditions:loads.input, modelId, airFromDeg: angle, visible: visible(panel),
         requestedGeometry:detail?'detail':'standard', enabledParts:selectedParts(),
         requestedBackend: backend.value, requestedGrid:local?'local':'uniform',
         gridPolicy:local&&$('grid').value==='adaptive'?'adaptive':'fixed',
@@ -599,6 +622,7 @@ function createFlow() {
     if (blocked && backend.value === 'webgpu') retry();
     else start(angle, true);
   };
+  $('flow-population').onchange = $('surface-mode').onchange = $('surface-distance').onchange = $('block-mode').onchange =
   $('sparse').onchange = $('grid').onchange = parts.onchange = geometry.onchange = resolution.onchange = () => start(angle, true);
   finish.onchange = () => {
     view.paint(finish.value === 'paint');

@@ -4,22 +4,36 @@ import { metrics } from './reduce.js';
 import { couple, selectExchange } from './coupling.js';
 import { substeps } from './blocks.js';
 import { packLocal, compressedBytes, logicalView } from './sparse.js';
-import { allows, estimateBuffers } from './policy.js';
+import { allows, estimateBuffers, dispatchArgs } from './policy.js';
+import { readSlots } from './read-slots.js';
 
 export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
+  const start=performance.now();
   const {device}=context;
   const {limits}=device;
+  const {dispatch='direct',workgroupSize=128,doubleRead=false,reduceFlux=false}=config;
+  const layout=config.layout??'direction';
+  if(!['direction','block'].includes(layout)||layout==='block'&&!grids[1]?.tiles)
+    throw Error('블록 내 방향별 저장은 다중 블록 전용입니다.');
+  if(!['direct','indirect'].includes(dispatch)) throw Error('격자 제출 방식 오류');
+  if((config.solver?.population??'raw')!=='raw'||grids.some(g=>g.solver?.population==='shifted'))
+    throw Error('국소 격자 교환은 원래 분포만 지원합니다.');
+  if(doubleRead&&(config.solver?.forceMode??'legacy')!=='legacy')
+    throw Error('이중 읽기는 기본 하중에서만 지원합니다.');
+  if(config.blockMode && grids.slice(1).some(g=>config.blockMode!==(g.tiles?'tiles':'box')))
+    throw Error('요청과 블록 배치가 일치하지 않습니다.');
   if((config.solver?.collision??config.conditions?.collision??'bgk')!=='bgk')
     throw Error('국소 격자는 BGK 충돌만 지원합니다.');
   if(grids.slice(0,-1).some(g=>g.boundary?.q.length)) throw Error('벽 링크는 최세밀 격자에서만 집계합니다.');
   if(config.solver?.wallRule==='quadratic'||grids.some(g=>g.solver?.wallRule==='quadratic'))
     throw Error('국소 격자의 이차 벽 보간은 지원하지 않습니다.');
-  const plans=[];
-  let estimate=0;
+  const plans=[],args=[];
+  let estimate=0,hostBytes=0;
   for(const [i,g] of grids.entries()) {
-    const candidate=config.sparse?packLocal(g,grids[i+1],config):g;
-    const plan=compressedBytes(candidate)<0?candidate:g;
+    const candidate=config.sparse||g.tiles?packLocal(g,grids[i+1],config):g;
+    const plan=g.tiles||compressedBytes(candidate)<0?candidate:g;
     plans.push(plan);
+    args.push(dispatchArgs(limits,plan.size,workgroupSize));
     // 19개 예외 주소 한 행의 최대 수는 옆면 셀과 물체 교차 링크 수의 합이다.
     const hits=g.boundary?.q.length ?? 0;
     const rows=Math.min(g.size,2*g.nx*(g.ny+g.nz)+hits);
@@ -27,20 +41,28 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
       paramsBytes:config.maxSteps*substeps(g)*Math.max(32,limits.minUniformBufferOffsetAlignment)};
     if(!allows(limits,g.D,shape) || limits.maxStorageBuffersPerShaderStage<6)
       throw Error('국소 격자 버퍼 한도 초과');
-    estimate+=estimateBuffers(shape).total;
+    const spec=estimateBuffers(shape);
+    estimate+=spec.total+(doubleRead?spec.inspect:0)+(dispatch==='indirect'?12:0);
+    hostBytes+=spec.hostArrays+24*plan.size+3*g.size+(plan.packed?20*g.size:0);
+    if(g.boundary) hostBytes+=g.boundary.offsets.byteLength+14*hits;
     if(g.faces) {
       const index=g.ghosts.byteLength+g.covered.byteLength+g.faces.byteLength
         +(plan.packed?.map.byteLength??0)+(plans[i-1].packed?.map.byteLength??0);
-      const errors=g.faces.byteLength;
-      if(index>Math.min(limits.maxStorageBufferBindingSize,limits.maxBufferSize)
+      const errors=g.faces.byteLength+(reduceFlux?16:0);
+      if(Math.max(index,errors)>Math.min(limits.maxStorageBufferBindingSize,limits.maxBufferSize)
         || Math.ceil(Math.max(g.ghosts.length,g.covered.length/2,g.faces.length/4)/128)>limits.maxComputeWorkgroupsPerDimension)
         throw Error('격자 교환 버퍼 한도 초과');
-      estimate+=index+2*errors+80;
+      estimate+=index+errors+(reduceFlux?(doubleRead?32:16):errors)+80;
+      hostBytes+=index+g.ghosts.byteLength+g.covered.byteLength+g.faces.byteLength;
     }
   }
-  if(estimate>768*2**20) throw Error('국소 격자 메모리 예산 초과');
-  const levels=[], buffers=[], interfaces=[];
+  if(hostBytes>Math.min(config.hostBudget??Infinity,768*2**20)) throw Error('국소 격자 호스트 메모리 예산 초과');
+  if(estimate>Math.min(config.gpuBudget??Infinity,768*2**20)) throw Error('국소 격자 메모리 예산 초과');
+  const levels=[], buffers=[], interfaces=[],indirect=[],headers=[];
+  const planEpoch=config.planEpoch??grids[0].planEpoch??0;
+  const reads=readSlots(config.jobId,planEpoch,doubleRead);
   const dispose=()=>{
+    reads.cancel();
     levels.forEach(s=>s.dispose());
     buffers.forEach(b=>b.destroy());
   };
@@ -52,7 +74,7 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
   }
   let exchange;
   try {
-    exchange=await selectExchange(context,config.fluxVariant,undefined,plans.some(g=>g.packed));
+    exchange=await selectExchange(context,config.fluxVariant,undefined,plans.some(g=>g.packed),layout==='block');
     for(const grid of plans) {
       const factor=substeps(grid);
       levels.push(logicalView(await gpuLattice(context,grid,{...config,skipLoads:grid!==plans.at(-1),
@@ -62,7 +84,11 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     device.pushErrorScope('validation');
     device.pushErrorScope('out-of-memory');
     try {
-      for(let i=1;i<levels.length;i++) interfaces.push(couple({device,exchange},levels[i-1],levels[i],allocate));
+      for(const [i,level] of levels.entries()) {
+        if(dispatch==='indirect') indirect.push(allocate(12,GPUBufferUsage.INDIRECT,args[i]));
+        if(doubleRead) headers.push(allocate(level.header,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST));
+        if(i) interfaces.push(couple({device,exchange,reduceFlux,doubleRead},levels[i-1],level,allocate));
+      }
     } finally {
       const errors=await Promise.all([device.popErrorScope(),device.popErrorScope()]);
       if(errors.some(Boolean)) throw Error(errors.find(Boolean).message);
@@ -72,7 +98,7 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     throw error;
   }
   function encode(pass,i,step) {
-    levels[i].encodeStep(pass,step);
+    levels[i].encodeStep(pass,step,indirect[i]);
     const bridge=interfaces[i];
     if(!bridge) return;
     for(let half=0;half<2;half++){
@@ -82,20 +108,51 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     bridge.sync(pass,step);
   }
 
+  const performanceStats={submissions:0,readBytes:0,setupMs:performance.now()-start,solveMs:0,
+    dispatch,workgroupSize,doubleRead,reduceFlux,layout,hostBytes,estimatedBytes:estimate};
   async function advance(from,to,inspect=false,display=true) {
-    if(context.failed) throw Error(context.failed);
+    const ticket=await reads.acquire(to,display);
+    try {
+      if(context.failed) throw Error(context.failed);
+      reads.assert(ticket);
+      const result=await submit(from,to,inspect,display,ticket);
+      if(context.failed) throw Error(context.failed);
+      reads.release(ticket);
+      return result;
+    } catch(error) {
+      reads.cancel(error.message);
+      throw error;
+    }
+  }
+
+  async function submit(from,to,inspect,display,ticket) {
+    const before=performance.now();
+    const staging=i=>ticket.index?headers[i]:undefined;
     const encoder=device.createCommandEncoder();
     const pass=encoder.beginComputePass();
     for(let step=from;step<to;step++) encode(pass,0,step);
     if(inspect) for(const level of levels) level.reduce.encode(pass);
+    if(display||inspect&&reduceFlux) for(const bridge of interfaces) bridge.reduce(pass);
     pass.end();
-    for(const level of levels) level.copy(encoder,inspect,display);
-    if(display) for(const bridge of interfaces) bridge.copy(encoder);
+    for(const [i,level] of levels.entries()) {
+      level.copy(encoder,inspect,display,staging(i));
+      performanceStats.readBytes+=(inspect?level.header:4)+(display?level.field.size:0);
+    }
+    const flux=display||inspect&&reduceFlux;
+    if(flux) for(const bridge of interfaces) {
+      bridge.copy(encoder,ticket.index);
+      performanceStats.readBytes+=bridge.readBytes;
+    }
     device.queue.submit([encoder.finish()]);
-    const tasks=levels.map(level=>level.read(inspect,display));
-    if(display) for(const bridge of interfaces) tasks.push(timed(bridge.read(),3000));
+    performanceStats.submissions++;
+    await ticket.previous;
+    reads.assert(ticket);
+    const tasks=levels.map((level,i)=>level.read(inspect,display,staging(i)));
+    if(flux) for(const bridge of interfaces) tasks.push(timed(bridge.read(ticket.index),3000));
     const values=await Promise.all(tasks);
-    if(display) sim.interfaceFluxError=values.slice(levels.length);
+    reads.assert(ticket);
+    performanceStats.solveMs+=performance.now()-before;
+    if(flux) sim.interfaceFluxError=values.slice(levels.length);
     if(inspect) {
       const totals=values[0];
       for(let i=1;i<levels.length;i++) {
@@ -107,8 +164,10 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
   }
 
   const sim={...levels[0],encodeStep:(pass,step)=>encode(pass,0,step),takeLoads:levels.at(-1).takeLoads,fluxVariant:exchange.variant,levels,advance,dispose,readField:()=>advance(0,0,false,true),
+    performanceStats,blockStats:grids.map((g,i)=>({d:g.D,blocks:g.tiles?.length??1,candidates:g.candidates??1,
+      slots:plans[i].size,ghosts:g.ghosts?.length??0,planEpoch})),
     allocatedBytes:levels.reduce((s,l)=>s+l.allocatedBytes,0)+buffers.reduce((s,b)=>s+b.size,0),
-    sparse:plans.some(g=>g.packed),activeCells:grids.reduce((s,g)=>s+g.activeCells,0)};
+    sparse:Boolean(config.sparse&&plans.some(g=>g.packed)),activeCells:grids.reduce((s,g)=>s+g.activeCells,0)};
   sim.denseBytes=sim.allocatedBytes-plans.reduce((s,g)=>s+compressedBytes(g),0);
   return sim;
 }

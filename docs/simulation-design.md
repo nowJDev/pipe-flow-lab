@@ -10,6 +10,7 @@
 | 세부 형상 | [공통 설계](#7-세부-형상-유동-해석-설계), [단계별 구현](flow-detail/README.md), [브라우저 검증](flow-detail/results.md) |
 | 공력 계산 | [5~7단계 공력 계산과 검증](#8-공력-계산과-검증-설계)에서 최적화·물리 단위·검증기 계약을 정의한다. |
 | 설비 주변 유동 8~20단계 | [정확도 개선 설계](#14-설비-주변-유동-정확도-개선-설계)와 [단계별 계획](flow-detail/README.md#8단계부터-20단계까지의-설계). [검증기·해석기·격자·화면의 구현 결과](flow-detail/results-08-20.md)를 함께 확인한다. |
+| 설비 주변 유동 21~35단계 | [정밀 해석과 표면 검증](#15-설비-주변-유동-정밀-해석과-표면-검증)과 [단계별 개발 계획](flow-detail/README.md#21단계부터-35단계까지의-설계)을 구현했다. [실측과 한계](flow-detail/results-21-35.md)를 참조한다. |
 | 해설 1~7단계 | [3D 화면 아래 알고리즘 해설](#9-알고리즘-해설-화면-설계)과 [분야별 개발 순서](algorithm-guide/README.md)를 구현했다. |
 | 액체 유동 1~10단계 | [세 번째 탭의 공통 계약](#10-액체-유동-개발-설계)과 [8종 용기 및 해석기별 구현·검증 결과](liquid/results.md) |
 | 액체 유동 11~20단계 | [특수 용기 개발 설계](#11-특수-용기-개발-설계), [단계별 계획](liquid/README.md#특수-용기-확장-계획), [구현 차이와 실측](liquid/results-11-20.md) |
@@ -809,3 +810,64 @@ row        { d, applied, shape, conditions, steps, first, converged, loads, samp
 3. DFG 10·20·40셀, 평판, 정지·균일장, 풍향 반전, CPU·WebGPU 대조를 먼저 실행한다. 정밀 격자와 차량·항공기 부품 비교는 지원 조합만 실행한다. 고정 검증은 요청 항목을 임의로 줄이지 않는다. 일반 CPU 사용자는 기존 예제와 해설을 계속 사용할 수 있어야 한다.
 4. 수치 재현은 동일 조건 세 번, 성능 비교는 예열 한 쌍을 제외하고 실행 순서를 바꾼 다섯 쌍으로 정한다. 별도 지정한 탐색 시험은 채택 성적으로 쓰지 않는다. 원자료에 커밋, 브라우저와 장치 등급, 조건, 실제 해상도, 최초 수렴과 종료, 구간 표본 수, 하중·압력·오차, 시간·최대 메모리, 실패와 복구를 기록한다. 외부 전송이나 개인 식별값 저장은 필요하지 않다.
 5. 기능 구현, 수치 목표 달성, 자동 기본값 채택을 별도 기록한다. 기존 통과 사례를 깨거나 비교 근거가 부족한 후보는 연구용에 남긴다. 검증을 완료한 모듈·시험·근거를 단계별로 묶고 [진행표](flow-detail/README.md#구현과-검증-진행표)를 갱신한다. 전체 배포 판단은 [20단계 인수 시험](flow-detail/20-dashboard.md#인수-시험)에서 한다.
+
+## 15. 설비 주변 유동 정밀 해석과 표면 검증
+
+**구현 계약.** [알고리즘과 탐색 결과](simulation-algorithms.md#설비-주변-유동의-정밀도와-표면-압력), [21~35단계 실행 순서](flow-detail/README.md#21단계부터-35단계까지의-설계)를 함께 읽는다. `b53c7ed`의 [14절 계약](#14-설비-주변-유동-정확도-개선-설계)이 호환 기준이다. [실측과 재현 절차](flow-detail/results-21-35.md)에 확인 범위를 기록했다. 화면에서 원통의 검증 설정, 일반 모델의 격자 계획, 결과를 읽는 표면 방식을 따로 선택한다. 모델·카메라와 배관·액체 계산은 유지한다.
+
+### 15.1 개발 순서와 책임
+
+| 순서 | 코드와 경계 | 다음 단계에 전달할 증거 |
+| --- | --- | --- |
+| [21](flow-detail/21-baseline.md) | `scripts/validate-flow.js`, `validation.js`, `observation.js` | 장치·시각·기준값·단위가 고정된 원자료와 재판정 |
+| [22](flow-detail/22-shift-cpu.md)~[25](flow-detail/25-force.md) | `lbm.js`, `d2q9.js`, `d2q9-gpu.js`, `shader.js`, `webgpu.js`, `loads.js`, `load-gpu.js` | CPU 기준, D2Q9, 한 층 D3Q19, 균일 3D 순서로 보존량과 링크 힘 대조 |
+| [26](flow-detail/26-conservation.md)~[29](flow-detail/29-uncertainty.md) | `wall.js`, `reduce.js`, `conditions.js`, `validation.js` | 수지·이완율별 측정, 정밀·최종 등급과 공간 수렴 결과 |
+| [30](flow-detail/30-surface-samples.md)~[32](flow-detail/32-wall-pressure.md) | `models.js`, `mesh-boundary.js`, `sample.js`, 신규 표본·압력 모듈 | 표본 ID·면적·거리·차수와 결측 마스크 |
+| [33](flow-detail/33-amr.md)~[34](flow-detail/34-performance.md) | `blocks.js`, `adaptive.js`, `sparse.js`, `multigrid.js`, `coupling.js`, `policy.js` | 블록 소유 및 교환 검증, 실제 최대 할당과 전체 실행 시간 |
+| [35](flow-detail/35-dashboard.md) | `index.html`, `src/main.js`, `src/validation-panel.js`, `src/guide/` | Chrome 화면·해설·저장 자료의 동일 판정과 복구 기록 |
+
+경로 없는 해석 모듈은 `src/simulation/flow/` 아래다. 단계별 문서에 나오는 시험 파일과 신규 모듈은 해당 단계에서 만든다. 후보가 물리 목표에 미달해도 원인을 기록하고 검증된 대조군에서 다음 독립 시험을 계속한다. 보존이나 구현 동등성에 실패한 후보는 후속 기본 경로로 넘기지 않는다.
+
+### 15.2 요청과 결과
+
+기존 Worker의 `start`와 `validate`를 유지한다. 별도 메시지 채널을 만들지 않는다. 아래는 구현한 논리 필드다.
+
+~~~text
+validate.options.solver   population, forceMode, wallRule
+start                     schemaVersion, population, surfaceMode, distancesOverD, blockMode, maxD
+start (연구)              dispatch, layout, workgroupSize, doubleRead, reduceFlux, benchmarkSteps
+validationResult.rows[]   sampling, window, massBalance, legacyMetrics, trials, reasons
+gridSeries[quantity][]    grids, values, p, extrapolated, fine, absolute, consistency, reason
+selected                  planEpoch, planHistory, blockCounts, requested, applied
+flowSnapshot.diagnostics  surfaceStudy, allocation, timing, accuracy
+surfaceStudy              sampleVersion, mode, distanceOverD, count, areaD2, commonAreaD2,
+                          byPart, invalidByReason, orderCounts, mae, bias, p95, status
+~~~
+
+- **호환성.** 2.0 요청과 새 필드 없는 기존 호출은 `population=raw`, `forceMode=legacy`, `surfaceMode=vertex`, `blockMode=box`로 해석한다. 기존 화면의 TRT·보상 합산과 API 기본 BGK·기존 합산은 유지한다. 새 선택에는 결과 형식 3.0을 명시하고 `validation.js:dfgRequest`의 허용 목록과 읽기 검사를 함께 확장한다. 2.0 요청에 새 옵션을 섞거나 알 수 없는 버전을 보내면 적용 전에 거절한다. DFG 사례 1.0과 허용값 2.0은 고정한다.
+- **원통.** `population=raw|shifted`는 `storage`와 분리한다. `forceMode=legacy|centered`는 기존 모델별 방식 또는 정지항 분리 방식이다. `wallRule=conservative`는 26단계의 시험 옵션이다. `requested`와 `applied`에 실제 조합·정밀도·이완율·장치를 구별할 수 있게 기록한다. 호환 저장 자료에서 관측하지 않은 수지는 비워 둔다.
+- **일반 모델.** `surfaceMode=vertex|offset|wall`은 표시와 비교할 값의 종류다. `offset`은 양의 유한 거리 목록 `distancesOverD`를 요구한다. `wall`은 0에서 추정한 값이다. `blockMode=box|tiles`는 기존 `gridPolicy=fixed|adaptive`와 구분한다. `sparse`는 저장 방식이다. 자동 상한 128과 수동 256을 유지하고 512는 별도 자원 시험 전까지 활성화하지 않는다.
+- **소유권.** 표본·원시 격자·GPU 버퍼는 Worker에 둔다. 화면에는 렌더 정점 수와 일치하는 `Cp`·`surfaceValid` 및 요약만 전송한다. 해석용 배열을 렌더용 전송 버퍼와 공유하지 않는다. 정점 클릭에는 선택된 방법·유효성·흐름 방향을 표시하고 결측은 값과 분리한다.
+
+### 15.3 판정과 실패 처리
+
+| 질문 | 필요한 자료 | 판정 규칙 |
+| --- | --- | --- |
+| 원통이 기준해에 맞는가 | 유효한 하중·탐침·출구, [허용값](flow-detail/08-accuracy.md#허용값과-목표), [시간창](flow-detail/15-steady.md) | 격자별 `status`, 요청 전체 `suiteStatus`와 최세밀 `finestStatus`를 함께 쓴다. 최상위 `status`는 최세밀 행을 유지한다. |
+| 같은 시각의 격자가 수렴하는가 | 같은 조건에서 세 번 반복한 균일 격자 | 40·80·160은 단일 추정, 20·40·80·160의 정밀 연구는 연속 두 묶음이다. 최종 목표에는 40셀 이상만 사용한다. |
+| 벽면 압력이 일관되는가 | 동일 계획·표본·시각, 공통 노출 면적과 유효율 | 기존 정점, 공통 거리, 벽면의 차이를 별도 기록한다. 표면 비교 불가는 원통 판정과 독립이다. |
+| 자동 경로에 채택할 수 있는가 | 동등성, 정확도, 장치 한도, [반복 성능 시험](flow-detail/34-performance.md) | 시험이 부족하면 연구용으로 유지한다. 32스텝 비용과 수렴까지의 비용을 분리한다. |
+
+`massBalance`는 영역 변화량·외부 순유입·벽 순유입·질량원·잔차를 같은 격자 단위로 보존한다. `fluxImbalance`는 기존 단면 비율이며 %p로 표시할 때 한 번만 100을 곱한다. `reasons`에 시간 불안정, 기준해 초과, 결측을 동시에 보존한다. 표시용 반올림·색상 범위·필터로 판정을 다시 계산하지 않는다.
+
+`jobId`가 바뀌면 이전 작업을 취소한다. 같은 작업의 재배치와 복구는 `planEpoch`를 올리고 하중·시간창·보간 캐시와 표면 선택값을 초기화한다. 비동기 읽기 직후 작업·세대·스텝을 재확인한다. 정지 후 복귀 시 물리 스텝을 중복 계산하지 않는다. 숨김이 끼어든 실행의 성능값은 제외한다.
+
+미지원·할당 거부·장치 손실은 일반 해석에서 검증된 이전 경로 또는 CPU 기본으로 재시작하고 사유를 표시한다. 고정 검증은 `incomparable`, 수치 발산·필수 측정 실패는 `fail`이다. 사용자가 중단하면 완료 행을 보존하고 전체는 `cancelled`로 둔다. 시도한 조합은 같은 요청에서 반복하지 않는다.
+
+### 15.4 구현 인수 절차
+
+각 단계의 첫 확인란은 변경 전 실패를 재현할 시험이다. `node --test test/파일명.test.js` 형식으로 해당 문서의 대상 시험을 먼저 실행하고 최소 구현 후 다시 실행한다. `npm test`와 `npm run build`를 거쳐 `npm run preview`의 실제 Chrome에서 같은 입력으로 확인한다. `scripts/check-flow-browser.mjs`는 빌드 후 Chrome과 `playwright-core`가 준비된 환경에서 직접 실행한다. 장치 오류 주입과 실제 하드웨어 시험을 구분한다.
+
+[기존 동등성 예산](#144-후보-비교와-구현-완료-조건)을 유지한다. 새 제조해·표본 유효율·성능 기준은 단계별 제안값이다. 본시험 전에 고정하고 다른 버전으로 바꾸면 변경 이유와 이전 결과를 함께 남긴다. 매 단계 코드·시험·설계 차이와 재현 근거를 한 변경 단위로 관리한다. 기능 구현, 수치 목표, 자동 채택 여부는 별개로 기록한다.
+
+기존 WebGL 2 화면과 `start.bat`, 배관·액체 탭, 로컬 실행을 유지한다. 추가 런타임 의존성은 없다. 보고서에는 물리 조건, 장치 등급, 소스 버전과 재현에 필요한 수치만 포함한다. 개인 경로·장치 식별값·인증 정보는 저장하거나 전송하지 않는다.

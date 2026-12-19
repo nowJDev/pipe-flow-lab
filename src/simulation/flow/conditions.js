@@ -6,7 +6,12 @@ export const tau=(d,c)=>.5+3*(c?.uLat??U)*d/(c?.reD??30);
 export const toMs=(value,unit)=>unit==='km/h'?Number(value)/3.6:Number(value);
 
 export function collisionRates(solver={},t) {
-  const {collision='bgk',lambda=3/16}=solver;
+  const {collision='bgk',lambda=3/16,population='raw',forceMode='legacy'}=solver;
+  if(!Number.isFinite(t)||t<=.5)invalid('격자 완화 시간이 유효하지 않습니다.');
+  if(collision==='mrt' && solver.lattice==='d2q9')invalid('D2Q9에서는 D3Q19의 MRT를 사용할 수 없습니다.');
+  if(!['raw','shifted'].includes(population)||!['legacy','centered'].includes(forceMode))
+    invalid('분포 표현 또는 하중 방식이 올바르지 않습니다.');
+  if(solver.population==='shifted' && collision==='mrt')invalid('이동 분포의 MRT는 검증되지 않았습니다.');
   const shear=1/t;
   if(!['bgk','trt','mrt'].includes(collision) || !Number.isFinite(lambda) || lambda<=0)
     invalid('충돌식 또는 Λ가 올바르지 않습니다.');
@@ -61,6 +66,7 @@ export function resolveConditions(input={},levels=[8],angle=270) {
     }
     number(reference.areaOverD2*reference.momentLengthOverD,'기준량');
   }
+  if(levels.length>1 && input.solver?.population==='shifted')invalid('국소 격자 교환은 원래 분포만 지원합니다.');
   if(levels.length>1 && (input.solver?.collision??'bgk')!=='bgk')
     invalid('국소 격자는 BGK 충돌만 지원합니다.');
   c.levels=levels.map(d=>{

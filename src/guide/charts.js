@@ -42,12 +42,18 @@ export function mountChart(host, data) {
 
 export function mount(host, tab) {
   const main = el('div'), live = el('div');
-  host.append(main, live);
+  const surface=el('p');
+  host.append(main,surface,live);
   const release = [];
   let previous, lastCheck, liveChart;
   if (tab === 'flow') for (const data of [performanceData, errors]) release.push(mountChart(main, data));
   return {
-    update({ pipe, check }) {
+    update({ pipe, check, flow }) {
+      const s=flow?.surfaceStudy;
+      surface.hidden=tab!=='flow'||!s;
+      surface.textContent=surface.hidden?'':[(s.mode==='wall'?'벽면 추정':'공통 거리 진단')+' Cp',
+        '공통 표본 '+s.commonCount+'/'+s.count,'평균 절대 차이 '+(s.mae?.toFixed(6)??'—'),s.reason??
+        ({pass:'통과',fail:'미달',diagnostic:'벽면 판정 제외',incomparable:'비교 불가'})[s.status]].join(' · ');
       if (tab === 'pipe') {
         const local = pipe?.settings.mode === 'local';
         const key = local ? 'local' : pipe?.field ?? 'temperature';

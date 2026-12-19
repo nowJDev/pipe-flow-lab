@@ -1,12 +1,14 @@
-// 8셀 단위로 정렬한 인접 블록을 레벨별 직육면체로 묶어 내부 복사를 없앤다.
+// 직육면체 또는 타일 집합으로 국소 격자를 계획하고 물리 위치의 소유 레벨을 찾는다.
 import { domain } from './domain.js';
+import { planTiles } from './block-plan.js';
 
 export const substeps = grid => grid.D/16;
 
 export function levelsAt(blocks,point) {
   for(let i=blocks.length-1;i>0;i--) {
     const g=blocks[i];
-    if(g.local(...point).every((v,j)=>v>=1.5 && v<1.5+2*g.extent[j])) return g;
+    const p=g.local(...point);
+    if(p.every((v,j)=>v>=1.5 && v<1.5+2*g.extent[j]) && (!g.tiles||g.active[g.index(...p.map(Math.round))])) return g;
   }
   return blocks[0];
 }
@@ -43,8 +45,10 @@ function patch(parent,origin,extent) {
     ghosts:Uint32Array.from(ghosts), faces:Int32Array.from(faces), covered:Uint32Array.from(covered)});
 }
 
-export function planBlocks(root,parts,maxD,{budget=768*2**20,focus}={}) {
+export function planBlocks(root,parts,maxD,{budget=768*2**20,focus,blockMode='box',planEpoch}={}) {
   if(root.D!==16||![16,32,64,128,256].includes(maxD)) throw new RangeError('국소 격자 단계 오류');
+  if(blockMode==='tiles') return planTiles(root,parts,maxD,{budget,focus,planEpoch});
+  if(blockMode!=='box') throw new RangeError('블록 배치 방식 오류');
   const lo=[Infinity,Infinity,Infinity], hi=lo.map(v=>-v);
   // 항상 선택 부품 전체의 합집합을 쓴다. 같은 풍향의 비교 실험에서 배치가 유지된다.
   for(const {geometry} of parts) {

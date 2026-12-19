@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFile} from 'node:fs/promises';
 import {preview} from 'vite';
-import {gradeDfg,aggregate} from '../src/simulation/flow/validation.js';
+import {gradeDfg,aggregate,regradeDfg} from '../src/simulation/flow/validation.js';
 import {dfg} from '../src/simulation/flow/benchmarks.js';
 
 const {chromium}=createRequire(import.meta.url)('playwright-core');
@@ -51,7 +51,7 @@ try{
   assert.equal(old.suiteStatus,'fail');
   await page.getByText('첫 실패 항목으로 이동').click();
   assert.match(await page.evaluate(()=>document.activeElement.innerText),/10셀 Cl/);
-  for(const [width,height] of [[768,1024],[390,844]]){
+  for(const [width,height] of [[768,1024],[390,844],[720,490]]){
     await page.setViewportSize({width,height});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
@@ -63,15 +63,57 @@ try{
   await $('stop-validation').click();
   assert.match(await state.textContent(),/중단/);
   assert.match(await $('validation-results').textContent(),/10셀 Cl/);
+  await choose('dfg-grids','20,40,80,160');
+  assert.equal(await $('dfg-grids').inputValue(),'20,40,80,160');
+  await choose('dfg-grids','40');
+  await choose('dfg-population','shifted');
+  await choose('dfg-force','centered');
+  await choose('dfg-sum','kahan');
+  await page.locator('#dfg-options summary').click();
+  await choose('dfg-speed','0.02');
+  const precise=await run();
+  const fine=precise.rows[0];
+  assert.equal(precise.schemaVersion,'3.0');
+  assert.equal(fine.window.samples.length,10);
+  assert.equal(fine.massBalance.steps,320000);
+  assert.equal(fine.status,regradeDfg(fine,dfg,'precision').status);
+  assert.equal(fine.alternative.status,regradeDfg(fine,dfg,'target').status);
+  assert.match(await $('validation-results').textContent(),/같은 10구간 재판정/);
+  console.log(JSON.stringify({precision:fine.status,target:fine.alternative.status,Cl:fine.metrics[1],balance:fine.massBalance}));
+  await choose('dfg-population','raw');
+  await choose('dfg-force','legacy');
+  await choose('dfg-speed','0.04');
   await choose('case-backend','cpu');
   await choose('dfg-storage','f64');
   await choose('dfg-profile','legacy');
-  await page.locator('#dfg-options summary').click();
   await choose('dfg-time','auto');
   await choose('dfg-grids','10');
   const cpu=await run();
   assert.equal(cpu.suiteStatus,'pass');
   assert.equal(cpu.applied.solver.storage,'f64');
+  await choose('backend','webgpu');
+  await choose('resolution','high');
+  await choose('model','car');
+  await choose('geometry','detail');
+  await choose('grid','32');
+  await choose('block-mode','indirect');
+  await choose('surface-mode','wall');
+  await $('save-flow').waitFor({state:'visible',timeout:180000});
+  const download=page.waitForEvent('download');
+  await $('save-flow').click();
+  const {diagnostics}=JSON.parse(await readFile(await (await download).path(),'utf8'));
+  assert.equal(diagnostics.applied.blockMode,'tiles');
+  assert.equal(diagnostics.applied.dispatch,'indirect');
+  assert.equal(diagnostics.surfaceStudy.status,'incomparable');
+  assert.ok(diagnostics.surfaceStudy.valid>0);
+  assert.match(await $('grid-evidence').textContent(),/벽면 추정 Cp/);
+  await page.locator('#parts input').last().uncheck();
+  assert.ok(await $('save-flow').isHidden());
+  await choose('model','plane');
+  await choose('surface-mode','offset');
+  await $('save-flow').waitFor({state:'visible',timeout:180000});
+  assert.doesNotMatch(await $('grid-evidence').textContent(),/spoiler/);
+  assert.match(await $('grid-evidence').textContent(),/공통 거리/);
   assert.deepEqual(errors,[]);
 }finally{
   await browser.close();

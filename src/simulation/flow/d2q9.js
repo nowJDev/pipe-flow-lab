@@ -1,6 +1,8 @@
 // DFG 원통을 2차원 아홉 방향으로 해석하고 CPU·GPU의 벽 링크를 공유한다.
 import {domain,inlet} from './domain.js';
 import {dfgConfig} from './benchmarks.js';
+import {conserveRest} from './wall.js';
+import {cpuBalance} from './mass-balance.js';
 import {createCheck} from './lbm.js';
 
 
@@ -38,7 +40,7 @@ export function buildD2Case(d,options={}) {
   if(![10,20,40,80,160].includes(d)||![.02,.04].includes(solver.uLat))throw Error('D2Q9 격자 또는 속도 불일치');
   for(const [key,allowed] of Object.entries({
     lattice:['d2q9'],collision:['bgk','trt'],storage:['mixed','f64','f64q32'],accumulation:['plain','kahan'],
-    inletRule:['legacy','face'],wallRule:['bfl','half','quadratic']
+    inletRule:['legacy','face'],wallRule:['bfl','half','quadratic','conservative']
   }))if(!allowed.includes(solver[key]))throw Error('D2Q9 미지원 조건 · '+key);
   const grid=domain(null,270,d,{dims:[22*d+2,41*d/10,1],offset:[2*d-1,2*d,2*d-.5]});
   grid.channel=true;
@@ -76,36 +78,49 @@ export function d2Speed(step,config) {
   return config.conditions.uLat*(step>=config.ramp?1:(1-Math.cos(Math.PI*step/config.ramp))*.5);
 }
 
-function equilibrium(i,r,u,v){
+function equilibrium(i,r,u,v,shifted){
   const s=3*(cx[i]*u+cy[i]*v);
+  if(shifted)return d2Weights[i]*((r-1)+r*(s+.5*s*s-1.5*(u*u+v*v)));
   return d2Weights[i]*r*(1+s+.5*s*s-1.5*(u*u+v*v));
+}
+
+export function d2Initial(input,velocity,grid,config){
+  const shifted=config.solver.population==='shifted',u=d2Speed(0,config);
+  if(shifted&&!u)return;
+  for(let i=0;i<9;i++)input.fill(equilibrium(i,1,u,0,shifted),i*grid.size,(i+1)*grid.size);
+  if(u)for(let k=0;k<grid.size;k++)if(!grid.solid[k])velocity[3*k]=u;
 }
 
 function cpuD2(grid,config) {
   const {size:n,nx,ny,solid,boundary:b}=grid;
   const {solver,ramp}=config;
   const {omega,tau,odd}=config.conditions.levels[0];
+  const shifted=solver.population==='shifted';
+  const conservative=solver.wallRule==='conservative';
+  const centered=solver.forceMode==='centered';
   const quadratic=solver.wallRule==='quadratic',face=solver.inletRule==='face';
   const Storage=solver.storage==='mixed'?Float32Array:Float64Array;
   const rho=new Float64Array(n).fill(1),velocity=new Float64Array(3*n),f=new Float64Array(9);
   const offsets=cx.map((u,i)=>u+nx*cy[i]),force=new Float64Array(b.q.length),ends=[];
   let input=new Storage(n*9),output=new Storage(n*9),steps=0;
-  for(let i=0;i<9;i++)input.fill(d2Weights[i],i*n,(i+1)*n);
+  d2Initial(input,velocity,grid,config);
   for(let y=0;y<ny;y++)ends.push(nx*y,nx*y+nx-1);
 
+  const mass=cpuBalance(grid,config,d2Directions,d2Opposite,input);
   function ghost(k,a,r,u,v){
     rho[k]=r;velocity[3*k]=u;velocity[3*k+1]=v;
     for(let i=0;i<9;i++){
-      output[i*n+k]=equilibrium(i,r,u,v)+output[i*n+a]-equilibrium(i,rho[a],velocity[3*a],velocity[3*a+1]);
+      output[i*n+k]=equilibrium(i,r,u,v,shifted)+output[i*n+a]-equilibrium(i,rho[a],velocity[3*a],velocity[3*a+1],shifted);
     }
   }
   function step(){
+    mass?.move(input);
     const speed=d2Speed(steps+1,config),du=speed-d2Speed(steps,config);
     for(let y=0;y<ny;y++){
       for(let k=y*nx+1;k<(y+1)*nx-1;k++){
         if(solid[k])continue;
         const row=b.map[k];
-        let r=f[0]=input[k];
+        let leak=0,r=f[0]=input[k];
         for(let i=1;i<9;i++){
           const j=d2Opposite[i],slot=row+j-2,q=row?b.q[slot]:0;
           const src=k-offsets[i];
@@ -118,19 +133,32 @@ function cpuD2(grid,config) {
               const back=input[n*i+k];
               f[i]=back+(.5/q)*(a-back);
             }
-            if(steps>=ramp)force[slot]+=a+f[i];
+            if(mass)leak+=f[i]-a;
+            if(steps>=ramp){
+              // 원통 전체의 정지 힘과 모멘트는 모두 0이다.
+              const w=d2Weights[i];
+              force[slot]+=centered?(shifted?a+f[i]:(a-w)+(f[i]-w)):a+f[i]+(shifted?2*w:0);
+            }
           }else f[i]=(y-cy[i]<0||y-cy[i]>=ny)?input[n*j+k]:input[n*i+src];
           r+=f[i];
         }
+        if(mass&&row){
+          const old=f[0];
+          if(conservative){conserveRest(f,leak,d2Weights,shifted);r-=leak;}
+          mass.reflect(leak,f[0]-old);
+        }
+        const dr=r;
+        if(shifted)r++;
         if(!(r>0&&Number.isFinite(r)))throw Error('D2Q9 밀도 오류');
         const u=(f[1]-f[2]+f[5]-f[6]+f[7]-f[8])/r,v=(f[3]-f[4]+f[5]-f[6]-f[7]+f[8])/r;
         if(!((u+du)**2+v*v<=.25**2/3))throw Error('D2Q9 마하수 한계 초과');
         rho[k]=r;velocity[3*k]=u+du;velocity[3*k+1]=v;
-        const common=1-1.5*(u*u+v*v),change=-1.5*du*(2*u+du);
-        output[k]=f[0]+omega*(r*d2Weights[0]*common-f[0])+r*d2Weights[0]*change;
+        const common=(shifted?0:1)-1.5*(u*u+v*v),change=-1.5*du*(2*u+du);
+        output[k]=f[0]+omega*((shifted?d2Weights[0]*(dr+r*common):r*d2Weights[0]*common)-f[0])+r*d2Weights[0]*change;
         for(let i=1;i<9;i+=2){
           const s=3*(cx[i]*u+cy[i]*v),ds=3*cx[i]*du,w=d2Weights[i]*r;
-          const even=omega*(w*(common+.5*s*s)-.5*(f[i]+f[i+1]))+w*(change+ds*(s+.5*ds));
+          const eq=shifted?d2Weights[i]*(dr+r*(common+.5*s*s)):w*(common+.5*s*s);
+          const even=omega*(eq-.5*(f[i]+f[i+1]))+w*(change+ds*(s+.5*ds));
           const antisym=odd*(w*s-.5*(f[i]-f[i+1]))+w*ds;
           output[n*i+k]=f[i]+even+antisym;
           output[n*(i+1)+k]=f[i+1]+even-antisym;
@@ -144,9 +172,9 @@ function cpuD2(grid,config) {
     [input,output]=[output,input];
     steps++;
   }
-  return {grid,rho,velocity,step,check:createCheck(rho,velocity,ends),
+  return {massBalance:mass&&(()=>mass.read(input)),get populations(){return input;},grid,rho,velocity,step,check:createCheck(rho,velocity,ends),
     takeLoads(){const raw=d2Force(b,force);force.fill(0);return raw;},
-    allocatedBytes:2*input.byteLength+rho.byteLength+2*velocity.byteLength+b.map.byteLength+b.q.byteLength+force.byteLength};
+    allocatedBytes:2*input.byteLength+rho.byteLength+2*velocity.byteLength+b.map.byteLength+b.q.byteLength+force.byteLength+(mass?.allocatedBytes??0)};
 }
 
 export async function d2Lattice(gpu,grid,config) {

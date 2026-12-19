@@ -25,20 +25,18 @@ function fluxTerms(variant) {
   const term=`
    let reverse=select(j-1,j+1,(j&1)==1);
    let lateral=dot(stride.xyz,c[j])-dn;
-   let a=j*stride.w;
-   let b=reverse*stride.w;
-   let s=address(k,child);
-   let t=address(k-lateral,child);
-   let u=address(k+dn,child);
-   let v=address(k+dn+lateral,child);
+   let s=distribution(address(k,child),j,child);
+   let t=distribution(address(k-lateral,child),j,child);
+   let u=distribution(address(k+dn,child),reverse,child);
+   let v=distribution(address(k+dn+lateral,child),reverse,child);
    var go=0.;
    var back=0.;
    if(child){
-     go=fine[s+a]+fine[t+a];
-     back=fine[u+b]+fine[v+b];
+     go=fine[s]+fine[t];
+     back=fine[u]+fine[v];
    }else{
-     go=old[s+a]+old[t+a];
-     back=old[u+b]+old[v+b];
+     go=old[s]+old[t];
+     back=old[u]+old[v];
    }
    result+=.5*vec4f(go-back,(go+back)*vec3f(c[j]));
   `;
@@ -53,7 +51,7 @@ function fluxTerms(variant) {
   return 'switch(axis*2+select(0,1,sign<0)){\n'+cases.join('\n')+'\ndefault:{}\n}';
 }
 
-const exchange = (variant,sparse) => `
+const exchange = (variant,sparse,block) => `
 struct Params {
  parent:vec4i, child:vec4i, origin:vec4i, counts:vec4i, scale:vec4f
 };
@@ -74,6 +72,14 @@ fn address(k:i32,child:bool)->i32{
  ${sparse?`let off=select(p.origin.w,p.counts.w,child);
  if(off==0){return k;}
  return ids[off+k];`:'return k;'}
+}
+fn distribution(slot:i32,j:i32,child:bool)->i32{
+ let n=select(p.parent.w,p.child.w,child);
+ ${block?`if(child||p.scale.z==1.){
+   let base=(slot>>9u)<<9u;
+   return slot+18*base+j*min(512,n-base);
+ }`:''}
+ return slot+j*n;
 }
 fn transfer(k:i32,down:bool,halfway:bool){
  let a=p.parent;
@@ -107,12 +113,12 @@ fn transfer(k:i32,down:bool,halfway:bool){
       let idx=src+dot(v,stride);
       if(down){
        let h=select(1.-t,t,v==vec3i(1));
-       let l=address(idx,false)+j*a.w;
+       let l=distribution(address(idx,false),j,false);
        var sample=old[l];
        if(halfway){sample=.5*(sample+next[l]);}
        value+=h.x*h.y*h.z*sample;
       }else{
-       value+=.125*fine[address(idx,true)+j*b.w];
+       value+=.125*fine[distribution(address(idx,true),j,true)];
       }
      }
     }
@@ -124,8 +130,8 @@ fn transfer(k:i32,down:bool,halfway:bool){
  let u=m/rho;
  for(var j=0;j<19;j++){
    let e=eq(j,rho,u);
-   if(down){fine[address(dest,true)+j*b.w]=e+p.scale.x*(f[j]-e);}
-   else{next[address(dest,false)+j*a.w]=e+p.scale.y*(f[j]-e);}
+   if(down){fine[distribution(address(dest,true),j,true)]=e+p.scale.x*(f[j]-e);}
+   else{next[distribution(address(dest,false),j,false)]=e+p.scale.y*(f[j]-e);}
  }
 }
 @compute @workgroup_size(128)
@@ -166,7 +172,7 @@ fn balance(k:i32,second:bool) {
  let targetCell=address(coarse,false);
  var actual=vec4f(0.);
  for(var j=0;j<19;j++){
-   let i=targetCell+j*p.parent.w;
+   let i=distribution(targetCell,j,false);
    let v=next[i];
    let d=vec3f(c[j]);
    let adjusted=v+w[j]*(delta.x+3.*dot(d,delta.yzw));
@@ -185,14 +191,33 @@ fn firstFlux(@builtin(global_invocation_id) id:vec3u){
 }
 @compute @workgroup_size(128)
 fn lastFlux(@builtin(global_invocation_id) id:vec3u){
- if(i32(id.x)<p.counts.z){balance(i32(id.x),true);}
+ // 오목한 경계에서 같은 부모 셀의 보정을 여러 스레드가 덮어쓰지 않게 한다.
+ let k=i32(id.x);
+ if(k>=p.counts.z){return;}
+ let base=p.counts.x+2*p.counts.y;
+ let owner=ids[base+4*k];
+ if(k>0 && ids[base+4*k-4]==owner){return;}
+ for(var t=k;t<p.counts.z && ids[base+4*t]==owner;t++){balance(t,true);}
+}
+// 표시용 장과 독립적으로 계면 오차 네 항만 읽을 수 있게 마지막 한 행으로 축약한다.
+var<workgroup> sums:array<vec4f,128>;
+@compute @workgroup_size(128)
+fn sumFlux(@builtin(local_invocation_index) i:u32){
+ var value=vec4f(0.);
+ for(var k=i;k<u32(p.counts.z);k+=128u){value+=diff[k];}
+ sums[i]=value;
+ for(var s=64u;s>0u;s>>=1u){
+   workgroupBarrier();
+   if(i<s){sums[i]+=sums[i+s];}
+ }
+ if(i==0u){diff[p.counts.z]=sums[0];}
 }`;
 
-export async function exchangePipelines(device,variant='specialized',sparse=false) {
+export async function exchangePipelines(device,variant='specialized',sparse=false,block=false) {
   // 후보 코드의 오류만 격리한다. 장치 전체의 uncapturederror로 전파하지 않는다.
   device.pushErrorScope('validation');
   try {
-    const result=await compileExchange(device,variant,sparse);
+    const result=await compileExchange(device,variant,sparse,block);
     return result;
   } finally {
     const validation=await device.popErrorScope();
@@ -200,38 +225,38 @@ export async function exchangePipelines(device,variant='specialized',sparse=fals
   }
 }
 
-async function compileExchange(device,variant,sparse) {
-  const module=device.createShaderModule({code:exchange(variant,sparse)});
+async function compileExchange(device,variant,sparse,block) {
+  const module=device.createShaderModule({code:exchange(variant,sparse,block)});
   const types=['read-only-storage','storage','storage','read-only-storage','storage','storage','uniform'];
   const layout=device.createBindGroupLayout({entries:types.map((type,binding)=>({
     binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}
   }))});
   const pipelineLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
-  const stages=['start','middle','restrictCells','firstFlux','lastFlux'];
+  const stages=['start','middle','restrictCells','firstFlux','lastFlux','sumFlux'];
   const pipelines=await Promise.all(stages.map(entryPoint=>device.createComputePipelineAsync({
     layout:pipelineLayout,compute:{module,entryPoint}
   })));
   return {layout,pipelines,variant};
 }
 
-export async function selectExchange(context,variant='specialized',build=exchangePipelines,sparse=false) {
+export async function selectExchange(context,variant='specialized',build=exchangePipelines,sparse=false,block=false) {
   const cache=context.exchanges ??= new Map();
   if(context.exchangeFailure) variant='reference';
-  const key=sparse?'sparse/'+variant:variant;
+  const key=block?'block/'+variant:sparse?'sparse/'+variant:variant;
   if(!cache.has(key)) {
     try {
-      cache.set(key,await build(context.device,variant,sparse));
+      cache.set(key,await build(context.device,variant,sparse,block));
     } catch(error) {
       if(variant==='reference' || context.failed) throw error;
       context.exchangeFailure='특화 셰이더 준비 실패 · 기준 경로 적용';
-      return selectExchange(context,'reference',build,sparse);
+      return selectExchange(context,'reference',build,sparse,block);
     }
   }
   return cache.get(key);
 }
 
 export function couple(context,parent,child,allocate) {
-  const {device,exchange:{layout,pipelines}}=context;
+  const {device,exchange:{layout,pipelines},reduceFlux,doubleRead}=context;
   const {origin,ghosts,covered,faces}=child.grid;
   const B=GPUBufferUsage;
   const base=ghosts.length+covered.length+faces.length;
@@ -245,12 +270,13 @@ export function couple(context,parent,child,allocate) {
   const ids=allocate(index.byteLength,B.STORAGE,index);
   const counts=[ghosts.length,covered.length/2,faces.length/4];
   const bytes=counts[2]*16;
-  const diff=allocate(bytes,B.STORAGE|B.COPY_SRC);
-  const staging=allocate(bytes,B.MAP_READ|B.COPY_DST);
+  const diff=allocate(bytes+(reduceFlux?16:0),B.STORAGE|B.COPY_SRC);
+  const readBytes=reduceFlux?16:bytes;
+  const slots=Array.from({length:reduceFlux&&doubleRead?2:1},()=>allocate(readBytes,B.MAP_READ|B.COPY_DST));
   const shape=({grid:{nx,ny,size},packedSize})=>[1,nx,nx*ny,packedSize??size];
   const data=new Int32Array([...shape(parent),...shape(child),...origin,parent.packed?base:0,...counts,child.packed?childBase:0,0,0,0,0]);
   const factor=ratio(parent.grid.D,parent.conditions);
-  new Float32Array(data.buffer).set([factor,1/factor],16);
+  new Float32Array(data.buffer).set([factor,1/factor,parent.packed?.block?1:0],16);
   const params=allocate(data.byteLength,B.UNIFORM,data);
   const groups=parent.populations.map((old,i)=>child.populations.map(fine=>device.createBindGroup({
     layout,entries:[old,parent.populations[1-i],fine,ids,diff,parent.field,params]
@@ -267,8 +293,11 @@ export function couple(context,parent,child,allocate) {
       dispatch(pass,step,half,3+half,counts[2]);
     },
     sync(pass,step) { dispatch(pass,step,0,2,counts[1]); },
-    copy(encoder) { encoder.copyBufferToBuffer(diff,0,staging,0,bytes); },
-    async read() {
+    readBytes,
+    reduce(pass) { if(reduceFlux) dispatch(pass,0,0,5,1); },
+    copy(encoder,index=0) { encoder.copyBufferToBuffer(diff,reduceFlux?bytes:0,slots[index],0,readBytes); },
+    async read(index=0) {
+      const staging=slots[index];
       await staging.mapAsync(GPUMapMode.READ);
       try {
         const v=new Float32Array(staging.getMappedRange());

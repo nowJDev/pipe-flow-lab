@@ -12,7 +12,7 @@ export function accept(state, event) {
     if(epoch<(old.planEpoch??0))return false;
     if(epoch>(old.planEpoch??0)){
       if(kind!=='selected')return false;
-      Object.assign(old,{steps:0,loads:null,cp:null,preview:false});
+      Object.assign(old,{steps:0,loads:null,cp:null,preview:false,surfaceStudy:null,accuracy:null});
     }
     if (event.steps < old.steps) return false;
     Object.assign(old,event);
@@ -67,7 +67,7 @@ export function projectProgress({ pipe, flow:f, draft, liquid }) {
   const devicePath = path('device',[device], f.recovery && f.backend ? ['DRequest','DRetry'] : device === 'DRequest' ? [] : ['DRequest'],
     f.backend ? [cpu ? 'DGpu' : 'DCpu'] : [],f.backend ? cpu ? 'CPU' : 'WebGPU' : f.measuring ? '성능 측정 중' : '장치 확인',
     [f.maxD && (f.appliedGrid === 'local' ? '국소 ' : '균일 ')+f.maxD+'셀', f.fluxVariant === 'reference' && '기준 셰이더',
-      f.recovery || f.reason || f.error].filter(Boolean).join(' · '));
+      f.applied?.population==='shifted' && '이동 분포',f.applied?.blockMode==='tiles' && '다중 블록',f.recovery || f.reason || f.error].filter(Boolean).join(' · '));
   let flow;
   if (draft?.dirty) {
     flow = path('flow',[draft.error ? 'FReject' : 'FCheck'],[],[],'적용 전',draft.error || '위에서 조건을 적용하세요.');
@@ -88,7 +88,8 @@ export function projectProgress({ pipe, flow:f, draft, liquid }) {
     if (f.preview) completed.push('FPreview');
     if (final) completed.push('FLoop','FInspect','FStop');
     if (local && !ramp) (final ? completed : active).push('FSync');
-    const detail = [f.steps+' / '+f.maxSteps+'회',Number.isFinite(f.residual) && '잔차 '+f.residual.toExponential(2),
+    const detail = [f.surfaceStudy && (f.surfaceStudy.mode==='wall'?'벽면':'공통 거리')+' 유효 '+f.surfaceStudy.valid+'/'+f.surfaceStudy.count,
+      f.steps+' / '+f.maxSteps+'회',Number.isFinite(f.residual) && '잔차 '+f.residual.toExponential(2),
       f.appliedConditions && 'Re '+ +f.appliedConditions.reD.toPrecision(5)].filter(Boolean).join(' · ');
     flow = path('flow',active,completed,local ? [] : ['FSync'],
       final ? f.stage === 'limit' ? '한도 도달 · 미수렴' : '수렴 완료' : ramp ? '초기 가속' : '반복 계산 중',detail);

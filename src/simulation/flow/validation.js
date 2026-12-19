@@ -1,5 +1,6 @@
 // 기준해 오차와 공간 수렴 지수를 계산하고 조건 불일치와 수치 실패를 구분한다.
 import {version as caseVersion} from './benchmarks.js';
+import {windowMonitor,schedule} from './observation.js';
 import {collisionRates} from './conditions.js';
 
 export function compareMetric(value,rule,unit=rule.unit,samples=1) {
@@ -12,7 +13,7 @@ export function compareMetric(value,rule,unit=rule.unit,samples=1) {
     return {...row,status:'fail',reason:'유효한 표본 없음'};
   const error=Math.abs(value-reference)/(errorKind==='relative'?Math.abs(reference):1);
   const ok=rule.strict?error<tolerance:error<=tolerance;
-  return {...row,value,error,status:ok?'pass':'fail',reason:ok?undefined:'허용 오차 초과'};
+  return {...row,value,error,margin:tolerance-error,status:ok?'pass':'fail',reason:ok?undefined:'허용 오차 초과'};
 }
 
 export function verdict(metrics,{matched=true,converged=true}={}) {
@@ -39,13 +40,17 @@ const limits={legacy:[.05,.002,.05,.5],precision:[.01,.0005,.01,.1],target:[.005
 
 export function dfgRequest(options={},backend) {
   const {profile='legacy',gridList=[10,20,40],stopT,repeats=1}=options;
-  if(options.schemaVersion!==undefined&&options.schemaVersion!==schemaVersion||
+  const format=options.schemaVersion??schemaVersion, extended=format==='3.0';
+  if(!extended&&format!==schemaVersion||
      options.caseVersion!==undefined&&options.caseVersion!==caseVersion)throw Error('지원하지 않는 결과 형식 또는 기준 사례 버전');
   if(![1,3].includes(repeats)||options.criteriaVersion!==undefined&&options.criteriaVersion!==criteriaVersion)throw Error('판정 버전 또는 반복 횟수 불일치');
   const solver={lattice:'d3q19',collision:'bgk',lambda:3/16,storage:'mixed',accumulation:'plain',
-    wallRule:'bfl',inletRule:'legacy',probeRule:'linear',uLat:.04,...options.solver};
+    wallRule:'bfl',inletRule:'legacy',probeRule:'linear',uLat:.04,...(extended?{population:'raw',forceMode:'legacy'}:{}),...options.solver};
   const {lattice,collision,lambda,storage,accumulation,wallRule,inletRule,probeRule,uLat}=solver;
   const keys=['lattice','collision','lambda','storage','accumulation','wallRule','inletRule','probeRule','uLat','rates'];
+  if(extended&&(!['raw','shifted'].includes(solver.population)||!['legacy','centered'].includes(solver.forceMode)))
+    throw Error('분포 표현 또는 하중 방식 오류');
+  if(extended)keys.push('population','forceMode');
   if(Object.keys(solver).some(k=>!keys.includes(k))||solver.rates!==undefined&&
     (collision!=='mrt'||!solver.rates||typeof solver.rates!=='object'||Array.isArray(solver.rates)||
       Object.keys(solver.rates).some(k=>!['bulk','third','fourth'].includes(k))))throw Error('지원하지 않는 해석 조건');
@@ -56,13 +61,13 @@ export function dfgRequest(options={},backend) {
      (lattice==='d2q9'&&collision==='mrt')||!Number.isFinite(lambda)||lambda<=0||
      !['mixed','f64','f64q32'].includes(storage)||!['plain','kahan'].includes(accumulation)||
      (backend==='cpu'?accumulation!=='plain':storage!=='mixed')||
-     !['bfl','half','quadratic'].includes(wallRule)||!['legacy','face'].includes(inletRule)||
+     (!['bfl','half','quadratic'].includes(wallRule)&&!(extended&&wallRule==='conservative'))||!['legacy','face'].includes(inletRule)||
      !['linear','transverse','quadratic','both'].includes(probeRule)||![.02,.04].includes(uLat))
     throw Error('해석기와 장치 조건 불일치');
   if(stopT!==undefined && (!Number.isFinite(stopT)||stopT<47.2||stopT>223.2||
       Math.abs(stopT/.16-Math.round(stopT/.16))>1e-8)) throw Error('공통 시각은 47.2~223.2의 0.16 배수여야 합니다.');
   for(const d of gridList)collisionRates(solver,.5+3*uLat*d/20);
-  return {schemaVersion,profile,repeats,gridList:[...gridList],solver,criteriaVersion,stopT:stopT??(profile==='legacy'?undefined:160)};
+  return {schemaVersion:format,profile,repeats,gridList:[...gridList],solver,criteriaVersion,stopT:stopT??(profile==='legacy'?undefined:160)};
 }
 
 export function gradeDfg(row,reference,profile) {
@@ -76,8 +81,33 @@ export function gradeDfg(row,reference,profile) {
   const metrics=metricsFor(limits[profile],row);
   const legacy=row.legacy??row,legacyMetrics=metricsFor(limits.legacy,legacy);
   const matched={converged:row.converged===true};
-  return {...row,metrics,status:verdict(metrics,matched),legacyMetrics,legacyStatus:verdict(legacyMetrics,{converged:legacy.converged===true}),
-    reason:row.reason??(matched.converged?undefined:'유동 또는 하중 미수렴')};
+  const reasons=[...new Set([...(row.window?.reasons??[]),row.reason,
+    !matched.converged&&!row.reason?'유동 또는 하중 미수렴':null,
+    ...metrics.filter(m=>m.reason).map(m=>m.id+' '+m.reason)].filter(Boolean))];
+  return {...row,metrics,reasons,status:verdict(metrics,matched),legacyMetrics,legacyStatus:verdict(legacyMetrics,{converged:legacy.converged===true}),
+    reason:row.reason??reasons[0]};
+}
+
+// 이전 판정이나 반올림된 평균값을 사용하지 않고 저장한 창에서 다시 시작한다.
+export function regradeDfg(row,reference,profile){
+  const {d,applied,steps,timeD,window,sampling}=row;
+  const skip=reason=>({status:'incomparable',reason,reasons:[reason],metrics:[]});
+  if(![10,20,40,80,160].includes(d)||!['target','precision'].includes(profile)||profile==='target'&&d<40||
+     !Number.isFinite(applied?.stopT)||![.02,.04].includes(applied.uLat)||!Number.isFinite(row.outletResidual))
+    return skip('등급 또는 고정 시각 자료 부족');
+  const {period,maxSteps,minSteps}=schedule(d,applied.uLat,applied.stopT);
+  if(maxSteps!==steps||steps<minSteps||Math.abs(timeD-applied.stopT)>1e-9||!Number.isFinite(timeD)||
+    sampling?.period!==period||!Array.isArray(window?.samples)||window.samples.length!==10)return skip('측정 시각 또는 구간 수 불일치');
+  const monitor=windowMonitor(period,profile);
+  let w;
+  for(const [i,s] of window.samples.entries()){
+    if(s?.end!==steps-(9-i)*period)return skip('측정 구간 불연속');
+    w=monitor(s.end,s);
+  }
+  if(w.count!==10)return skip('구간 표본 결측');
+  const coefficients=Object.fromEntries(['Cd','Cl','Cs','Cm'].map(k=>[k,w.stats[k].mean]));
+  return gradeDfg({...row,applied:{...applied,profile},loads:{...row.loads,coefficients},window:w,
+    pressure:w.stats.pressure.mean,fluxImbalance:w.maxFlux,converged:w.stable,reason:w.reason},reference,profile);
 }
 
 export function aggregate(rows,gridList,cancelled=false) {
@@ -87,6 +117,37 @@ export function aggregate(rows,gridList,cancelled=false) {
       states.length&&states.every(s=>s==='pass')?'pass':'incomparable'};
 }
 
+const canonical=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)
+  ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+function keyFor(r){
+  const {levels,reference,...physical}=r.conditions??{};
+  const {areaOverD2,...basis}=reference??{};
+  return canonical([r.applied,physical,basis,areaOverD2===undefined?null:areaOverD2*r.d,r.sampling?.windows,r.angle]);
+}
+function consistent(r){
+  const {d,steps,timeD,applied:a,conditions:c,sampling}=r;
+  if(!a||!r.converged||!Number.isFinite(timeD)||a.local||a.blockMode==='tiles')return false;
+  if(a.stopT!=null&&Math.abs(timeD-a.stopT)>1e-9||steps!=null&&Math.abs(steps*a.uLat/d-timeD)>1e-9)return false;
+  if(sampling){
+    const expected=schedule(d,a.uLat,a.stopT);
+    if(Object.keys(expected).some(k=>sampling[k]!==expected[k]))return false;
+  }
+  if(!c)return true;
+  const t=.5+3*a.uLat*d/c.reD,l=c.levels?.[0];
+  if(!Number.isFinite(t)||c.levels?.length!==1||l.d!==d||!(Math.abs(l.tau-t)<1e-10))return false;
+  const rates=collisionRates(a,t);
+  return Object.keys(rates).every(k=>l[k]===undefined||l[k]===rates[k]);
+}
+function representative(r,id){
+  const runs=r.trials??[r],key=id==='Δp'?'pressure':id;
+  const raw=runs.map(t=>t.metrics?.find(m=>m.id===id)?.value);
+  const valid=(!r.trials||runs.length===3)&&runs.every(t=>t.d===r.d&&t.timeD===r.timeD&&consistent(t)&&keyFor(t)===keyFor(r));
+  const mean=valid&&raw.every(Number.isFinite)?raw.reduce((a,b)=>a+b,0)/raw.length:null;
+  const half=r.trials?(Math.max(...raw)-Math.min(...raw))/2:r.repeatSpread?.[id];
+  const spread=Math.max(half??0,...runs.map(t=>t.window?.stats?.[key]?.drift??0));
+  return {raw,mean,half,spread};
+}
+
 // 동일한 시간과 조건의 연속 세 격자만 사용하고 실패한 묶음도 보존한다.
 export function series(rows) {
   const result={Cd:[],Cl:[],'Δp':[]};
@@ -94,19 +155,21 @@ export function series(rows) {
     for(let i=2;i<rows.length;i++) {
       const triple=rows.slice(i-2,i+1).reverse();
       const [fine,middle,coarse]=triple;
-      const values=triple.map(r=>r.metrics.find(x=>x.id===id)?.value);
-      const matched=fine.d===middle.d*2 && middle.d===coarse.d*2 && Number.isFinite(fine.timeD) &&
-        triple.every(r=>r.converged && r.timeD===fine.timeD && r.applied &&
-          JSON.stringify(r.applied)===JSON.stringify(fine.applied));
-      const key=id==='Δp'?'pressure':id;
-      const spread=triple.map(r=>Math.max(r.repeatSpread?.[id]??0,r.window?.stats?.[key]?.drift??0));
-      const repeats=triple.every(r=>Number.isFinite(r.repeatSpread?.[id]));
+      const samples=triple.map(r=>representative(r,id));
+      const values=samples.map(s=>s.mean);
+      const matched=fine.d===middle.d*2&&middle.d===coarse.d*2&&values.every(Number.isFinite)&&
+        triple.every(r=>consistent(r)&&r.timeD===fine.timeD&&keyFor(r)===keyFor(fine));
+      const spread=samples.map(s=>s.spread);
+      const repeats=samples.every(s=>Number.isFinite(s.half));
       const noisy=values.some((x,j)=>j>0&&Math.abs(x-values[j-1])<=spread[j]+spread[j-1]);
       const g=gridConvergence(...values,2,{matched,spread:noisy?Infinity:0});
       g.grids=triple.map(r=>r.d).reverse();
       g.repeats=repeats;
+      g.samples=samples;
+      g.unit=id==='Δp'?'Pa':'1';
       g.consistency='incomparable';
       if(!matched)g.reason='격자·해석 조건·물리 시각 불일치 또는 미수렴';
+      else if(noisy)g.reason='격자 차이가 반복 편차 또는 시간 변동 이내';
       if(g.fine!==null){
         g.absolute=g.fine*Math.abs(values[0]);
         const prev=groups.at(-1);

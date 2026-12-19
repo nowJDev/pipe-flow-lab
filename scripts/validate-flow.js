@@ -1,6 +1,6 @@
 // 브라우저와 전용 Worker에서 같은 해석기·판정기로 고정 사례를 순차 재현한다.
 import { buildCase, dfg, version, outletResidual } from '../src/simulation/flow/benchmarks.js';
-import { compareMetric, verdict, gridConvergence, gradeDfg, aggregate, dfgRequest, series } from '../src/simulation/flow/validation.js';
+import { gridConvergence, compareMetric, verdict, gradeDfg, regradeDfg, aggregate, dfgRequest, series } from '../src/simulation/flow/validation.js';
 import { faceResidual, probe, pressureReader, schedule, windowMonitor } from '../src/simulation/flow/observation.js';
 import { channel } from '../src/simulation/flow/plates.js';
 import { domain } from '../src/simulation/flow/domain.js';
@@ -20,10 +20,13 @@ async function steady(gpu,{grid,config},tick,request,init=create) {
   const u=config.conditions.uLat;
   const fixed=request?.stopT!==undefined;
   if(request)Object.assign(config,schedule(grid.D,u,request.stopT));
+  let steps=0;
+  if(request?.schemaVersion==='3.0')config.trackMass=true;
+  if(request)config.checkpoint=()=>tick({d:grid.D,steps,maxSteps:config.maxSteps,angle:grid.angle,checkpoint:true});
   const sim=await init(gpu,grid,config);
   const monitor=loadMonitor(config);
   const {D:d,maxSteps,period,ramp,minSteps=0}=config;
-  let steps=0,first,loads,check,passes=0,reader,window,firstStable;
+  let first,loads,check,passes=0,reader,window,firstStable;
   const legacyMonitor=fixed?loadMonitor(config):null;
   let legacyLoads;
   const watch=fixed?windowMonitor(period,request.profile):null;
@@ -65,6 +68,8 @@ async function steady(gpu,{grid,config},tick,request,init=create) {
       result.outletResidual=outletResidual(sim,ν);
       result.faceResidual=faceResidual(sim,ν);
       result.applied={...request.solver,backend:gpu?'webgpu':'cpu',profile:request.profile,stopT:request.stopT};
+      result.massBalance=sim.massBalance?.();
+      result.relaxation=config.conditions.levels[0];
       result.timeD=steps*u/d;
       result.sampling={ramp,period,minSteps,maxSteps,windows:fixed?10:3};
       result.allocatedBytes=sim.allocatedBytes;
@@ -93,15 +98,21 @@ async function cylinder(gpu,tick,request) {
   const {profile,gridList,solver}=request;
   const rows=[];
   for(const d of gridList) {
+    const trials=[];
     try {
       const q9=solver.lattice==='d2q9'?await import('../src/simulation/flow/d2q9.js'):null;
       if(!q9 && d>80)throw Error('D3Q19 연구 격자 메모리 한도 · D2Q9를 선택하세요.');
       const setup=q9?q9.buildD2Case(d,solver):buildCase('dfg',d,solver);
-      const trials=[];
       for(let run=1;run<=request.repeats;run++){
         const row=await steady(gpu,setup,v=>tick({...v,run}),request,q9?.d2Lattice);
         if(gpu?.failed)throw Error(gpu.failed);
-        trials.push(gradeDfg(row,dfg,profile));
+        const graded=gradeDfg(row,dfg,profile);
+        if(request.stopT){
+          const other=profile==='target'?'precision':'target';
+          const {status,metrics,reasons}=regradeDfg(row,dfg,other);
+          graded.alternative={profile:other,status,metrics,reasons};
+        }
+        trials.push(graded);
       }
       const row={...trials.find(t=>t.status!=='pass')??trials[0]};
       if(trials.length>1){
@@ -119,22 +130,24 @@ async function cylinder(gpu,tick,request) {
       if(typeof error==='symbol') throw error;
       const unsupported=!(error instanceof NumericError)&&
         (gpu?.failed || /GPU|장치|한도|메모리|버퍼|device|mapAsync|미지원/i.test(error.message));
-      rows.push({d,status:unsupported?'incomparable':'fail',reason:error.message,metrics:[],converged:false});
+      rows.push({d,trials,reasons:[error.message],status:unsupported?'incomparable':'fail',reason:error.message,metrics:[],converged:false});
     }
     await tick({d,completed:rows.at(-1),applied:request,gridSeries:series(rows)});
     if(gpu?.failed) break;
   }
-  const gridStudy={};
+  const gridStudy={},gridSeries=series(rows);
   if(rows.length===3&&rows.every(r=>r.converged)&&gridList[2]===4*gridList[0]&&gridList[1]===2*gridList[0]) {
     for(const id of ['Cd','Cl','Δp']) {
-      const phi=rows.map(r=>r.metrics.find(m=>m.id===id).value).reverse();
-      gridStudy[id]=gridConvergence(...phi);
+      // 2.0 최초 안정 결과의 시각별 진단은 공통 시각 수렴 연구와 분리한다.
+      gridStudy[id]=request.stopT===undefined
+        ?gridConvergence(...rows.map(r=>r.metrics.find(m=>m.id===id).value).reverse())
+        :{...gridSeries[id][0]};
     }
     const cd=gridStudy.Cd;
     cd.status=cd.fine===null?'incomparable':cd.asymptotic&&cd.fine<=.03?'pass':'fail';
   }
   const fine=rows.find(r=>r.d===gridList.at(-1));
-  return {rows,gridStudy,gridSeries:series(rows),...aggregate(rows,gridList),metrics:fine?.metrics??[],steps:fine?.steps,
+  return {rows,gridStudy,gridSeries,...aggregate(rows,gridList),metrics:fine?.metrics??[],steps:fine?.steps,
     converged:fine?.converged,source:dfg.source,reason:fine?.reason??gpu?.failed};
 }
 
@@ -257,6 +270,20 @@ export async function runValidation(caseIds,backend='webgpu',tick=async()=>{},op
       results.push({caseId,caseVersion:version,requested,applied,metrics:[],status:unavailable?'incomparable':'fail',
         reason:error.message,steps:null,timing:{totalMs:now()-start}});
     } finally {gpu?.device.destroy();}
+  }
+  return results;
+}
+
+// 후보를 실행하기 전에 대조 조건을 고정한다. 각 후보의 실패도 결과에 포함한다.
+export async function compareSolvers(tick,options={},backend='webgpu'){
+  const solver={lattice:'d2q9',population:'shifted',collision:'trt',forceMode:'centered',uLat:.02,
+    accumulation:backend==='webgpu'?'kahan':'plain',lambda:3/16,wallRule:'bfl'};
+  const results=[];
+  for(const change of [{},{collision:'bgk'},{lambda:.25},{wallRule:'conservative'},{inletRule:'face'},{wallRule:'quadratic'}]){
+    const spec={schemaVersion:'3.0',profile:'precision',gridList:options.gridList??[40],
+      stopT:options.stopT??160,repeats:options.repeats??1,solver:{...solver,...change}};
+    const [result]=await runValidation(['dfg'],backend,v=>tick?.({...v,change}),spec);
+    results.push({change,result});
   }
   return results;
 }

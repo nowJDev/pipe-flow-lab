@@ -88,12 +88,16 @@ export function windowMonitor(period,profile){
     if(rows.length>10)rows.shift();
     if(rows.length<10)return result={count:rows.length,stable:false,reason:'검사 구간 부족'};
     const stats=Object.fromEntries(keys.map(k=>[k,summarize(rows.map(r=>r[k]))]));
-    const reasons=keys.filter(k=>!stats[k].stable);
+    const reasons=[];
+    for(const [key,{span,drift,tolerance}] of Object.entries(stats)){
+      if(span>tolerance)reasons.push(key+' 범위');
+      if(drift>tolerance/2)reasons.push(key+' 전후반 차이');
+    }
     const maxFlux=Math.max(...rows.map(r=>r.fluxImbalance));
     const maxResidual=Math.max(...rows.map(r=>r.residual));
     if(maxFlux>(profile==='target'?.0005:.001))reasons.push('유량');
     if(maxResidual>1e-5)reasons.push('잔차');
     return result={count:10,stable:!reasons.length,reason:reasons.length?reasons.join(' · ')+' 미안정':undefined,
-      startStep:end-10*period,endStep:end,maxFlux,maxResidual,stats,samples:rows.slice()};
+      reasons,startStep:end-10*period,endStep:end,maxFlux,maxResidual,stats,samples:rows.slice()};
   };
 }

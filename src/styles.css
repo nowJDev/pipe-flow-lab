@@ -559,3 +559,7 @@ progress { width: 90px; accent-color: #56d5bc; }
 #validation-results p { overflow-wrap: anywhere; }
 #validation-panel .lab-row label { max-width: 100%; }
 #validation-panel select { min-width: 0; }
+#save-flow { margin: 0 0 12px; }
+#grid-evidence { max-height: 18rem; overflow-y: auto; font-variant-numeric: tabular-nums; }
+#surface-distance-label select { max-width: 9rem; }
+#validation-results .metrics-wrap td:last-child { white-space: normal; min-width: 8rem; max-width: 22rem; }

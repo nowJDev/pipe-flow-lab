@@ -1,9 +1,12 @@
 // D2Q9의 아홉 분포를 GPU에 유지하고 동기 구간의 힘과 잔차만 읽는다.
-import {d2Directions as dirs,d2Weights as weights,d2Opposite as opp,d2Budget,d2Force,d2Speed} from './d2q9.js';
+import {d2Directions as dirs,d2Weights as weights,d2Opposite as opp,d2Budget,d2Force,d2Speed,d2Initial} from './d2q9.js';
+import {massPlan} from './mass-balance.js';
 import {metrics,reduction} from './reduce.js';
 import {timed,NumericError} from './webgpu.js';
 
-function shader({wallRule,inletRule,accumulation}){
+export function d2Shader({wallRule,inletRule,accumulation,population}){
+  const shifted=population==='shifted';
+  const conservative=wallRule==='conservative';
   const direction=i=>'vec2f('+dirs[i].join(',')+')';
   const copyEdge=dirs.map((_,i)=>`{
     let a=${i}u*p.n+k;
@@ -22,10 +25,10 @@ struct Params { inflow:f32, du:f32, omega:f32, nx:u32, n:u32, ny:u32, odd:f32, m
 
 fn eq(w:f32,c:vec2f,h:vec4f)->f32{
   let s=3.*dot(h.yz,c);
-  return w*h.x*(1.+s+.5*s*s-1.5*dot(h.yz,h.yz));
+  return ${shifted?'w*((h.x-1.)+h.x*(s+.5*s*s-1.5*dot(h.yz,h.yz)))':'w*h.x*(1.+s+.5*s*s-1.5*dot(h.yz,h.yz))'};
 }
 
-fn pull(k:u32, y:i32, row:u32, i:u32, j:u32, c:vec2i, w:f32)->f32{
+fn pull(k:u32, y:i32, row:u32, i:u32, j:u32, c:vec2i, w:f32${conservative?',leak:ptr<function,f32>':''})->f32{
   let offset=bitcast<u32>(c.x+c.y*i32(p.nx));
   if(row!=0u){
     let slot=row+j-2u;
@@ -43,9 +46,10 @@ fn pull(k:u32, y:i32, row:u32, i:u32, j:u32, c:vec2i, w:f32)->f32{
         let b=fin[i*p.n+k];
         reflected=b+.5/q*(a-b);
       }
+      ${conservative?'*leak+=reflected-a;':''}
       if(p.measure!=0u){
         // 닫힌 원통에서 합력이 0인 정지 평형을 링크마다 빼고 작은 변화량만 누적한다.
-        let delta=(a-w)+(reflected-w);
+        let delta=${shifted?'a+reflected':'(a-w)+(reflected-w)'};
         let prev=impulses[slot];
         ${accumulation==='kahan'?`
         let inc=delta-prev.y;
@@ -68,24 +72,27 @@ fn main(@builtin(global_invocation_id) id:vec3u){
   let row=links[k];
   if(x==0u||x==p.nx-1u||row==0xffffffffu){return;}
   let y=i32(k/p.nx);
-  let f0=fin[k];
-  ${dirs.slice(1).map(([a,b],j)=>`let f${j+1}=pull(k,y,row,${j+1}u,${opp[j+1]}u,vec2i(${a},${b}),${weights[j+1]});`).join('\n')}
-  let r=f0+f1+f2+f3+f4+f5+f6+f7+f8;
+  ${conservative?'var leak=0.;':''}
+  ${dirs.slice(1).map(([a,b],j)=>`let f${j+1}=pull(k,y,row,${j+1}u,${opp[j+1]}u,vec2i(${a},${b}),${weights[j+1]}${conservative?',&leak':''});`).join('\n')}
+  let f0=fin[k]${conservative?'-leak':''};
+  ${conservative?`if(row!=0u && !(${weights.map((w,i)=>`f${i}>=(-${shifted?w:0}f)`).join(' && ')})){atomicOr(&fault,4u);return;}`:''}
+  let ${shifted?'dr':'r'}=f0+f1+f2+f3+f4+f5+f6+f7+f8;
+  ${shifted?'let r=1.+dr;':''}
   if(!(r>0.)||bitcast<u32>(r)>=0x7f800000u){atomicOr(&fault,1u);return;}
   let u=vec2f(f1-f2+f5-f6+f7-f8,f3-f4+f5-f6-f7+f8)/r;
   let v=u+vec2f(p.du,0.);
   if(!(dot(v,v)<=.25*.25/3.)||bitcast<u32>(dot(v,v))>=0x7f800000u){atomicOr(&fault,2u);return;}
   let h=vec4f(r,v,0.);
   field[k]=h;
-  let kinetic=1.-1.5*dot(u,u);
+  let kinetic=${shifted?'':'1.'}-1.5*dot(u,u);
   let change=-1.5*p.du*(2.*u.x+p.du);
-  fout[k]=f0+p.omega*(r*${weights[0]}*kinetic-f0)+r*${weights[0]}*change;
+  fout[k]=f0+p.omega*(${shifted?`${weights[0]}*(dr+r*kinetic)`:`r*${weights[0]}*kinetic`}-f0)+r*${weights[0]}*change;
   ${[1,3,5,7].map(i=>`{
     let c=${direction(i)};
     let s=3.*dot(c,u);
     let ds=3.*c.x*p.du;
     let w=${weights[i]}*r;
-    let even=p.omega*(w*(kinetic+.5*s*s)-.5*(f${i}+f${i+1}))+w*(change+ds*(s+.5*ds));
+    let even=p.omega*(${shifted?`${weights[i]}*(dr+r*(kinetic+.5*s*s))`:'w*(kinetic+.5*s*s)'}-.5*(f${i}+f${i+1}))+w*(change+ds*(s+.5*ds));
     let odd=p.odd*(w*s-.5*(f${i}-f${i+1}))+w*ds;
     fout[${i}u*p.n+k]=f${i}+even+odd;
     fout[${i+1}u*p.n+k]=f${i+1}+even-odd;
@@ -116,7 +123,10 @@ fn outlet(@builtin(global_invocation_id) id:vec3u){
 export async function gpuD2(context,grid,config) {
   const {device}=context,{size:n,nx,ny,boundary:b}=grid;
   const budget=d2Budget(grid,device.limits);
-  const {batch,stride,header,wallBytes}=budget;
+  const plan=massPlan(grid,config,dirs,opp);
+  const {batch,stride,wallBytes}=budget;
+  const header=budget.header+(plan?.bytes??0),allocatedBytes=budget.total+(plan?.total??0);
+  if(allocatedBytes>768*2**20||header+16*n>device.limits.maxBufferSize)throw Error('D2Q9 수지 버퍼 한도 초과');
   const B=GPUBufferUsage,buffers=[];
   let closed=false;
   function allocate(size,usage,data){
@@ -128,7 +138,7 @@ export async function gpuD2(context,grid,config) {
   function dispose(){closed=true;for(const x of buffers)x.destroy();}
   const rho=new Float32Array(n).fill(1),velocity=new Float32Array(n*3);
   const params=new Float32Array(budget.params/4),ints=new Uint32Array(params.buffer);
-  let main,outlet,groups,field,reduce,constants,forces,fault,staging;
+  let mass,main,outlet,groups,field,reduce,constants,forces,fault,staging;
   try{
     device.pushErrorScope('validation');
     device.pushErrorScope('out-of-memory');
@@ -138,11 +148,11 @@ export async function gpuD2(context,grid,config) {
         binding,visibility:GPUShaderStage.COMPUTE,buffer:{type,hasDynamicOffset:binding===4}
       }))});
       const layout=device.createPipelineLayout({bindGroupLayouts:[bind]});
-      const module=device.createShaderModule({code:shader(config.solver)});
+      const module=device.createShaderModule({code:d2Shader(config.solver)});
       [main,outlet]=await Promise.all(['main','outlet'].map(entryPoint=>
         device.createComputePipelineAsync({layout,compute:{module,entryPoint}})));
       const initial=new Float32Array(9*n);
-      weights.forEach((w,i)=>initial.fill(w,i*n,(i+1)*n));
+      d2Initial(initial,velocity,grid,config);
       const a=allocate(initial.byteLength,B.STORAGE,initial),z=allocate(initial.byteLength,B.STORAGE);
       const links=new Uint32Array(n+b.q.length);
       links.set(b.map);
@@ -152,7 +162,8 @@ export async function gpuD2(context,grid,config) {
       constants=allocate(budget.params,B.UNIFORM|B.COPY_DST);
       fault=allocate(4,B.STORAGE|B.COPY_SRC);
       forces=allocate(wallBytes,B.STORAGE|B.COPY_SRC|B.COPY_DST);
-      staging=allocate(budget.staging,B.MAP_READ|B.COPY_DST);
+      if(plan)mass=await plan.create(device,allocate,[a,z],map,initial);
+      staging=allocate(header+16*n,B.MAP_READ|B.COPY_DST);
       reduce=reduction(context,allocate,n,field,constants);
       groups=[[a,z],[z,a]].map(pair=>device.createBindGroup({layout:bind,
         entries:[...pair,map,field,constants,fault,forces].map((buffer,binding)=>({
@@ -166,6 +177,7 @@ export async function gpuD2(context,grid,config) {
 
   let steps=0,raw;
   async function submit(end,inspect,display){
+    await config.checkpoint?.();
     for(let j=steps;j<end;j++){
       const k=(j-steps)*stride/4,s=d2Speed(j+1,config);
       params[k]=s;params[k+1]=s-d2Speed(j,config);
@@ -177,29 +189,32 @@ export async function gpuD2(context,grid,config) {
     const encoder=device.createCommandEncoder();
     const pass=encoder.beginComputePass();
     for(let j=steps;j<end;j++){
+      mass?.encode(pass,j);
       pass.setPipeline(main);
       pass.setBindGroup(0,groups[j%2],[(j-steps)*stride]);
       pass.dispatchWorkgroups(Math.ceil(n/128));
       pass.setPipeline(outlet);
       pass.dispatchWorkgroups(Math.ceil(ny/128));
     }
-    if(inspect)reduce.encode(pass);
+    if(inspect){reduce.encode(pass);mass?.inspect(pass);}
     pass.end();
     encoder.copyBufferToBuffer(fault,0,staging,0,4);
     if(inspect){
       encoder.copyBufferToBuffer(reduce.stats,0,staging,4,16);
       encoder.copyBufferToBuffer(forces,0,staging,20,wallBytes);
       encoder.clearBuffer(forces);
+      mass?.copy(encoder,staging,budget.header);
     }
     if(display)encoder.copyBufferToBuffer(field,0,staging,header,16*n);
     device.queue.submit([encoder.finish()]);
-    const length=display?budget.staging:inspect?header:4;
+    const length=display?header+16*n:inspect?header:4;
     await timed(staging.mapAsync(GPUMapMode.READ,0,length),5000);
     try{
       if(context.failed)throw Error(context.failed);
       if(closed)throw Error('D2Q9 GPU 계산 중단');
       const data=staging.getMappedRange(0,length);
       const flag=new Uint32Array(data,0,1)[0];
+      if(flag&4)throw new NumericError('보존형 반사 후 음수 또는 비유한 분포');
       if(flag)throw new NumericError(flag&1?'D2Q9 밀도 오류':'D2Q9 마하수 한계 초과');
       steps=end;
       if(display){
@@ -211,6 +226,7 @@ export async function gpuD2(context,grid,config) {
         }
       }
       if(inspect){
+        mass?.read(data,budget.header);
         raw=d2Force(b,new Float32Array(data,20,wallBytes/4),2);
         return metrics(new Float32Array(data,4,4));
       }
@@ -222,6 +238,6 @@ export async function gpuD2(context,grid,config) {
     while(to-steps>batch)await submit(steps+batch,false,false);
     return submit(to,inspect,display);
   }
-  return {grid,field,rho,velocity,advance,dispose,readField:()=>submit(steps,false,true),allocatedBytes:budget.total,
+  return {grid,field,rho,velocity,advance,dispose,readField:()=>submit(steps,false,true),allocatedBytes,massBalance:mass?.massBalance,
     takeLoads(){const value=raw;raw=undefined;return value;}};
 }
