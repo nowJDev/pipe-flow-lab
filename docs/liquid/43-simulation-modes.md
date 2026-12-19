@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](42-multirate.md) · [다음 단계](44-async-recovery.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 5 mm 실시간 후보와 4 mm 정밀 후보를 독립적으로 선택하고 검증한다.
 
 현재 `backend.js`의 `levels`에서 5 mm는 2,000개가 한도다. 이 설정은 빈 상태에서도 250 mL까지만 생성할 수 있다. [33단계](33-qualification.md)의 결과를 재현할 수 있도록 기존 설정과 새 후보를 별도 키로 관리한다.
@@ -32,8 +34,8 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-simulation-modes.test.js`에 같은 5 mm의 두 한도와 초기 입자, 통로 폭 경계, 지원 장치 전환을 넣는다. 실시간 후보에서 2,001번째 생성을 거부하면 실패해야 한다.
-- [ ] `node --test test/liquid-simulation-modes.test.js`에서 실패 원인을 확인한 뒤 `backend.js`와 `controls.js`, `index.js`, 장치별 초기화와 판정에 공통 설정을 전달한다.
-- [ ] `node --test test/liquid-simulation-modes.test.js test/liquid-backend.test.js test/liquid-gallery.test.js`를 실행한다. 초기 0개에서 2,400개와 4,687개를 각각 수용해야 한다. 수동 5 mm의 한도는 기존과 같다.
+- [x] `test/liquid-simulation-modes.test.js`에 같은 5 mm의 두 한도와 초기 입자, 통로 폭 경계, 지원 장치 전환을 넣는다. 실시간 후보에서 2,001번째 생성을 거부하면 실패해야 한다.
+- [x] `node --test test/liquid-simulation-modes.test.js`에서 실패 원인을 확인한 뒤 `backend.js`와 `controls.js`, `index.js`, 장치별 초기화와 판정에 공통 설정을 전달한다.
+- [x] `node --test test/liquid-simulation-modes.test.js test/liquid-backend.test.js test/liquid-gallery.test.js`를 실행한다. 초기 0개에서 2,400개와 4,687개를 각각 수용해야 한다. 수동 5 mm의 한도는 기존과 같다.
 - [ ] 브라우저에서 물리 모드와 표시 품질을 각각 바꾸고, 좁은 통로와 GPU 미지원 환경에서 사유와 기존 상태를 확인한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 43단계 구현·시험·판정을 함께 커밋한다.

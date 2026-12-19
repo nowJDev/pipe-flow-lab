@@ -44,6 +44,10 @@ export function observe(inv,cup,id,spec,q,d,time,unit){
     const flux=inv.flux[key]??={positive:0,negative:0,window:[],first:hit.time};
     flux[direction>0?'positive':'negative']+=unit;
     flux.window.push([hit.time,direction]);
+    if(inv.paths){
+      if(!inv.paths.has(id))inv.paths.set(id,[]);
+      inv.paths.get(id).push([key,direction,time]);
+    }
     if(port.to==='outside'&&direction>0)exited=true;
   }
   if(!item.pending?.size)item.zone=zone;

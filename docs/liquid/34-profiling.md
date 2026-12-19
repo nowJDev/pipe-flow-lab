@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](33-qualification.md) · [다음 단계](35-gpu-inlet.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — GPU 연산과 CPU 대기, 화면 표시 비용을 구분한다.
 
 [33단계 결과](results-21-33.md#모의-시간과-실제-시간)를 대조군으로 사용한다. 기존 `scripts/check-liquid-browser.mjs --supply`는 급수 명령 전송부터 메인 화면에 수신된 표본을 세고 `requestedMl / 50`으로 시간을 추정한다. 급수 중지 표본도 빠질 수 있다. 기존 결과를 보존하고 Worker 적용·승인 시각을 추가한다.
@@ -32,7 +34,7 @@ Windows, i7-12700KF, RTX 3070, Chrome 159.0.8154.112 헤드리스에서 `1a862e2
 ## 구현과 검증 순서
 
 - [ ] `test/liquid-profile.test.js`에 중첩 구간, 빈 쿼리, 장치 전환과 예열 제외를 넣는다. 제출 대기와 GPU 시간을 더하면 실패해야 한다.
-- [ ] `node --test test/liquid-profile.test.js`에서 실패 원인을 확인한 뒤 `gpu/profile.js`와 `gpu/probe.js`, `gpu/integrate.js`, `gpu/resident.worker.js` 및 브라우저 스크립트에 경계 시각을 연결한다.
+- [x] `node --test test/liquid-profile.test.js`에서 실패 원인을 확인한 뒤 `gpu/profile.js`와 `gpu/probe.js`, `gpu/integrate.js`, `gpu/resident.worker.js` 및 브라우저 스크립트에 경계 시각을 연결한다.
 - [ ] `node --test test/liquid-profile.test.js test/liquid-execution.test.js test/liquid-clock.test.js`를 실행한다. 예열 뒤 1~20 ms 표본에서 P95는 19 ms다. 매핑 슬롯 부족은 미측정으로 남긴다.
 - [ ] Chrome에서 타임스탬프 사용·미사용, 빈 컵·4,687개, 그리기 켬·끔을 비교한다. 재현 명령과 원시 표본을 결과 문서에 기록한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 34단계 구현·시험·판정을 함께 커밋한다.

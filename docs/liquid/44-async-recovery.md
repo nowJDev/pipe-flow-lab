@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](43-simulation-modes.md) · [다음 단계](45-realtime-validation.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 마지막 승인 상태를 보존하고 손실 시 CPU에서 이어 간다.
 
 [37단계 묶음](37-gpu-batch.md)의 승인과 화면 갱신을 분리한다. 사용자가 급수 도중 다른 탭으로 이동하거나 장치가 사라져도 승인된 시간과 생성량을 한 번씩만 반영한다.
@@ -22,7 +24,7 @@
 ## 구현과 검증 순서
 
 - [ ] `test/liquid-async-recovery.test.js`에 첫 복사 전후, 급수·배수 중 장치 손실, 오래된 프레임, 중복 명령과 복사 중 추가 승인을 주입한다.
-- [ ] `node --test test/liquid-async-recovery.test.js`에서 실패 원인을 확인한 뒤 `gpu/resume.js`, `gpu/integrate.js`와 표시·Worker 경계에 세대 검사와 재생 경로를 연결한다.
+- [x] `node --test test/liquid-async-recovery.test.js`에서 실패 원인을 확인한 뒤 `gpu/resume.js`, `gpu/integrate.js`와 표시·Worker 경계에 세대 검사와 재생 경로를 연결한다.
 - [ ] `node --test test/liquid-async-recovery.test.js test/liquid-resident.test.js test/liquid-gpu-batch.test.js`를 실행한다. 승인 직전과 직후에 각각 손실시켜 이중 생성·배수와 시간 중복이 모두 0인지 확인한다.
 - [ ] 브라우저에서 표시 지연, 카메라 회전, 탭 왕복과 초기화 도중 장치 손실을 재현한다. 정지 표본, CPU 전환 사유, 해제 후 늦은 응답을 확인한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 44단계 구현·시험·판정을 함께 커밋한다.

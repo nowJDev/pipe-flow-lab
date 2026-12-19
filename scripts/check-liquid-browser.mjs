@@ -2,6 +2,17 @@
 import {createRequire} from 'node:module';
 import {preview} from 'vite';
 import assert from 'node:assert/strict';
+import {prepareSupply,collectSupply,printProfile,checkSupply} from './liquid-browser-supply.mjs';
+import {checkRecovery} from './check-liquid-recovery.mjs';
+import {checkGallery} from './check-liquid-gallery.mjs';
+const option=(key,fallback)=>process.argv.includes(key)?process.argv[process.argv.indexOf(key)+1]:fallback;
+const mode=option('--mode','realtime'),profile=process.argv.includes('--profile');
+const strict=process.argv.includes('--strict'),supply=process.argv.includes('--supply');
+const runs=Number(option('--runs',5)),kind=option('--kind',null);
+if(!['realtime','precision'].includes(mode)||!Number.isInteger(runs)||runs<1||![null,'real','sim','audit'].includes(kind))
+  throw Error('모드, 반복 수 또는 검사 종류가 잘못됐습니다.');
+if(strict&&(profile||!supply||!process.argv.includes('--mode')||runs!==5||kind))
+  throw Error('엄격 판정에는 --supply --mode realtime 또는 precision 전체 검사가 필요합니다.');
 const {chromium}=createRequire(import.meta.url)('playwright-core');
 const browser=await chromium.launch({channel:'chrome',headless:true});
 let server;
@@ -16,8 +27,18 @@ try{
   await page.goto(server.resolvedUrls.local[0],{waitUntil:'networkidle'});
   await page.click('#liquid-tab');await ready();
   console.log('Chrome',browser.version());
-  await meshCheck(page);
-  if(process.argv.includes('--supply')){
+  if(process.argv.includes('--recovery')&&!supply&&!profile){
+    await checkRecovery(page,mode);
+  }else if(process.argv.includes('--gallery')&&!supply&&!profile){
+    await checkGallery(page);
+  }else if(profile){
+    await prepareSupply(page,mode);
+    printProfile(await collectSupply(page,'real',true));
+  }else if(supply&&process.argv.includes('--mode')){
+    const result=await checkSupply(page,{mode,runs,kind});
+    if(strict&&!result.pass)process.exitCode=1;
+  }else await meshCheck(page);
+  if(!profile&&supply&&!process.argv.includes('--mode')){
     await page.addInitScript(()=>{
      const W=window.Worker;
      window.Worker=class extends W{

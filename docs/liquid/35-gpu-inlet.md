@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](34-profiling.md) · [다음 단계](36-gpu-timestep.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 유량과 생성 ID를 보존하며 노즐 충돌을 GPU에서 판정한다.
 
 [23단계 분사기](23-inlet.md)와 `emitter.js`를 기준으로 한다. 먼저 호스트에서 승인한 시간 간격 하나씩 GPU에 전달한다. [36단계](36-gpu-timestep.md)부터 간격 결정도 장치로 옮긴다.
@@ -20,7 +22,7 @@
 ## 구현과 검증 순서
 
 - [ ] `test/liquid-gpu-inlet.test.js`에 빈 입력, 0→50→100 mL/s, 같은 스텝의 복수 생성, 노즐 이동·막힘·배수와 취소를 넣는다. 첫 입자를 만들기 전에 빈 작업을 종료하면 실패해야 한다.
-- [ ] `node --test test/liquid-gpu-inlet.test.js`에서 실패 원인을 확인한 뒤 `emitter.js`의 원판 자료를 공유하고 `gpu/step.wgsl`, `gpu/integrate.js`와 `gpu/resident.worker.js`에 생성 기록을 연결한다.
+- [x] `node --test test/liquid-gpu-inlet.test.js`에서 실패 원인을 확인한 뒤 `emitter.js`의 원판 자료를 공유하고 `gpu/step.wgsl`, `gpu/integrate.js`와 `gpu/resident.worker.js`에 생성 기록을 연결한다.
 - [ ] `node --test test/liquid-gpu-inlet.test.js test/liquid-inlet.test.js test/liquid-boundaries.test.js`를 실행한다. 5 mm·50 mL/s에서 2,499 µs 뒤 0개, 다음 1 µs 뒤 1개다. 같은 승인 시각에서 ID·커서·체적 수지를 CPU와 대조한다.
 - [ ] Chrome에서 초기 0 mL로 급수하고 노즐을 벽 쪽으로 옮겼다가 재개한다. 장치 손실을 주입해 거절된 생성이 복구 후 중복되지 않는지 검사한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 35단계 구현·시험·판정을 함께 커밋한다.

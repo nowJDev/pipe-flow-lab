@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](40-gpu-memory.md) · [다음 단계](42-multirate.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 압축이 허용 범위에 들면 보정을 일찍 끝낸다.
 
 기준 GPU는 위치를 4회 보정한 뒤 밀도를 한 번 더 구한다. CPU `stepPBF`는 최대 압축이 0.0005 미만이면 일찍 멈춘다. 동일 초기 조건에서 기존 GPU 4회, 적응형과 고정 1·2회 실험을 구분한다. DFSPH의 잔차 기준은 그대로 둔다.
@@ -29,7 +31,7 @@
 ## 구현과 검증 순서
 
 - [ ] `test/liquid-adaptive-pbf.test.js`에 임계값 바로 위·아래, 한 입자의 급격한 압축, 최종 벽 투영과 재시도 소진을 넣는다. 평균만 작아 일찍 종료하면 실패해야 한다.
-- [ ] `node --test test/liquid-adaptive-pbf.test.js`에서 실패 원인을 확인한 뒤 `pbf.js`에 종료 판정 기준을 두고 `gpu/contacts.wgsl`, `gpu/step.wgsl`, `gpu/integrate.js`에 축약과 분기를 적용한다.
-- [ ] `node --test test/liquid-adaptive-pbf.test.js test/liquid-pbf.test.js test/liquid-transfer.test.js`를 실행한다. 적응형 비활성 시 기존 4회 경로를 재현한다. 거절 시 시간·ID·재고가 보존되고 비유한 값이 공개되지 않아야 한다.
+- [x] `node --test test/liquid-adaptive-pbf.test.js`에서 실패 원인을 확인한 뒤 `pbf.js`에 종료 판정 기준을 두고 `gpu/contacts.wgsl`, `gpu/step.wgsl`, `gpu/integrate.js`에 축약과 분기를 적용한다.
+- [x] `node --test test/liquid-adaptive-pbf.test.js test/liquid-pbf.test.js test/liquid-transfer.test.js`를 실행한다. 적응형 비활성 시 기존 4회 경로를 재현한다. 거절 시 시간·ID·재고가 보존되고 비유한 값이 공개되지 않아야 한다.
 - [ ] 유리컵 정지·급수와 부츠 기울이기를 비교한다. 반복 수 분포와 6회 도달률, 반감 횟수 및 오차 한도를 기록한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 41단계 구현·시험·판정을 함께 커밋한다.

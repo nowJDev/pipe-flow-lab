@@ -63,28 +63,32 @@ fn projected(input:Point)->Point{
 @compute @workgroup_size(64)
 fn predict(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
-  if(i>=u32(cfg.fluid.x)){return;}
+  if(i>=particleCount()){return;}
   oldPosition[i]=vec4f(src[i].p.xyz,src[i].normal.x);
-  let dt=cfg.fluid.z;
+  let dt=interval();
   var a=src[i];
   a.p=vec4f(a.p.xyz+dt*(a.v.xyz-vec3f(0.,cfg.tap.z*dt,0.)),1.);
   a.v=vec4f(src[i].p.xyz,a.v.w);
   dst[i]=projected(a);
 }
 
-fn cell(x:vec3f)->vec3i{return vec3i(floor(x/(2.*cfg.fluid.y)));}
+fn listed()->bool{return cfg.tap.w==1.||cfg.tap.w==3.;}
+fn cell(x:vec3f)->vec3i{return vec3i(floor(x/(select(2.,2.401,listed())*cfg.fluid.y)));}
 fn hash(c:vec3i)->u32 {
   let h=vec3u(c)*vec3u(73856093u,19349663u,83492791u);
   return (h.x^h.y^h.z)%(arrayLength(&offsets)-1u);
 }
 @compute @workgroup_size(64)
 fn countCells(@builtin(global_invocation_id) tid:vec3u){
-  if(tid.x<u32(cfg.fluid.x)){atomicAdd(&offsets[hash(cell(src[tid.x].p.xyz))],1u);}
+  if(refresh()&&tid.x<particleCount()){atomicAdd(&offsets[hash(cell(src[tid.x].p.xyz))],1u);}
 }
 // 연속 구간의 국소 합을 병렬로 만들고 구간별 오프셋으로 누적합을 완성한다.
+var<workgroup> skipGrid:u32;
 var<workgroup> partial:array<u32,256>;
 @compute @workgroup_size(256)
 fn scan(@builtin(local_invocation_index) lane:u32){
+  if(lane==0u){skipGrid=select(1u,0u,refresh());}
+  if(workgroupUniformLoad(&skipGrid)!=0u){return;}
   let length=arrayLength(&offsets);
   let span=(length+255u)/256u;
   let start=lane*span;
@@ -108,12 +112,43 @@ fn scan(@builtin(local_invocation_index) lane:u32){
 }
 @compute @workgroup_size(64)
 fn scatter(@builtin(global_invocation_id) tid:vec3u){
+  if(!refresh()){return;}
   let i=tid.x;
-  if(i>=u32(cfg.fluid.x)){return;}
+  if(i>=particleCount()){return;}
   let index=atomicSub(&offsets[hash(cell(src[i].p.xyz))],1u)-1u;
   order[index]=i;
 }
 
+// 한 버퍼에 셀 순서, 행 길이, 기준 위치, 이웃 인덱스를 배치한다.
+fn location(i:u32,k:u32)->u32{
+  let n=arrayLength(&src);
+  return 6u*n+select(k*n+i,i*96u+k,cfg.tap.w==3.);
+}
+@compute @workgroup_size(64)
+fn candidates(@builtin(global_invocation_id) tid:vec3u){
+  if(!refresh()){return;}
+  let i=tid.x;
+  if(i>=particleCount()){return;}
+  let n=arrayLength(&src);
+  let p=src[i].p.xyz;
+  let c=cell(p);
+  var count=0u;
+  for(var k=0;k<27;k++){
+    let key=c+vec3i(k%3,k/3%3,k/9)-vec3i(1);
+    let h=hash(key);
+    let end=atomicLoad(&offsets[h+1u]);
+    for(var index=atomicLoad(&offsets[h]);index<end;index++){
+      let j=order[index];
+      let b=src[j].p.xyz;
+      if(j==i||any(cell(b)!=key)||distance(p,b)>2.4001*cfg.fluid.y){continue;}
+      if(count>=96u){put(10u,6u);break;}
+      order[location(i,count)]=j;
+      count++;
+    }
+  }
+  order[n+i]=count;
+  for(var k=0u;k<3u;k++){order[2u*n+4u*i+k]=bitcast<u32>(p[k]);}
+}
 fn blocked(a:Point,b:Point)->bool{
   if(a.normal.w==0.||b.normal.w==0.||dot(a.normal.xyz,b.normal.xyz)>.25){return false;}
   let p=(a.p.xyz+b.p.xyz)*.5;
@@ -128,14 +163,21 @@ fn visit(i:u32,mode:u32)->vec4f{
   var shift=vec3f(0.);
   var neighbors=0.;
   if(mode==1u){shift=grad*info[i].x;}
-  for(var k=0;k<27;k++){
+  let useList=listed();
+  for(var k=0;k<select(27,1,useList);k++){
     let key=c+vec3i(k%3,k/3%3,k/9)-vec3i(1);
-    let h=hash(key);
-    let end=atomicLoad(&offsets[h+1u]);
-    for(var index=atomicLoad(&offsets[h]);index<end;index++){
-      let j=order[index];
+    var first=0u;
+    var end=0u;
+    if(useList){end=order[arrayLength(&src)+i];}
+    else{
+      let h=hash(key);
+      first=atomicLoad(&offsets[h]);end=atomicLoad(&offsets[h+1u]);
+    }
+    for(var index=first;index<end;index++){
+      var j=0u;
+      if(useList){j=order[location(i,index)];}else{j=order[index];}
       let b=src[j];
-      if(j==i||any(cell(b.p.xyz)!=key)){continue;}
+      if(!useList&&(j==i||any(cell(b.p.xyz)!=key))){continue;}
       let dp=(a.p.xyz-b.p.xyz)/cfg.fluid.y;
       let r2=dot(dp,dp);
       if(r2>=4.||blocked(a,b)){continue;}
@@ -154,24 +196,32 @@ fn visit(i:u32,mode:u32)->vec4f{
 @compute @workgroup_size(64)
 fn density(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
-  if(i<u32(cfg.fluid.x)){info[i]=visit(i,0u).xy;}
+  if(i<particleCount()&&!settled()){
+    let data=visit(i,0u).xy;
+    info[i]=data;
+    if(cfg.tap.w>0.){atomicMax(&stats[36],bitcast<u32>(max(0.,data.y-1.)));}
+  }
 }
 @compute @workgroup_size(64)
 fn correct(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
-  if(i>=u32(cfg.fluid.x)){return;}
+  if(i>=particleCount()){return;}
+  if(settled()){dst[i]=src[i];return;}
   let dx=visit(i,1u).xyz;
   var a=src[i];
   a.p=vec4f(a.p.xyz+dx*cfg.fluid.y*min(.72,.23/max(length(dx),1e-8)),info[i].y);
-  dst[i]=projected(a);
+  let next=projected(a);
+  if(cfg.tap.w>0.){atomicMax(&stats[35],bitcast<u32>(distance(src[i].p.xyz,next.p.xyz)/cfg.fluid.y));}
+  if(listed()){displacement(i,next.p.xyz);}
+  dst[i]=next;
 }
 @compute @workgroup_size(64)
 fn velocity(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
-  if(i>=u32(cfg.fluid.x)){return;}
+  if(i>=particleCount()){return;}
   var a=src[i];
   a.p.w=info[i].y;
-  a.v=vec4f((a.p.xyz-a.v.xyz)/cfg.fluid.z,a.v.w);
+  a.v=vec4f((a.p.xyz-a.v.xyz)/interval(),a.v.w);
   dst[i]=a;
 }
 
@@ -213,7 +263,7 @@ fn account(i:u32,k:u32,p:vec3f,inside:bool){
 @compute @workgroup_size(64)
 fn finish(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
-  if(i>=u32(cfg.fluid.x)){return;}
+  if(i>=particleCount()){return;}
   var a=src[i];
   let near=visit(i,2u);
   var v=a.v.xyz+near.xyz;
@@ -246,7 +296,7 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
   let kind=select(select(3.,1.,jet&&near.w>0.),2.,near.w>=8.||(near.w>2.&&!jet));
   let prior=oldPosition[i].w;
   let prev=floor(prior);
-  let elapsed=fract(prior)+cfg.fluid.z;
+  let elapsed=fract(prior)+interval();
   let keep=prev>0.&&prev!=kind&&elapsed<.02&&!(prev==1.&&!jet);
   a.normal.x=select(kind,prev+elapsed,keep);
   a.normal.y=0.;
@@ -260,7 +310,9 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
   // 급수구 충돌 검사용 국소 표본만 호스트로 보낸다.
   if(distance(p,vec3f(cfg.tap.x,cfg.tap.y-.006,0.))<.009+cfg.fluid.y){
     let slot=atomicAdd(&stats[13],1u);
-    if(slot<256u){
+    if(cfg.tap.w>0.){
+      if(slot<256u){put(256u+slot,i);}
+    }else if(slot<256u){
       let j=16u+slot*4u;
       atomicStore(&stats[j],i);
       atomicStore(&stats[j+1u],bitcast<u32>(p.x));

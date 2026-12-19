@@ -1,5 +1,6 @@
 // 입자 ID와 물리량을 성분별 연속 배열에 저장한다.
 export const fields='x y z u v w oldX oldY oldZ rho lambda dx dy dz gx gy gz diag solid nx ny nz wallU wallV wallW'.split(' ');
+export const timedPBF=s=>(s.mode==='realtime'||s.mode==='precision')&&s.model==='pbf';
 export function particles(capacity,d) {
   if(!(d>0&&Number.isFinite(d)&&capacity>=1))throw RangeError('입자 설정을 확인하세요.');
   const s={capacity,d,n:0,time:0,step:0,g:9.81,maxSpeed:0,unit:d**3*1e6,iterations:4,
@@ -30,9 +31,21 @@ export function finish(s,dt) {
   }
   s.maxSpeed=Math.sqrt(max);
   s.compression=excess;
-  s.time+=dt;
+  s.time=timedPBF(s)?(Math.round(s.time*1e6)+Math.round(dt*1e6))/1e6:s.time+dt;
   s.step++;
 }
 export function timeStep(s,wall=0) {
   return Math.min(1/240,.25*s.d/(s.maxSpeed+wall||.001),Math.sqrt(.25*s.d/(Math.abs(s.g)||.001)));
+}
+export function stepMicros(s,wall=0,budget=Infinity,factor=1){
+  const jet=s.pour?s.rate*1e-6/(Math.PI*.008**2):0;
+  if(!Number.isFinite(s.maxSpeed+wall+jet+s.g)||Math.min(s.maxSpeed,wall,jet)<0)
+    throw RangeError('유효하지 않은 속도 상한');
+  const limit=.25*s.d;
+  const dt=Math.min(1/240,limit/(s.maxSpeed+wall),Math.sqrt(limit/Math.abs(s.g)),limit/jet);
+  if(!(factor>0&&factor<=1&&dt*factor>=1e-6))throw RangeError('안정 시간 간격이 1 µs 미만입니다.');
+  if(!(budget>=0))throw RangeError('시간 예산을 확인하세요.');
+  // 249 µs를 초로 바꿨다가 그대로 내림하면 248이 될 수 있다.
+  const span=Math.min(dt,budget)*factor,nearest=Math.round(span*1e6);
+  return nearest/1e6<=span?nearest:nearest-1;
 }

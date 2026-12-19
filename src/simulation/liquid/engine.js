@@ -3,10 +3,12 @@ import {isTank,tank,stepTwo,summary,phaseStep} from './phases.js';
 import {stepDF} from './dfsph.js';
 import {measure,drain,totals} from './inventory.js';
 import {materials} from './materials.js';
-import {particles,timeStep} from './particles.js';
+import {bounds} from './pose.js';
+import {particles,timeStep,timedPBF,stepMicros,fields} from './particles.js';
 import {fill,emit} from './emitter.js';
 import {project} from './boundaries.js';
 import {advance,path} from './motion.js';
+import {tryInterval} from './gpu/multirate.js';
 import {stepPBF} from './pbf.js';
 
 export function experiment(spec){
@@ -36,9 +38,27 @@ export function control(s,m){
     else path(s,m.id,m.action==='transfer');
   }
 }
-export function prepare(s,factor=1,budget=Infinity){
+export function prepare(s,factor=1,budget=Infinity,resident=false){
   if(s.box)return Math.min(budget,phaseStep(s));
   const moving=s.cups.some((c,i)=>['x','y','z','a','rx','ry'].some(k=>Math.abs((c[k]||0)-(s.targets[i][k]||0))>1e-8));
+  if(timedPBF(s)){
+    let wall=0;
+    // 상주 계산에서 호스트 배열은 복구점 기준이며 최신 최대 속력은 GPU가 제공한다.
+    if(!resident){
+      let max2=0;
+      for(let i=0;i<s.n;i++)max2=Math.max(max2,s.u[i]**2+s.v[i]**2+s.w[i]**2);
+      s.maxSpeed=Math.sqrt(max2);
+    }
+    if(moving||s.action)for(const c of s.cups){
+      const b=bounds(c);
+      const radius=Math.hypot(...b.slice(0,3).map((v,k)=>Math.max(Math.abs(v),Math.abs(b[k+3]))));
+      // 중심 이동과 바닥 접촉을 위한 높이 보정, 회전 속도의 보수적 합.
+      wall=Math.max(wall,.68,.24+2*2.4*radius);
+    }
+    const dt=stepMicros(s,wall,budget,factor)/1e6;
+    if(dt){advance(s,dt);emit(s,dt);}
+    return dt;
+  }
   const jet=s.pour?s.rate*1e-6/(Math.PI*.008**2):0;
   const dt=factor*Math.min(budget,jet?.25*s.d/jet:Infinity,timeStep(s,moving||s.action ? .68:0),
     s.model==='dfsph'&&s.sigma>0?.2*Math.sqrt(s.material.density*s.d**3/s.sigma):Infinity,
@@ -51,6 +71,49 @@ export function cpuStep(s,dt){
   if(s.box)stepTwo(s,dt);
   else if(s.model==='dfsph')stepDF(s,dt,project);
   else stepPBF(s,dt,project);
+}
+// 정상 경로에서는 버퍼를 재사용한다. 실패한 준비 단계의 노즐·자세 변경까지 되돌린다.
+function rollbackPoint(s){
+  const saved={};
+  for(const key of ['time','step','n','serial','created','requestedMl','remainder','unsent','cursor','block',
+    'maxSpeed','compression','correction','obstacle','blockedUntil','pour'])saved[key]=s[key];
+  const poses=structuredClone({cups:s.cups,targets:s.targets,action:s.action});
+  const arrays=s.cpuBackup??={};
+  for(const name of fields){
+    arrays[name]??=new Float32Array(s.capacity);
+    arrays[name].set(s[name].subarray(0,s.n));
+  }
+  return ()=>{
+    for(const a of [s.id,s.stream,s.phase,s.inv.place,s.inv.origin])a.fill(0,saved.n,s.n);
+    for(const name of fields)s[name].fill(0,saved.n,s.n);
+    s.classes.length=saved.n;
+    Object.assign(s,saved,structuredClone(poses));
+    for(const name of fields)s[name].set(arrays[name].subarray(0,s.n));
+  };
+}
+export function cpuAdvance(s,budget=Infinity){
+  if(!timedPBF(s)){
+    const dt=prepare(s,1,budget);
+    cpuStep(s,dt);return dt;
+  }
+  if(budget<1e-6)return 0;
+  if(s.multirate){
+    const span=tryInterval(s,budget);
+    if(span)return span;
+  }
+  const restore=rollbackPoint(s);
+  for(let attempt=0;attempt<3;attempt++){
+    try{
+      const dt=prepare(s,2**-attempt,budget);
+      if(!dt)throw RangeError('재시도 시간 간격이 1 µs 미만입니다.');
+      cpuStep(s,dt);
+      if(s.correction)s.correction.retries=attempt;
+      return dt;
+    }catch(e){
+      restore();
+      if(!e.retryPBF||attempt===2)throw e;
+    }
+  }
 }
 export function snapshot(s,buffer){
   if(s.n&&buffer.byteLength<s.n*48)throw RangeError('표본 버퍼 부족');

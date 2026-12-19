@@ -2,15 +2,17 @@
 import {experiment,cpuStep} from './engine.js';
 import {measure} from './inventory.js';
 import {profile} from './gpu/probe.js';
-import {quality,preferGpu,automatic,sampleCost} from './backend.js';
+import {resolveMode,quality,preferGpu,automatic,sampleCost} from './backend.js';
 import {createGPU} from './gpu/solver.js';
 import {vessel} from './vessels.js';
 
 export async function runner(spec){
-  let mm=spec.mm||5;
+  const timed=spec.model==='pbf'&&spec.mode&&spec.mode!=='legacy';
+  const config=timed?resolveMode(spec.mode):null;
+  let mm=config?.mm||spec.mm||5;
   let gpu,why,record;
   const special=spec.cups.some(c=>c.shape);
-  const supported=!special&&spec.model==='pbf'&&!['cpu','wasm'].includes(spec.device);
+  const supported=!timed&&!special&&spec.model==='pbf'&&!['cpu','wasm'].includes(spec.device);
   if(supported){
     try{
       gpu=await createGPU(spec.mm||2.5);
@@ -31,6 +33,7 @@ export async function runner(spec){
     reason:record?'급수 CPU '+record.cpu.toFixed(0)+' / 혼합 '+record.cost.toFixed(0)+' ms/모의 초'+
       (record.valid&&record.delta<=1&&record.births?'':' · 급수 대조 실패'):supported?'WebGPU 미지원':'CPU 직접 선택'};
   if(special)plan.reason='특수 용기 · CPU 형상 해석';
+  if(timed&&spec.device==='wasm')plan.reason='새 계산 모드의 WASM 미지원 · 같은 간격과 한도로 CPU JS 사용';
   if(why)plan.reason='WebGPU 초기화 실패 · '+why;
   if(spec.model!=='pbf')plan.reason='연구 사례 · CPU 기준 계산';
   if(plan.backend==='CPU'){gpu?.dispose();gpu=null;}
@@ -54,7 +57,7 @@ export async function runner(spec){
       plan.backend='CPU';plan.reason='품질 측정 중 WebGPU 중단 · '+e.message;
     }
   }
-  const state=experiment({...spec,...plan,...(spec.model==='pockets'?{capacity:180000,d:mm*.001}:quality(mm)),...(spec.model==='neck'?{capacity:mm<5?80000:10000}:{})});
+  const state=experiment({...spec,...plan,...(spec.model==='pockets'?{capacity:180000,d:mm*.001}:config?{d:config.d,capacity:config.capacity}:quality(mm)),...(spec.model==='neck'?{capacity:mm<5?80000:10000}:{})});
   if(spec.model==='dfsph'&&spec.device==='webgpu'){
     if(!special&&spec.cups.length===2&&!spec.sigma&&mm>=4){
       try{
@@ -65,7 +68,7 @@ export async function runner(spec){
     }else state.reason='GPU DFSPH는 기본 용기 2개 · 4~5 mm · 표면장력 0에서 지원 · CPU 사용';
   }
   if(!gpu&&mm<4)state.reason+=' · 고해상도 CPU 저속 실행';
-  if(!gpu&&spec.model==='pbf'&&['auto','wasm'].includes(spec.device)){
+  if(!timed&&!gpu&&spec.model==='pbf'&&['auto','wasm'].includes(spec.device)){
     try{state.reason+=' · '+await (await import('./wasm/pool.js')).tune(state,spec);}
     catch(e){state.reason+=' · JS 유지 · '+e.message;}
   }

@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](38-verlet.md) · [다음 단계](40-gpu-memory.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 목록과 격자의 유효 조건을 구별하고 필요한 시점에 갱신한다.
 
 [38단계](38-verlet.md)의 목록만으로 모든 이웃을 조회할 수 있는 반복에서 `countCells → scan → scatter`를 생략한다. 현재 구현은 기본 보정 4회와 최종 밀도 계산을 위해 스텝마다 이 세 패스를 5회 실행한다.
@@ -21,8 +23,10 @@
 
 ## 구현과 검증 순서
 
+구현은 매 하위 스텝을 새 모집단으로 취급한다. 스텝 사이에 목록을 보관하지 않으므로 별도 버전 번호가 필요하지 않다. 보정 사이에는 기준 위치 대비 이동을 검사하고 한도를 넘으면 승인본에서 격자 검사를 켜고 다시 실행한다.
+
 - [ ] `test/liquid-grid-reuse.test.js`에 작은 보정의 누적, 한 번의 큰 벽 투영, 마지막 보정 직후 한도 초과, 배수와 목록 초과를 넣는다. 오래된 격자 버전에서 쌍이 사라지면 실패해야 한다.
-- [ ] `node --test test/liquid-grid-reuse.test.js`에서 실패 원인을 확인한 뒤 `gpu/neighbors.js`, `gpu/step.wgsl`, `gpu/integrate.js`와 `gpu/contacts.wgsl`에 버전 확인과 조건부 초기화를 추가한다.
+- [x] `node --test test/liquid-grid-reuse.test.js`에서 실패 원인을 확인한 뒤 `gpu/neighbors.js`, `gpu/step.wgsl`, `gpu/integrate.js`와 `gpu/contacts.wgsl`에 위치 변경 확인과 조건부 초기화를 추가한다.
 - [ ] `node --test test/liquid-grid-reuse.test.js test/liquid-verlet.test.js test/liquid-interiors.test.js`를 실행한다. 안정된 한 스텝에서 격자 생성이 5회에서 1회로 줄고, 강제 이동에서는 유효 쌍이 일반 탐색과 같아야 한다.
 - [ ] 급수·이송과 정지 수조에서 매 스텝 재구축 횟수와 이유를 계측한다. 격실·빠른 회전에서 재구축을 항상 수행하는 대조군과 누수와 수지를 비교한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 39단계 구현·시험·판정을 함께 커밋한다.

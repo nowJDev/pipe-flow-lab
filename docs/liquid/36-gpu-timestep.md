@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](35-gpu-inlet.md) · [다음 단계](37-gpu-batch.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 최대 속도와 벽 이동, 남은 시간 예산에 맞춰 스텝을 정한다.
 
 `particles.js`의 `timeStep`과 `engine.js`의 `prepare`가 단일 간격 기준이다. 기본 PBF에 한정하며 DFSPH의 표면장력·점성 제한은 유지한다.
@@ -22,7 +24,7 @@
 ## 구현과 검증 순서
 
 - [ ] `test/liquid-gpu-timestep.test.js`에 0입자·정지·고속 낙하·이동 벽·남은 예산·비유한 속력과 µs 경계를 넣는다. 0.6 µs씩 예산을 다섯 번 보내며 CPU와 GPU를 교대해도 승인 3 µs와 50 mL/s의 150,000 pL가 보존돼야 한다. 앞 묶음의 최대 속도만 재사용하면 실패해야 한다.
-- [ ] `node --test test/liquid-gpu-timestep.test.js`에서 실패 원인을 확인한 뒤 `engine.js`와 `particles.js`에 대조 함수를 두고 `gpu/contacts.wgsl`, `gpu/step.wgsl`, `gpu/integrate.js`에 축약과 간격 결정을 연결한다.
-- [ ] `node --test test/liquid-gpu-timestep.test.js test/liquid-clock.test.js test/liquid-pbf.test.js`를 실행한다. 4 mm·2 m/s에서 500 µs 이하, 남은 예산 123 µs에서 123 µs 이하다. 유효한 입력에서는 안정 상한과의 차이가 두 눈금 이내여야 한다.
+- [x] `node --test test/liquid-gpu-timestep.test.js`에서 실패 원인을 확인한 뒤 `engine.js`와 `particles.js`에 대조 함수를 두고 `gpu/contacts.wgsl`, `gpu/step.wgsl`, `gpu/integrate.js`에 축약과 간격 결정을 연결한다.
+- [x] `node --test test/liquid-gpu-timestep.test.js test/liquid-clock.test.js test/liquid-pbf.test.js`를 실행한다. 4 mm·2 m/s에서 500 µs 이하, 남은 예산 123 µs에서 123 µs 이하다. 유효한 입력에서는 안정 상한과의 차이가 두 눈금 이내여야 한다.
 - [ ] 급수 도중 기울이기·이동·배속 변경·탭 숨김을 반복하고 스텝별 최대 속도와 승인 시간, 남은 예산을 기록한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 36단계 구현·시험·판정을 함께 커밋한다.

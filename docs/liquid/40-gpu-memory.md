@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](39-grid-reuse.md) · [다음 단계](41-adaptive-pbf.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 자주 읽는 데이터의 배치와 장치별 메모리 한도를 검증한다.
 
 `gpu/contacts.wgsl`의 `Point`는 위치·밀도, 속도·출발 구역, 법선·고체 기여, 벽 속도·소속 구역의 `vec4f` 네 개다. 입자당 64바이트이며 상주 렌더러와 복구도 이 배열을 읽는다. 비교 기준을 유지하고 먼저 반복 조회가 많은 이웃 인덱스부터 분리한다.
@@ -28,8 +30,8 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-gpu-memory.test.js`에 작은 장치 한도, 8개 저장 바인딩, 마지막 인덱스, 잘못된 오프셋과 32비트 ID를 넣는다. 버퍼 한 개만 검사해 전체 배치를 허용하면 실패해야 한다.
-- [ ] `node --test test/liquid-gpu-memory.test.js`에서 실패 원인을 확인한 뒤 `gpu/neighbors.js`와 `gpu/resume.js`에 할당 계획을 만들고 `gpu/integrate.js` 및 `gpu/contacts.wgsl`에 같은 인덱싱을 적용한다.
+- [x] `test/liquid-gpu-memory.test.js`에 작은 장치 한도, 8개 저장 바인딩, 마지막 인덱스, 잘못된 오프셋과 32비트 ID를 넣는다. 버퍼 한 개만 검사해 전체 배치를 허용하면 실패해야 한다.
+- [x] `node --test test/liquid-gpu-memory.test.js`에서 실패 원인을 확인한 뒤 `gpu/neighbors.js`와 `gpu/resume.js`에 할당 계획을 만들고 `gpu/integrate.js` 및 `gpu/contacts.wgsl`에 같은 인덱싱을 적용한다.
 - [ ] `node --test test/liquid-gpu-memory.test.js test/liquid-backend.test.js test/liquid-resident.test.js`를 실행한다. 표의 크기를 대조하고, 두 배치의 모든 유효 쌍과 ID가 같아야 한다. 거절 시 부분 할당을 해제한다.
 - [ ] 최대 입자 수와 고급 수면·정지 메시를 함께 사용하고 28종을 교체한다. 반복 전환 후 남은 GPU 자원과 경로별 P95를 기록한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 40단계 구현·시험·판정을 함께 커밋한다.

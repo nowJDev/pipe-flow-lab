@@ -1,5 +1,23 @@
 // 액체 전용 버퍼 한도와 실측 시간으로 계산 장치를 선택한다.
 export const levels=new Map([[5,2000],[4,5000],[2.5,20000],[2,50000],[1.5,100000],[1.25,200000]]);
+export function resolveMode(mode='legacy',mm=5,limits){
+  let label='기존 설정',capacity=levels.get(mm);
+  if(mode==='realtime'){mm=5;capacity=3000;label='실시간 5 mm';}
+  else if(mode==='precision'){mm=4;capacity=5000;label='정밀 4 mm';}
+  else if(mode!=='legacy'||!capacity)throw RangeError('지원하지 않는 계산 모드 또는 입자 간격입니다.');
+  const gpu=!limits||Math.min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)>=capacity*64&&
+    (limits.maxStorageBuffersPerShaderStage??8)>=8;
+  return {mode,mm,d:mm/1000,capacity,label,gpu,reason:gpu?'':'WebGPU 장치 한도 초과 · 같은 간격과 한도로 CPU 사용'};
+}
+export function multirateEnabled({model,mode,device},option){
+  return option==='1'&&model==='pbf'&&['realtime','precision'].includes(mode)&&device==='cpu';
+}
+export function remainingMl({capacity,mm},n){
+  return Math.max(0,capacity-n)*mm**3/1000;
+}
+export function useResident({model,mode='legacy',device,profile},special){
+  return model==='pbf'&&(device==='resident'||(special||mode!=='legacy'||profile===true)&&['auto','webgpu'].includes(device));
+}
 export function quality(mm,limits){
   const capacity=levels.get(mm);
   if(!capacity||limits&&Math.min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)<capacity*64)return null;

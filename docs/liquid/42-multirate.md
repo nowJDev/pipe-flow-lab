@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](41-adaptive-pbf.md) · [다음 단계](43-simulation-modes.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 빠른 유입부와 안정된 내부를 구분하고 경계에서 보존량을 검사한다.
 
 [41단계](41-adaptive-pbf.md)까지의 전역 시간 간격 경로를 기준으로 삼는다. 초기 시험은 수직 유리컵, 정지 벽, 단상 PBF에서만 허용한다. 질량과 운동량 대조에 실패하면 전역 간격을 유지한다.
@@ -28,7 +30,9 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-multirate.test.js`에 서로 반대인 두 입자, 경계 합류, 정지 수조, 급수 중 생성과 H 도중 충돌과 CPU 재생 중 경계 쌍 누락을 넣는다. 같은 쌍에 충격량을 두 번 적용하면 실패해야 한다.
+[CPU 대조](cpu-34-45.md)의 5.0 mm 배치에서 운동량 오차 한도를 초과했다. 영역 분할과 재생은 `gpu/multirate.js`의 CPU 경로에서만 실험한다. GPU 연결은 보류하고 상주 계산에는 전역 간격을 유지한다.
+
+- [x] `test/liquid-multirate.test.js`에 서로 반대인 두 입자, 경계 합류, 정지 수조, 급수 중 생성과 H 도중 충돌과 CPU 재생 중 경계 쌍 누락을 넣는다. 같은 쌍에 충격량을 두 번 적용하면 실패해야 한다.
 - [ ] `node --test test/liquid-multirate.test.js`에서 실패 원인을 확인한 뒤 `gpu/multirate.js`, `gpu/step.wgsl`, `gpu/contacts.wgsl` 및 `gpu/integrate.js`에 구역 분할과 동기화를 연결한다.
 - [ ] `node --test test/liquid-multirate.test.js test/liquid-adaptive-pbf.test.js test/liquid-outlets.test.js`를 실행한다. 단일 간격 복귀 시 생성과 통과가 중복되지 않아야 한다. 두 입자 운동량과 41단계의 수위·압축·유출각 한도를 검사한다.
 - [ ] 같은 급수에서 전역 간격과 2대 1 간격의 모의 초당 비용과 재계산 비율을 비교한다. 빠른 기울임과 특수 격실에서는 전역 간격으로 복귀하는지 확인한다.

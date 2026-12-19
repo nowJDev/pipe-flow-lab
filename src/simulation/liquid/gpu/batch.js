@@ -1,0 +1,96 @@
+// 묶음의 입력과 GPU 승인 기록을 정수 시간·체적 단위로 교환한다.
+import {add} from '../particles.js';
+import {sweep} from '../boundaries.js';
+export function inletState(s,budgetUs,spots,limit=4166){
+  const words=new Uint32Array(128+2*spots.length),f=new Float32Array(words.buffer);
+  const rate=s.pour?s.rate:0;
+  if(!Number.isInteger(rate)||rate<0||rate>100||spots.length>256)throw Error('급수 설정 범위 초과');
+  words.set([s.n,budgetUs,0,rate,Math.round(s.unit*1e9),Math.round(s.remainder*1e9),s.cursor||0,spots.length],16);
+  f[24]=rate*1e-6/(Math.PI*.008**2);
+  words[29]=limit;
+  f[31]=s.maxSpeed||0;
+  f.set(spots.flat(),128);
+  return words;
+}
+export function checkInlet(before,increment,count,unsent,after,unit){
+  if(before+increment!==count*unit+unsent+after||after>=unit)throw RangeError('GPU 급수 수지 불일치');
+}
+export function batchBudget(time,pending,stop=Infinity){
+  const us=Math.round(time*1e6);
+  return Math.max(0,Math.min(Math.floor(pending*1e6+1e-7),500000-us%500000,Math.round(stop*1e6)-us));
+}
+export function sameBatch(a,b){
+  return ['jobId','epoch','batchId','baseStep','throughSeq','configRevision'].every(k=>a[k]===b[k]);
+}
+export function verifyBatch(rows,budgetUs){
+  let used=0;
+  for(const {us,flags,n,sum} of rows){
+    if(flags===2)throw Error('거리장 경계 CPU 정밀 검사');
+    if(flags===3)throw Error('GPU 기록 한도 초과');
+    if(flags===7)throw Object.assign(Error('GPU 후보 기준 변위 초과'),{rebuild:true});
+    if(flags===8)throw Object.assign(Error('GPU 추가 보정 필요'),{extend:true});
+    if(flags===6)throw Object.assign(Error('GPU 이웃 목록 초과'),{overflow:true});
+    if(flags===5)throw Object.assign(Error('GPU 압축 오차 초과'),{retryUs:us});
+    if(flags||!Number.isInteger(us)||us<1||sum!==n)throw RangeError('GPU 하위 스텝 수지·수치 오류');
+    used+=us;
+  }
+  if(used<1||used>budgetUs)throw RangeError('GPU 시간 예산 오류');
+  return used;
+}
+export function decodeBatch(raw,stride,size,s,budgetUs){
+  const rows=[];
+  for(let k=0;k<size;k++){
+    const w=new Uint32Array(raw,k*stride,stride/4),f=new Float32Array(raw,k*stride,stride/4);
+    if(!w[18]&&!w[10])break;
+    const counts=Array.from(w.subarray(0,4));
+    rows.push({w,f,us:w[18],n:w[16],flags:w[10]|| (w[14]>1024?3:0),counts,sum:counts.reduce((a,b)=>a+b,0)});
+  }
+  const used=verifyBatch(rows,budgetUs);
+  let rem=Math.round(s.remainder*1e9),n=s.n,left=budgetUs;
+  for(const {w,us} of rows){
+    left-=us;
+    checkInlet(rem,w[27],w[26],w[28],w[21],w[20]);
+    n+=w[26];rem=w[21];
+    if(n!==w[16]||n>s.capacity||w[17]!==left||w[26]>8)throw RangeError('GPU 생성 기록 불일치');
+  }
+  return {rows,used};
+}
+// 검증 실행에서만 하위 스텝마다 고체를 가로지른 선분을 CPU 형상으로 확인한다.
+export function auditSegments(rows,raw,stride,s){
+  let leaks=0,level=0;
+  for(const [k,{n}] of rows.entries()){
+    const frame=new Float32Array(raw,k*stride,stride/4);
+    level=0;
+    for(let i=0;i<n;i++){
+      const a=Array.from(frame.subarray(4*i,4*i+3)),j=s.capacity*4+i*16;
+      const b=Array.from(frame.subarray(j,j+3));
+      if(s.cups.some(c=>sweep(c,a,b)))leaks++;
+      if(frame[j+15]===1)level=Math.max(level,b[1]);
+    }
+  }
+  return {leaks,level};
+}
+export function commitRow(s,{us,w,f,counts}){
+  const dt=us/1e6,born=[];
+  for(let k=0;k<w[26];k++){
+    const j=40+k*4;
+    const i=add(s,f[j],f[j+1],f[j+2],0,-f[24],0);
+    s.inv.place[i]=w[j+3];s.inv.origin[i]=0;s.stream[i]=s.streamId||1;
+    born.push([s.x[i],s.y[i],s.z[i],0,s.v[i],0,s.inv.place[i],s.stream[i],s.id[i]]);
+  }
+  const inlet={created:s.created+w[26],cursor:w[22],remainder:w[21]/1e9,
+    requestedMl:(Math.round((s.requestedMl||0)*1e9)+w[27])/1e9,
+    unsent:(Math.round((s.unsent||0)*1e9)+w[28])/1e9,
+    pour:s.pour&&!w[25],block:['','노즐 막힘','입자 한도 도달'][w[25]]||s.block};
+  Object.assign(s,inlet);
+  s.time=(Math.round(s.time*1e6)+us)/1e6;s.step++;
+  s.compression=f[9];s.maxSpeed=f[8];
+  s.inv.counts=counts;s.inv.transfer+=w[11];s.inv.returned+=w[12];
+  for(let i=0;i<4;i++)for(let j=0;j<w[4+i];j++)s.inv.events.push([s.time,[-1,-2,1,2][i]]);
+  while(s.inv.events.length&&s.inv.events[0][0]<s.time-.25)s.inv.events.shift();
+  return {dt,born,inlet};
+}
+export function retryLimit(us,count){
+  if(count>2||us<2)throw RangeError('GPU 압축 보정 재시도 소진');
+  return Math.floor(us/2);
+}

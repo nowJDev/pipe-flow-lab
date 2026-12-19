@@ -5,6 +5,23 @@ export function theory(c,ml){
   return Math.atan((c.H-h)/c.R)*180/Math.PI;
 }
 export const valid=(active,received)=>active===received;
+const p95=a=>a.length?a.sort((x,y)=>x-y)[Math.ceil(.95*a.length)-1]:null;
+export function displayStats(frames,start,duration=6000,approvals=[]){
+  const stamps=new Map(approvals.map(row=>[row.step,row.approvedAtMs]));
+  const gaps=[],lags=[],end=start+duration;
+  let last=start,step=-1;
+  for(const frame of frames){
+    const at=frame.completedAtMs;
+    if(!Number.isFinite(at)||at<last||at>end||!Number.isInteger(frame.step)||frame.step<=step)continue;
+    step=frame.step;
+    gaps.push(at-last);last=at;
+    if(stamps.has(step))lags.push(at-stamps.get(step));
+  }
+  const fps=gaps.length*1000/duration;
+  gaps.push(end-last);
+  const gap=p95(gaps);
+  return {fps,p95:gap,latencyP95:p95(lags),basic:fps>=30&&gap<=1000/30,high:fps>=60&&gap<=1000/60};
+}
 export function observation(s){
   const columns=new Map();
   let speed=0;

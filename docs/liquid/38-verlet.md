@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](37-gpu-batch.md) · [다음 단계](39-grid-reuse.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 실제 반경 밖에 여유를 둔 목록으로 이웃 탐색을 줄인다.
 
 기준은 `neighbors.js`의 쌍 집합과 `gpu/contacts.wgsl`의 `visit`이다. [Verlet 이웃 목록의 여유 폭](https://docs.lammps.org/Developer_par_neigh.html)을 이용해 같은 스텝의 보정 반복에서 가까운 입자 후보를 재사용한다.
@@ -20,7 +22,7 @@
 ## 구현과 검증 순서
 
 - [ ] `test/liquid-verlet.test.js`에 무작위 소형 장면의 전수 쌍, 셀 경계·음수 좌표·2.4d 접점, 양쪽 입자 이동, 이동 벽과 97번째 후보를 넣는다. 2d 셀에서 한 칸만 검색하는 누락을 재현한다.
-- [ ] `node --test test/liquid-verlet.test.js`에서 실패 원인을 확인한 뒤 `gpu/neighbors.js`, `gpu/contacts.wgsl`, `gpu/integrate.js`에 목록 생성·변위 축약·일반 탐색 전환을 연결한다.
+- [x] `node --test test/liquid-verlet.test.js`에서 실패 원인을 확인한 뒤 `gpu/neighbors.js`, `gpu/contacts.wgsl`, `gpu/integrate.js`에 목록 생성·변위 축약·일반 탐색 전환을 연결한다.
 - [ ] `node --test test/liquid-verlet.test.js test/liquid-pbf.test.js test/liquid-collision.test.js`를 실행한다. 승인 위치의 유효 쌍 누락·중복·차폐 위반은 각각 0건이어야 한다. 초과 시험에서도 일부 행만 적용하지 않는다.
 - [ ] Chrome에서 800·2,500·4,687개를 대조하고 부츠와 이중 격실에서 벽 이동 전후 후보 수, 유효 쌍 수와 재생성 횟수를 기록한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 38단계 구현·시험·판정을 함께 커밋한다.

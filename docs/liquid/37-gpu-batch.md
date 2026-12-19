@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](36-gpu-timestep.md) · [다음 단계](38-verlet.md)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 스텝별 안전 검사를 유지하며 결과를 묶어서 읽는다.
 
 [35단계](35-gpu-inlet.md)와 [36단계](36-gpu-timestep.md)를 단일 스텝으로 검증한 뒤 시작한다. `gpu/integrate.js`의 기존 `step(dt,start)`는 대조용으로 남기고 `runBatch(request)`를 추가한다. 한 번의 제출에서 순차적으로 의존하는 여러 스텝을 계산한다.
@@ -21,7 +23,7 @@
 ## 구현과 검증 순서
 
 - [ ] `test/liquid-gpu-batch.test.js`에 1·4·8·16·32스텝, 예산 조기 소진, 중간 오류, 늦은 응답과 재제출을 넣는다. 마지막 스텝만 검사하거나 시간과 ID가 이중 증가하면 실패해야 한다.
-- [ ] `node --test test/liquid-gpu-batch.test.js`에서 실패 원인을 확인한 뒤 `gpu/integrate.js`, `gpu/step.wgsl`, `gpu/resident.worker.js`, `clock.js`와 `gpu/resume.js`에 제출·승인·거절 절차를 연결한다.
-- [ ] `node --test test/liquid-gpu-batch.test.js test/liquid-resident.test.js test/liquid-clock.test.js`를 실행한다. 동일한 간격 열과 유입 명령으로 짧은 단일 스텝 대조를 실행한다. 생성 ID와 승인 시간·재고가 같고 위치 RMS 차이는 0.01d 이내여야 한다.
+- [x] `node --test test/liquid-gpu-batch.test.js`에서 실패 원인을 확인한 뒤 `gpu/integrate.js`, `gpu/step.wgsl`, `gpu/resident.worker.js`, `clock.js`와 `gpu/resume.js`에 제출·승인·거절 절차를 연결한다.
+- [x] `node --test test/liquid-gpu-batch.test.js test/liquid-resident.test.js test/liquid-clock.test.js`를 실행한다. 동일한 간격 열과 유입 명령으로 짧은 단일 스텝 대조를 실행한다. 생성 ID와 승인 시간·재고가 같고 위치 RMS 차이는 0.01d 이내여야 한다.
 - [ ] 급수 중 배수·정지·용기 교체를 연속 입력한다. 3번째 하위 스텝의 오류와 제출 후 장치 손실을 주입하고 중복 생성, 뒤늦은 승인과 화면 역행을 검사한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 37단계 구현·시험·판정을 함께 커밋한다.

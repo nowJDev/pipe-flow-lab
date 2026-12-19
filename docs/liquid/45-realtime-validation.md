@@ -2,6 +2,8 @@
 
 [전체 계획](README.md#webgpu-실시간-급수-개발-계획) · [공통 계약](../simulation-design.md#13-webgpu-실시간-급수-개발-설계) · [이전 단계](44-async-recovery.md) · [공통 검사](README.md#단계별-완료-기준)
 
+[구현 결과와 적용 한계](results-34-45.md) · [실행별 측정값](samples-34-45.md)
+
 **개발 목표** — 6초 급수량과 진행률, 수지, 화면 성능을 분리해 판정한다.
 
 [33단계](33-qualification.md)의 진행률 95%와 `chooseDisplay`의 품질 상향 조건은 별도로 유지한다. 새 후보의 실시간 기준은 진행률 98% 이상과 생성량 294~306 mL다. 같은 실행에서 두 조건을 모두 만족해야 한다.
@@ -45,8 +47,8 @@ node scripts/check-liquid-browser.mjs --supply --mode realtime --strict
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-realtime-validation.test.js`에 4 mm 경계 두 사례, 승인 지연, 막힘 직후 종료, 미측정 누수와 2회·3회 통과 경계를 넣는다.
-- [ ] `node --test test/liquid-realtime-validation.test.js`에서 실패 원인을 확인한 뒤 `qualification.js`와 `validation.js`, 두 검증 스크립트에 판정식과 결과 출력을 연결한다.
-- [ ] `node --test test/liquid-realtime-validation.test.js test/liquid-qualification.test.js test/liquid-validation.test.js`를 실행한다. 강제 실패 시 종료 코드와 실패한 지표를 대조한다. 기존 수동 설정의 판정 결과는 유지한다.
-- [ ] 두 모드의 엄격 시험과 28종 회귀를 실행하고 원시값과 채택 여부를 기록한다. 미달하면 [34단계](34-profiling.md)의 구간별 비용을 다시 측정한다.
+- [x] `test/liquid-realtime-validation.test.js`에 4 mm 경계 두 사례, 승인 지연, 막힘 직후 종료, 미측정 누수와 2회·3회 통과 경계를 넣는다.
+- [x] `node --test test/liquid-realtime-validation.test.js`에서 실패 원인을 확인한 뒤 `qualification.js`와 `validation.js`, 두 검증 스크립트에 판정식과 결과 출력을 연결한다.
+- [x] `node --test test/liquid-realtime-validation.test.js test/liquid-qualification.test.js test/liquid-validation.test.js`를 실행한다. 강제 실패 시 종료 코드와 실패한 지표를 대조한다. 기존 수동 설정의 판정 결과는 유지한다.
+- [x] 두 모드의 엄격 시험과 28종 회귀를 실행하고 원시값과 채택 여부를 기록한다. 미달하면 [34단계](34-profiling.md)의 구간별 비용을 다시 측정한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 45단계 구현·시험·판정을 함께 커밋한다.

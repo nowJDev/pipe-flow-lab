@@ -1,7 +1,7 @@
 // 격자 초기 충전과 체적 유량 기반 급수를 처리한다.
 import {reachable} from './geometry/regions.js';
 import {model} from './geometry/compile.js';
-import {add} from './particles.js';
+import {add,timedPBF} from './particles.js';
 import {world,lip,radius} from './vessels.js';
 import {sweep,contains} from './boundaries.js';
 
@@ -45,7 +45,7 @@ export function fill(s,ml,c=s.cups[0]){
   return count;
 }
 // 각 동심원에서 서로 반대인 후보를 번갈아 골라 횡방향 편향을 줄인다.
-function disk(d){
+export function disk(d){
   const points=[[0,0]],r=.008-d/2;
   for(let radius=r;radius>=.848*d;radius-=.87*d){
     const n=Math.floor(Math.PI/Math.asin(.85*d/(2*radius)));
@@ -59,15 +59,21 @@ function disk(d){
 export function emit(s,dt){
   if(!s.pour||!s.rate)return;
   const d=s.d,nozzle=s.spots??=disk(d);
-  s.requestedMl=(s.requestedMl||0)+s.rate*dt;
-  s.remainder=(s.remainder||0)+s.rate*dt;
+  // 새 모드는 노즐 잔여량과 요청·미공급량을 pL로 누적하고 공개 상태만 mL로 바꾼다.
+  const integer=timedPBF(s),scale=integer?1e9:1;
+  const convert=ml=>integer?Math.round((ml||0)*scale):(ml||0);
+  const unit=convert(s.unit),added=integer?s.rate*Math.round(dt*1e6)*1000:s.rate*dt;
+  const requested=convert(s.requestedMl)+added;
+  if(integer&&!Number.isSafeInteger(requested))throw RangeError('급수 정수 범위 초과');
+  s.requestedMl=requested/scale;
+  let remaining=convert(s.remainder)+added;
   const speed=s.rate*1e-6/(Math.PI*.008**2);
-  while(s.remainder+s.unit*1e-9>=s.unit){
+  while(remaining+(integer?0:unit*1e-9)>=unit){
     let ok=false;
     for(let j=0;j<nozzle.length;j++){
       const [a,z]=nozzle[(s.cursor||0)%nozzle.length];
       s.cursor=(s.cursor||0)+1;
-      const lag=Math.min(dt,Math.max(0,dt-(s.remainder-s.unit)/s.rate));
+      const lag=Math.min(dt,Math.max(0,dt-(remaining-unit)/scale/s.rate));
       const p=[s.nozzle+a,s.height-.006+speed*lag,z];
       if(s.cups.some(c=>sweep(c,p,p,d*.5)))continue;
       let free=true;
@@ -78,14 +84,15 @@ export function emit(s,dt){
           s.inv.origin[s.n-1]=0;
         }
         s.stream[s.n-1]=s.streamId||1;
-        s.remainder=Math.max(0,s.remainder-s.unit);s.created=(s.created||0)+1;ok=true;break;
+        remaining=Math.max(0,remaining-unit);s.created=(s.created||0)+1;ok=true;break;
       }
     }
     if(!ok){
       s.pour=false;
       s.block=s.n>=s.capacity?'입자 한도 도달':'노즐 막힘';
-      s.unsent=(s.unsent||0)+Math.floor(s.remainder/s.unit)*s.unit;
-      s.remainder%=s.unit;break;
+      s.unsent=(convert(s.unsent)+Math.floor(remaining/unit)*unit)/scale;
+      remaining%=unit;break;
     }
   }
+  s.remainder=remaining/scale;
 }

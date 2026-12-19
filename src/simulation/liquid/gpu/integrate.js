@@ -1,4 +1,9 @@
 // 두 거리 격자와 승인 입자를 같은 장치에 유지해 PBF·계측·수면 렌더링에 공유한다.
+import {profiler} from './profile.js';
+import {planNeighbors} from './neighbors.js';
+import {createSubmit} from './submit.js';
+import {timedPBF} from '../particles.js';
+import stepSource from './step.wgsl?raw';
 import source from './contacts.wgsl?raw';
 import {createDraw} from './draw.js';
 import {pointBytes,checkBudget,observeCandidate} from './resume.js';
@@ -38,7 +43,9 @@ const statsBytes=(1104+8*1024)*4;
 export async function integrate(s,canvas,onLost,onMesh){
   const adapter=await navigator.gpu?.requestAdapter();
   if(!adapter||!canvas||!globalThis.Float16Array)throw Error('WebGPU 상주 미지원');
-  const device=await adapter.requestDevice();
+  const device=await adapter.requestDevice({requiredFeatures:
+    s.profile&&adapter.features.has('timestamp-query')?['timestamp-query']:[]});
+  const profile=profiler(s.profile,device);
   let fault;
   const valid=()=>{if(fault)throw Error(fault);};
   device.lost.then(e=>{
@@ -55,9 +62,11 @@ export async function integrate(s,canvas,onLost,onMesh){
       {texture:{viewDimension:'3d'}},{texture:{viewDimension:'3d'}},{sampler:{}},{buffer:{type:'read-only-storage'}},{buffer:{type:'storage'}},
     ].map((entry,binding)=>({...entry,binding,visibility:GPUShaderStage.COMPUTE}))});
     const pipelineLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
-    const module=device.createShaderModule({code:source});
+    const module=device.createShaderModule({code:source+'\n'+stepSource});
+    const issues=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');
+    if(issues.length)throw Error(issues.map(m=>m.lineNum+'행 '+m.message).join(' · '));
     const pipelines={};
-    await Promise.all(['predict','countCells','scan','scatter','density','correct','velocity','finish'].map(async entryPoint=>{
+    await Promise.all(['selectDt','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','density','correct','velocity','finish'].map(async entryPoint=>{
       pipelines[entryPoint]=await device.createComputePipelineAsync({layout:pipelineLayout,compute:{module,entryPoint}});
     }));
 
@@ -66,7 +75,9 @@ export async function integrate(s,canvas,onLost,onMesh){
     const staging=bytes=>buffer(bytes,U.MAP_READ|U.COPY_DST);
     const points=[buffer(bytes),buffer(bytes)];
     const grid=buffer((cap*2+1)*4),stats=buffer(statsBytes),uniform=buffer(288,U.UNIFORM|U.COPY_DST);
-    const shared=[grid,buffer(4*cap),buffer(8*cap),stats,uniform];
+    const plan=timedPBF(s)?planNeighbors(cap,device.limits):null;
+    if(plan&&!plan.listed)s.useList=false;
+    const shared=[grid,buffer(plan?.orderBytes??4*cap),buffer(8*cap),stats,uniform];
     const a=field(device,s.cups[0],s.d);
     const maps=[a,s.cups[1].type===s.cups[0].type?a:field(device,s.cups[1],s.d)];
     const items=[];
@@ -84,7 +95,8 @@ export async function integrate(s,canvas,onLost,onMesh){
       ...[points[i],points[1-i],...shared].map(buffer=>({buffer})),maps[0].view,maps[1].view,sampler,{buffer:ports},{buffer:oldPosition},
     ].map((resource,binding)=>({resource,binding}))}));
     const summary=staging(statsBytes),recovery=staging(bytes);
-    const renderer=await createDraw(device,canvas,points,onMesh);
+    const views=timedPBF(s)?[buffer(bytes),buffer(bytes)]:points;
+    const renderer=await createDraw(device,canvas,views,onMesh);
     const error=await device.popErrorScope();
     if(error)throw Error(error.message);
     let read=0;
@@ -130,20 +142,45 @@ export async function integrate(s,canvas,onLost,onMesh){
 
     const poses=()=>s.cups.map(c=>[c.x,c.y,c.z,0,...rotation(c).toArray()]);
     let previous=poses();
-    async function step(dt,start){
-      valid();
-      if(!s.n){previous=poses();s.time+=dt;s.step++;return;}
-      upload(start);
-      const args=[s.n,s.d,dt,s.smooth,s.nozzle,s.height,s.g,0];
+    function uniforms(dt,batch){
+      const args=[s.n,s.d,dt,s.smooth,s.nozzle,s.height,s.g,batch?(s.useList===false?2:s.rowLayout?3:1):0];
       s.cups.forEach((c,k)=>{
         const {low,step,size}=maps[k];
         args.push(c.x,c.y,c.z,portBounds[k][0],...rotation(c).toArray(),...low,step,...size,portBounds[k][1],
           c.u||0,c.v||0,c.w||0,0,...(c.spin||[0,0,0]),0,...previous[k]);
       });
-      q.writeBuffer(uniform,0,new Float32Array(args));
+      return new Float32Array(args);
+    }
+    function accept(next,rows,journal){
+      read=next;previous=poses();
+      if(!s.cups.some(c=>c.shape))return;
+      s.inv.zones={};
+      maps.forEach((map,k)=>{
+        for(const [id,code] of map.zones){
+          const count=rows.at(-1).w[1040+k*32+code-1];
+          if(count)s.inv.zones[(k?'B.':'A.')+id]=count*s.unit;
+        }
+      });
+      const end=s.time;
+      s.time-=journal.reduce((sum,r)=>sum+r.dt,0);
+      for(const {w,f,us} of rows){
+        s.time+=us/1e6;
+        for(let j=1104;j<1104+w[14]*8;j+=8)
+          observeCandidate(s,w[j+1],w[j],Array.from(f.subarray(j+2,j+5)),Array.from(f.subarray(j+5,j+8)),us/1e6);
+      }
+      s.time=end;
+    }
+    const runBatch=timedPBF(s)?createSubmit({s,device,points,buffer,staging,grid,stats,uniform,groups,pipelines,
+      oldPosition,statsBytes,profile,valid,uniforms,accept,getRead:()=>read}):null;
+    async function step(dt,start){
+      valid();
+      if(!s.n){previous=poses();s.time+=dt;s.step++;return;}
+      const startMs=performance.now(),trace=profile.trace();
+      upload(start);
+      q.writeBuffer(uniform,0,uniforms(dt,false));
       const enc=device.createCommandEncoder();
       function dispatch(...names){
-        const pass=enc.beginComputePass();
+        const pass=trace.pass(enc,names.join('+'));
         for(const key of names){
           pass.setPipeline(pipelines[key]);pass.setBindGroup(0,groups[read]);
           pass.dispatchWorkgroups(key==='scan'?1:Math.ceil(s.n/64));
@@ -159,8 +196,11 @@ export async function integrate(s,canvas,onLost,onMesh){
       }
       dispatch('finish');
       enc.copyBufferToBuffer(stats,0,summary,0,statsBytes);
-      q.submit([enc.finish()]);
+      trace.resolve(enc);
+      const submitted=performance.now();
+      q.submit([enc.finish()]);trace.read();
       await summary.mapAsync(GPUMapMode.READ);
+      const mapped=performance.now();
       try{
         valid();
         const raw=summary.getMappedRange();
@@ -169,7 +209,7 @@ export async function integrate(s,canvas,onLost,onMesh){
         if(counts[10]||counts[0]+counts[1]+counts[2]+counts[3]!==s.n)throw RangeError('GPU 수치 검사 실패 · 마지막 승인 표본에서 정지');
         if(counts[14]>1024)throw Error('GPU 단면 통과 후보 한도 초과');
         if(counts[13]>256)throw Error('급수구 주변 입자 한도 초과');
-        s.step++;s.time+=dt;
+        s.step++;s.time=timedPBF(s)?Math.round((s.time+dt)*1e6)/1e6:s.time+dt;
         previous=poses();
         s.inv.zones={};
         maps.forEach((map,k)=>{
@@ -191,10 +231,19 @@ export async function integrate(s,canvas,onLost,onMesh){
         for(let j=16;j<16+counts[13]*4;j+=4){
           const i=counts[j];s.x[i]=metrics[j+1];s.y[i]=metrics[j+2];s.z[i]=metrics[j+3];
         }
-      }finally{summary.unmap();}
+      }finally{summary.unmap();profile.add({encode:submitted-startMs,wait:mapped-submitted,inspect:performance.now()-mapped});}
     }
-    return {step,readState,upload,camera:renderer.camera,complete:()=>q.onSubmittedWorkDone(),
-      draw(){valid();renderer.draw(read,s);},
+    return {profile,runBatch,step,readState,upload,camera:renderer.camera,complete:()=>q.onSubmittedWorkDone(),
+      draw(slot=0){
+        valid();
+        if(views===points)return renderer.draw(read,s);
+        if(s.n){
+          const enc=device.createCommandEncoder();
+          enc.copyBufferToBuffer(points[read],0,views[slot],0,s.n*pointBytes);
+          q.submit([enc.finish()]);
+        }
+        renderer.draw(slot,s);
+      },
       dispose(){device.destroy();}};
   }catch(e){device.destroy();throw e;}
 }

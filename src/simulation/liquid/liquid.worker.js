@@ -2,12 +2,14 @@
 import {retryStep} from './checkpoint.js';
 import {measure} from './inventory.js';
 import {runner} from './runner.js';
-import {control,prepare,snapshot} from './engine.js';
+import {timedPBF} from './particles.js';
+import {stamp,profiler} from './gpu/profile.js';
+import {control,prepare,snapshot,cpuAdvance} from './engine.js';
 
 import {updateClasses} from './classification.js';
 import {clock} from './clock.js';
 const timerState=clock();
-let solve,s,jobId,running=false,busy=false,last=0,failed=false;
+let profile,approvedAtMs,appliedAtMs,solve,s,jobId,running=false,busy=false,last=0,failed=false;
 let prevClock=0,prevTime=0,dtLast=0;
 let pool=[],commands=[],timer,ms=0,speed=1,ratio=0;
 const send=(type,props={},transfer=[])=>postMessage({type,jobId,...props},transfer);
@@ -21,7 +23,8 @@ function publish(){
     ratio=running&&prevClock?(s.time-prevTime)*1000/(now-prevClock):0;
     prevTime=s.time;prevClock=now;
   }
-  send('sample',{...snapshot(s,buffer),ms,ratio,clock:timerState.stats(),dt:dtLast},[buffer]);
+  send('sample',{...snapshot(s,buffer),ms,ratio,clock:timerState.stats(),dt:dtLast,
+    mode:s.mode,capacity:s.capacity,interval:s.multirate?(s.interval?.kind??'global'):null,epoch:0,approvedAtMs,appliedAtMs,profile:profile?.report()},[buffer]);
   last=performance.now();
 }
 function schedule(){
@@ -38,14 +41,18 @@ async function tick(){
     const start=performance.now();
     timerState.accrue(start,running,speed);
 
-    for(const m of commands)control(s,m);
+    for(const m of commands){
+      if(m.inlet?.pour&&!s.pour)appliedAtMs=stamp();
+      control(s,m);
+    }
     commands=[];
     while(running&&!commands.length&&timerState.pendingS>.0005&&performance.now()-start<15){
-      const dt=await retryStep(s,(state,f)=>prepare(state,f,timerState.pendingS),solve);
+      const dt=timedPBF(s)?cpuAdvance(s,timerState.pendingS):await retryStep(s,(state,f)=>prepare(state,f,timerState.pendingS),solve);
       if(!s.box){measure(s);updateClasses(s,dt);}
-      dtLast=dt;timerState.accept(dt);
+      dtLast=dt;timerState.accept(dt);approvedAtMs=stamp();
     }
     ms=performance.now()-start;
+    if(running)profile?.add({cpu:ms});
 
     if(!running||performance.now()-last>=16)publish();
     if(!running)send('paused',{step:s.step});
@@ -57,7 +64,8 @@ onmessage=async({data:m})=>{
     jobId=m.jobId;
     try{
       const run=await runner(m.spec);
-      s=run.state;solve=run.advance;
+      s=run.state;solve=run.advance;approvedAtMs=stamp();
+      if(s.profile===true)profile=profiler(true);
       pool=[0,1].map(()=>new ArrayBuffer(s.capacity*48));
       send('ready',{backend:s.backend,record:run.record});
       publish();
