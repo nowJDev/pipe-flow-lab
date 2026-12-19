@@ -2,6 +2,8 @@
 
 [한국어](README.md) · **English**　/　[Quick start](#quick-start) · [Experiments](#three-experiments) · [Methods](#how-it-works) · [Validation](#validation) · [Full guide in Korean](docs/usage.md)
 
+[![Launch live demo](docs/media/launch-en.svg)](https://nowjdev.github.io/pipe-flow-lab/)
+
 **Where does pressure peak on a car when the wind changes direction?** Pipe Flow Lab is a Three.js playground for heat diffusion along pipes, airflow around objects and water moving through vessels. Change a condition in your browser and inspect the 3D scene alongside the computed values.
 
 [![Surface pressure coefficient and streamlines around a sports coupe in a westerly wind](docs/media/hero.webp)](docs/media/car-full.webp)
@@ -19,7 +21,11 @@ The GIFs are recordings of the app running in Chrome. Playback speed varies by c
 
 ## Quick start
 
-Use [Node.js](https://nodejs.org/) 20.x from 20.19 onward or 22.12+ and a browser with WebGL 2. The basic experiments can run on the CPU when WebGPU is unavailable.
+[Open the live demo](https://nowjdev.github.io/pipe-flow-lab/) in a browser with WebGL 2. All three experiments run without installation. The interface is in Korean. Basic experiments can use the CPU when WebGPU is unavailable. If shared memory is unavailable, the liquid solver uses JavaScript in place of multithreaded WebAssembly.
+
+### Run locally
+
+Use [Node.js](https://nodejs.org/) 20.x from 20.19 onward or 22.12+.
 
 **Windows** users can extract the [source ZIP](https://github.com/nowJDev/pipe-flow-lab/archive/refs/heads/main.zip) and double-click [`start.bat`](start.bat). The first run downloads dependencies. Your default browser opens when the server is ready. Close the command window to stop it.
 

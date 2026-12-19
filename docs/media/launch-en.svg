@@ -1,0 +1,9 @@
+<!-- 영문 README에서 공개 시뮬레이션을 여는 재생 버튼입니다. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="232" height="44" viewBox="0 0 232 44" role="img" aria-labelledby="title">
+  <title id="title">Launch live demo</title>
+  <rect x=".5" y=".5" width="231" height="43" rx="10" fill="#0b2638" stroke="#27b9b4"/>
+  <circle cx="25" cy="22" r="12" fill="#56e4d4"/>
+  <path d="M22 16.5 31 22 22 27.5Z" fill="#0b2638"/>
+  <text x="126" y="27.5" text-anchor="middle" font-family="Segoe UI, Apple SD Gothic Neo, Malgun Gothic, sans-serif" font-size="15" font-weight="700" fill="#f6ffff">Launch live demo</text>
+  <path d="M205 27 215 17m-9 0h9v9" stroke="#56e4d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

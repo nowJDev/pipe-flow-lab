@@ -2,6 +2,8 @@
 
 **한국어** · [English](README.en.md)　/　[빠른 시작](#빠른-시작) · [실험실](#세-가지-실험) · [계산 원리](#계산-원리) · [검증](#검증) · [사용 가이드](docs/usage.md)
 
+[![시뮬레이션 바로 실행](docs/media/launch-ko.svg)](https://nowjdev.github.io/pipe-flow-lab/)
+
 **바람의 방향을 바꾸면 자동차 표면의 압력은 어디에서 가장 높아질까요?** Pipe Flow Lab은 브라우저에서 배관의 열 확산, 물체 주변의 기류, 용기 속 물의 움직임을 직접 실험하는 Three.js 프로젝트입니다. 조건을 바꾼 뒤 3D 화면과 계산값을 함께 살펴볼 수 있습니다.
 
 [![서풍이 불 때 스포츠 쿠페 표면의 압력계수와 차체 주위의 유선](docs/media/hero.webp)](docs/media/car-full.webp)
@@ -19,7 +21,11 @@ GIF는 Chrome에서 실행한 앱을 녹화했습니다. 장면에 따라 재생
 
 ## 빠른 시작
 
-[Node.js](https://nodejs.org/) 20.19 이상인 20.x 또는 22.12 이상과 WebGL 2 지원 브라우저가 필요합니다. WebGPU를 사용할 수 없는 환경에서도 기본 실험은 CPU로 실행할 수 있습니다.
+[브라우저에서 바로 실행](https://nowjdev.github.io/pipe-flow-lab/)하면 설치 없이 세 가지 실험을 이용할 수 있습니다. WebGL 2가 필요하며, WebGPU를 사용할 수 없는 환경에서도 기본 실험은 CPU로 실행됩니다. 공개 데모에서 공유 메모리를 사용할 수 없으면 액체 유동의 멀티스레드 WASM 계산은 JavaScript로 전환됩니다.
+
+### 로컬에서 실행
+
+[Node.js](https://nodejs.org/) 20.19 이상인 20.x 또는 22.12 이상이 필요합니다.
 
 **Windows**에서는 [소스 ZIP](https://github.com/nowJDev/pipe-flow-lab/archive/refs/heads/main.zip)을 풀고 [`start.bat`](start.bat)을 더블클릭하세요. 처음에는 인터넷을 통해 의존성을 설치합니다. 서버가 준비되면 기본 브라우저가 열립니다. 종료하려면 명령 프롬프트 창을 닫으세요.
 
