@@ -1,6 +1,8 @@
-// D3Q19 격자의 이동·BGK 충돌과 경계 외삽, 수렴 및 안정성 판정을 수행한다.
+// D3Q19 격자의 이동·다중 완화 충돌과 경계 외삽, 수렴 및 안정성 판정을 수행한다.
 import { inlet as channelProfile } from './domain.js';
-import { U, tau } from './conditions.js';
+import { U, tau, collisionRates } from './conditions.js';
+import { wallLink, returning } from './wall.js';
+import { momentStep } from './moments.js';
 import { loadPlan } from './loads.js';
 export { U };
 export const rampSteps = 640;
@@ -17,6 +19,21 @@ function equilibrium(i, rho, x, y, z) {
   return weights[i] * rho * (1 + 3 * dot + 4.5 * dot * dot - 1.5 * (x*x + y*y + z*z));
 }
 
+// 비평형 분포의 짝수·홀수 성분을 분리한다. 외력은 호출자가 한 번만 더한다.
+export function collisionStep(rates) {
+  if(rates.collision==='mrt') return momentStep(directions,weights,rates);
+  const {shear,odd}=rates;
+  return (delta,out) => {
+    out[0]=shear*delta[0];
+    for(let i=1;i<19;i+=2){
+      const a=.5*shear*(delta[i]+delta[i+1]);
+      const b=.5*odd*(delta[i]-delta[i+1]);
+      out[i]=a+b;
+      out[i+1]=a-b;
+    }
+  };
+}
+
 const fraction = q => q < 0.5 ? 2*q : 0.5/q;
 
 export function reflect(q, outgoing, returning, behind) {
@@ -25,7 +42,11 @@ export function reflect(q, outgoing, returning, behind) {
 }
 
 // 형상과 각도가 고정된 동안 각 방향에서 읽을 분포 인덱스도 같다.
-export function planLinks({ size, nx, ny, nz, solid, index, boundary, channel }, gpu = false, compact = false) {
+export function planLinks(grid, gpu = false, compact = false) {
+  const {size,nx,ny,nz,solid,index,boundary,channel}=grid;
+  const extended=grid.solver?.wallRule==='quadratic';
+  const counts=extended?{quadratic:0,linear:0,half:0}:undefined;
+  if(extended && boundary) boundary.interpolation=counts;
   const links = gpu ? new Uint32Array(compact ? size : size * 19).fill(0xffffffff) : new Int32Array(size * 19);
   const exceptions = [];
   const row = new Uint32Array(19);
@@ -51,10 +72,9 @@ export function planLinks({ size, nx, ny, nz, solid, index, boundary, channel },
             const out = opposite[i];
             const q = boundary.distance(k,out);
             if (q) {
-              const back = k + cx[i] + nx*(cy[i] + (channel?0:ny*cz[i]));
               const addr = (cell,j) => gpu ? j*size+cell : cell*19+j;
               const loc = wall.length;
-              wall.push(addr(k,out),q<0.5 ? addr(back,out) : addr(k,i),fraction(q));
+              wall.push(...wallLink(grid,k,out,i,directions[out],q,addr,counts));
               special = true;
               if (compact) row[i] = 0x80000000 + loc;
               else links[addr(k,i)] = gpu ? 0x80000000 + links.length + loc : ~loc;
@@ -77,6 +97,7 @@ export function planLinks({ size, nx, ny, nz, solid, index, boundary, channel },
       }
     }
   }
+  if(counts && channel && boundary) boundary.fallback=counts.half+counts.linear;
   if (compact) {
     const start = size+exceptions.length;
     const packed = new Uint32Array(start+wall.length);
@@ -85,38 +106,50 @@ export function planLinks({ size, nx, ny, nz, solid, index, boundary, channel },
       const e=exceptions[i];
       packed[size+i] = e>=0x80000000 ? e+start : e;
     }
-    encodeWalls(packed,start,wall);
+    encodeWalls(packed,start,wall,extended);
     return {links:packed,ends};
   }
   if (gpu && wall.length) {
     const packed = new Uint32Array(links.length+wall.length);
     packed.set(links);
-    encodeWalls(packed,links.length,wall);
+    encodeWalls(packed,links.length,wall,extended);
     return {links:packed,ends};
   }
   return { links, cells: Int32Array.from(cells), ends, wall:Float64Array.from(wall) };
 }
 
-export function encodeWalls(packed,offset,wall) {
+export function encodeWalls(packed,offset,wall,extended=false) {
   const f = new Float32Array(packed.buffer);
-  for (let j=0;j<wall.length;j+=3) {
+  for (let j=0;j<wall.length;j+=extended?5:3) {
     packed[offset+j]=wall[j];
     packed[offset+j+1]=wall[j+1];
     f[offset+j+2]=wall[j+2];
+    if(extended) {
+      packed[offset+j+3]=wall[j+3];
+      f[offset+j+4]=wall[j+4];
+    }
   }
 }
 
 export function lattice(grid, config = {}) {
   const { ramp:duration=config.rampSteps??rampSteps, conditions:c }=config;
   const speed=config.initialSpeed??c?.uLat??U;
-  const plan=c?.requestLoads && !config.loadError ? loadPlan(grid,c.reference.originD) : null;
   const { size, solid, D } = grid;
+  const Storage=config.solver?.storage?.startsWith('f64')?Float64Array:Float32Array;
+  // DFG 균일 채널의 분포·주소·두 속도장과 밀도를 할당하기 전에 상한을 확인한다.
+  const minimum=size*(2*19*Storage.BYTES_PER_ELEMENT+19*4+7*8);
+  if(grid.channel && minimum>768*2**20) throw Error('CPU 기준 격자 메모리 한도 초과');
+  const plan=c?.requestLoads && !config.loadError ? loadPlan(grid,c.reference.originD) : null;
   const { links, cells, ends, wall } = planLinks(grid);
+  const extended=grid.solver?.wallRule==='quadratic';
   const rho = new Float64Array(size).fill(1);
   const velocity = new Float64Array(3 * size);
-  let input = new Float32Array(19 * size);
-  let output = new Float32Array(input.length);
+  let input = new Storage(19 * size);
+  let output = new Storage(input.length);
   const omega = 1 / tau(D,c);
+  const rates = collisionRates(config.solver,tau(D,c));
+  const collide = rates.collision==='bgk'?null:collisionStep(rates);
+  const deltaF=new Float64Array(19), change=new Float64Array(19);
   const f = new Float64Array(19);
   let steps = 0;
   let inflow = duration ? 0 : speed;
@@ -136,7 +169,10 @@ export function lattice(grid, config = {}) {
       rho[k] = inlet ? rho[a] : 1;
       let bx = velocity[3*k] = inlet ? inflow : x;
       if(grid.channel) {
-        if(inlet) bx=velocity[3*k]=inflow*channelProfile(j/2,grid.ny);
+        if(inlet) {
+          const target=inflow*channelProfile(j/2,grid.ny);
+          bx=velocity[3*k]=config.solver?.inletRule==='face'?2*target-x:target;
+        }
         else {
           const dx=x-velocity[3*(a-1)];
           rho[k]=1+(1/omega-.5)*dx;
@@ -164,11 +200,7 @@ export function lattice(grid, config = {}) {
       for (let i = 0; i < 19; i++) {
         const idx = links[base+i];
         if (idx >= 0) f[i] = input[idx];
-        else {
-          const j = ~idx;
-          const other = input[wall[j+1]];
-          f[i] = other + wall[j+2]*(input[wall[j]]-other);
-        }
+        else f[i] = returning(input,wall,~idx,extended);
         r += f[i];
       }
       if (!(r > 0 && Number.isFinite(r))) throw Error('격자 밀도가 유효 범위를 벗어났습니다.');
@@ -182,6 +214,16 @@ export function lattice(grid, config = {}) {
       // 충돌 후 feq(u + Δu) − feq(u)를 더한다. 반대 방향 쌍의 짝수 항을 공유한다.
       const commonDelta = -1.5 * du * (2 * x + du);
       velocity[3*k] = x + du;
+      if(collide) {
+        for(let i=0;i<19;i++) deltaF[i]=equilibrium(i,r,x,y,z)-f[i];
+        collide(deltaF,change);
+        for(let i=0;i<19;i++) {
+          const dot=3*(cx[i]*x+cy[i]*y+cz[i]*z);
+          const delta=3*cx[i]*du;
+          output[base+i]=f[i]+change[i]+weights[i]*r*(commonDelta+delta*(1+dot+.5*delta));
+        }
+        continue;
+      }
       output[base] = f[0] + omega * (r * common / 3 - f[0]) + r * commonDelta / 3;
       // 반대 방향 한 쌍은 내적의 부호만 다르다.
       for (let i = 1; i < 19; i += 2) {
@@ -198,7 +240,11 @@ export function lattice(grid, config = {}) {
     [input, output] = [output, input];
   }
 
-  return { grid, rho, velocity, links, step, takeLoads:plan?.take, check: createCheck(rho, velocity, ends) };
+  // 수치 배열만 합산한다. 이전 속도장은 createCheck 내부의 동일 길이 배열이다.
+  const bytes=[input,output,links,wall,cells,solid,rho,velocity,deltaF,change,f,plan?.data,
+    grid.boundary?.offsets,grid.boundary?.directions,grid.boundary?.q,grid.boundary?.qGeom];
+  const allocatedBytes=[...new Set(bytes)].reduce((n,x)=>n+(x?.byteLength??0),velocity.byteLength);
+  return { grid, allocatedBytes, storageBytes:Storage.BYTES_PER_ELEMENT, rho, velocity, links, step, takeLoads:plan?.take, check: createCheck(rho, velocity, ends) };
 }
 
 export function createCheck(rho, velocity, ends) {

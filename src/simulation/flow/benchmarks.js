@@ -1,7 +1,7 @@
 // DFG 2D-1 전용 유체와 원통 교점, 압력 탐침을 고정한다.
 import { domain, inlet } from './domain.js';
 import { directions } from './lbm.js';
-import { resolveConditions, tau } from './conditions.js';
+import { resolveConditions, tau, collisionRates } from './conditions.js';
 export { inlet };
 
 export const version='1.0';
@@ -34,27 +34,38 @@ function cylinder(g) {
     }
   }
   for(let k=1;k<=size;k++) offsets[k]+=offsets[k-1];
-  const q=Float32Array.from(distances);
-  g.boundary={q,qGeom:q,offsets,directions:dirs,distance(k,i){
-    for(let j=offsets[k];j<offsets[k+1];j++) if(dirs[j]===i) return q[j];
+  const storage=g.solver.storage==='f64'?Float64Array:Float32Array;
+  const q=storage.from(distances);
+  const directionIds=Uint8Array.from(dirs);
+  g.boundary={q,qGeom:q,offsets,directions:directionIds,distance(k,i){
+    for(let j=offsets[k];j<offsets[k+1];j++) if(directionIds[j]===i) return q[j];
     return 0;
   }};
 }
 
-export function buildCase(id,d) {
-  if(id!=='dfg'||![10,20,40].includes(d)) throw Error('DFG 격자 조건 불일치');
+export function buildCase(id,d,solver={}) {
+  if(id!=='dfg'||![10,20,40,80,160].includes(d)) throw Error('DFG 격자 조건 불일치');
   const grid=domain(null,270,d,{dims:[22*d+2,41*d/10,1],offset:[2*d-1,2*d,2*d-.5]});
   grid.channel=true;
+  if(!['mixed','f64','f64q32'].includes(solver.storage??'mixed')) throw Error('DFG 저장 정밀도 불일치');
+  grid.solver={...solver};
   cylinder(grid);
+  return {grid,config:dfgConfig(d,grid.solver)};
+}
+
+export function dfgConfig(d,solver={}) {
+  const id='dfg',uLat=solver.uLat??.04;
+  if(![.02,.04].includes(uLat)) throw Error('DFG 격자 속도 불일치');
   // z 한 셀의 폭이 D/d이므로 A/D²=1/d를 적용하면 단위 폭 계수를 얻는다.
   const conditions=resolveConditions({requestLoads:true,areaOverD2:1/d,momentLengthOverD:1,originD:[2,2,0]},[d]);
-  Object.assign(conditions,{mode:'benchmark',caseId:id,caseVersion:version,reD:20,uLat:.04,
+  Object.assign(conditions,{mode:'benchmark',caseId:id,caseVersion:version,reD:20,uLat,
     densityKgM3:1,nu:.001,lengthM:.1,speedMs:.2});
   const t=tau(d,conditions);
-  conditions.levels=[{d,uLat:.04,tau:t,omega:1/t,dtS:.02/d}];
-  const ramp=80*d;
-  const config={D:d,conditions,ramp,period:4*d,minSteps:ramp+1100*d,maxSteps:ramp+5500*d};
-  return {grid,config};
+  conditions.levels=[{...collisionRates(solver,t),d,uLat,tau:t,omega:1/t,dtS:uLat*conditions.lengthM/(d*conditions.speedMs)}];
+  const scale=d*(.04/uLat);
+  const ramp=80*scale;
+  const config={solver,D:d,conditions,ramp,period:4*scale,minSteps:ramp+1100*scale,maxSteps:ramp+5500*scale};
+  return config;
 }
 
 export function pressureDrop(g,rho) {

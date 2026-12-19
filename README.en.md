@@ -118,10 +118,11 @@ These are **previously recorded** results on Windows with Chrome 159 and an RTX 
 | Experiment | Observation | Conditions and evidence |
 | --- | --- | --- |
 | Pipe temperature | 20 → 50 → 80 → 50 → 20 °C | [Full-length mode, both ends, two intermediate probes and the source](docs/usage.md#브라우저-실측) |
+| DFG cylinder | Absolute lift error at 10 cells fell from 0.003853 to 0.001318 | [TRT with compensated summation passed the original limits at 10, 20 and 40 cells](docs/flow-detail/results-08-20.md) |
 | Airflow | All 14 cases converged | [7 original shells × 270° and 45°, high WebGPU grid](docs/usage.md#브라우저-실측) |
 | Six seconds of wall time | 261 mL at 5 mm and 192.384 mL at 4 mm | [GPU-resident mode, 50 mL/s, median of five runs each](docs/liquid/results-34-45.md) |
 
-**Limits.** Pipe pressure is an illustrative distribution. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. Some [reference cases](docs/flow-detail/engineering-results.md) missed their targets. Do not use these results to predict real vehicle or aircraft performance. Water production includes all emitted water, including spills. The target of 300 mL in six seconds of wall time remains unmet.
+**Limits.** Pipe pressure is an illustrative distribution. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. The [stricter cylinder checks and car surface pressure grid comparison](docs/flow-detail/results-08-20.md) missed their targets. Do not use these results to predict real vehicle or aircraft performance. Water production includes all emitted water, including spills. The target of 300 mL in six seconds of wall time remains unmet.
 
 ## Technical notes
 
@@ -129,6 +130,6 @@ The detailed guides and measurements are in Korean.
 
 - [User guide and historical results](docs/usage.md) · [In-app algorithm guide](docs/algorithm-guide/README.md)
 - [Numerical methods and boundary conditions](docs/simulation-algorithms.md) · [Implementation design](docs/simulation-design.md)
-- [Airflow geometry and loads, stages 1–7](docs/flow-detail/README.md) · [Liquid flow, stages 1–45](docs/liquid/README.md)
+- [Airflow geometry and loads, stages 1–20](docs/flow-detail/README.md) · [Liquid flow, stages 1–45](docs/liquid/README.md)
 
 Further validation focuses on [grid sensitivity of aerodynamic loads](docs/flow-detail/engineering-results.md) and [water production rate and volume error](docs/liquid/validation-34-45.md).

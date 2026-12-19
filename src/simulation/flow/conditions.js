@@ -5,6 +5,21 @@ export const U=.065;
 export const tau=(d,c)=>.5+3*(c?.uLat??U)*d/(c?.reD??30);
 export const toMs=(value,unit)=>unit==='km/h'?Number(value)/3.6:Number(value);
 
+export function collisionRates(solver={},t) {
+  const {collision='bgk',lambda=3/16}=solver;
+  const shear=1/t;
+  if(!['bgk','trt','mrt'].includes(collision) || !Number.isFinite(lambda) || lambda<=0)
+    invalid('충돌식 또는 Λ가 올바르지 않습니다.');
+  const odd=collision==='bgk'?shear:1/(.5+lambda/(t-.5));
+  if(!(shear>0 && shear<2 && odd>0 && odd<2)) invalid('이완율은 0과 2 사이여야 합니다.');
+  if(collision==='mrt') {
+    const {bulk=1,third=1,fourth=1}=solver.rates??{};
+    if(![bulk,third,fourth].every(x=>Number.isFinite(x) && x>0 && x<2)) invalid('MRT 이완율 범위 오류');
+    return {collision,shear,bulk,third,fourth};
+  }
+  return {collision,shear,odd};
+}
+
 function invalid(message,partial) {
   throw Object.assign(new RangeError(message),{code:partial?'unsupported':'conditions',partial});
 }
@@ -46,6 +61,8 @@ export function resolveConditions(input={},levels=[8],angle=270) {
     }
     number(reference.areaOverD2*reference.momentLengthOverD,'기준량');
   }
+  if(levels.length>1 && (input.solver?.collision??'bgk')!=='bgk')
+    invalid('국소 격자는 BGK 충돌만 지원합니다.');
   c.levels=levels.map(d=>{
     const t=tau(d,c);
     if(!Number.isFinite(t)||t<=.5) invalid('격자 완화 시간이 유효하지 않습니다.',c);

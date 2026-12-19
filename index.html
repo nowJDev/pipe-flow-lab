@@ -146,10 +146,14 @@
             <label id="grid-label" hidden>격자
               <select id="grid">
                 <option value="uniform">균일</option>
+                <option value="adaptive">자동 세분화 · 최대 128</option>
+                <option value="32">국소 32셀</option>
                 <option value="64">국소 64셀</option>
                 <option value="128">국소 128셀</option>
+                <option value="256">연구용 256셀</option>
               </select>
             </label>
+            <label id="sparse-label" hidden><input id="sparse" type="checkbox">희소 저장 실험</label>
             <label>계산 장치
               <select id="backend" aria-describedby="device-note">
                 <option value="auto">자동</option><option value="cpu">CPU</option><option value="webgpu">WebGPU</option>
@@ -166,6 +170,7 @@
             <span id="mesh-note" hidden></span>
             <span id="device-note" role="status"></span>
           </div>
+          <div id="grid-evidence" hidden></div>
           <details class="lab" id="loads-panel">
             <summary>운전 조건과 공력 하중</summary>
             <div id="conditions">
@@ -223,6 +228,37 @@
               <button id="stop-validation" hidden>검증 중단</button>
               <span id="case-note"></span>
             </div>
+            <fieldset id="dfg-options" hidden>
+              <legend>원통 해석 조건</legend>
+              <div class="lab-row">
+                <label>판정 <select id="dfg-profile">
+                  <option value="legacy">기존 허용값</option><option value="precision">정밀</option><option value="target">최종 목표</option>
+                </select></label>
+                <label>격자 <select id="dfg-grids">
+                  <option value="10,20,40">10 · 20 · 40셀</option><option value="10">10셀</option><option value="20">20셀</option>
+                  <option value="40">40셀</option><option value="80">80셀</option>
+                  <option value="10,20,40,80">10 ~ 80셀</option><option value="40,80,160">40 · 80 · 160셀</option>
+                  <option value="10,20,40,80,160">10 ~ 160셀</option>
+                </select></label>
+                <label>모델 <select id="dfg-lattice"><option>D3Q19</option><option>D2Q9</option></select></label>
+                <label>충돌 <select id="dfg-collision"><option>BGK</option><option selected>TRT</option><option>MRT</option></select></label>
+                <label id="lambda-label">Λ <select id="dfg-lambda"><option value="0.1875">3/16</option><option value="0.25">1/4</option></select></label>
+                <label id="sum-label">합산 <select id="dfg-sum"><option value="plain">기존</option><option value="kahan" selected>보상 합산</option></select></label>
+                <label id="storage-label">분포 <select id="dfg-storage"><option value="mixed">혼합 정밀도</option><option value="f64q32">배정밀 · 교점 f32</option><option value="f64">배정밀 · 교점 f64</option></select></label>
+              </div>
+              <details>
+                <summary>경계조건과 시간 비교</summary>
+                <div class="lab-row">
+                  <label>반사 <select id="dfg-wall"><option value="bfl">선형 BFL</option><option value="quadratic">2차 보간</option><option value="half">절반 거리</option></select></label>
+                  <label>입구 <select id="dfg-inlet"><option value="legacy">복사층</option><option value="face">경계면</option></select></label>
+                  <label>탐침 <select id="dfg-probe"><option value="linear">선형</option><option value="transverse">횡방향 보정</option><option value="quadratic">2차 외삽</option><option value="both">2차와 횡방향</option></select></label>
+                  <label>격자 속도 <select id="dfg-speed"><option>0.04</option><option>0.02</option></select></label>
+                  <label>종료 <select id="dfg-time"><option value="auto">최초 안정</option><option value="160">공통 시각 160</option><option value="223.2">공통 시각 223.2</option></select></label>
+                  <label>반복 <select id="dfg-repeat"><option value="1">1회</option><option value="3">3회</option></select></label>
+                </div>
+              </details>
+              <span id="dfg-note"></span>
+            </fieldset>
             <div role="status" id="validation-state"></div>
             <div id="validation-results"></div>
           </details>

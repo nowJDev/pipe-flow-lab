@@ -1,4 +1,6 @@
 // 일반 모델과 독립적인 검증 조건, 진행률, 오차와 관측 결과를 표시한다.
+import { gradeLabel } from './guide/evidence.js';
+import { dfgOptions, setDfgControls } from './dfg-controls.js';
 import { fmt } from './engineering.js';
 
 const $=id=>document.getElementById(id);
@@ -9,21 +11,27 @@ const descriptions={
   plates:'12행 · 벽 위치 0.25 / 0.5 / 0.75셀 · CPU 단면 시험',
   agreement:'구체·자동차·비행기 · 기존 외피 8셀 · 1,600회 · 기준 CPU, 실측 WebGPU',
   sphere:'Re 30 · 기존 외피 · 8 / 12셀 · 270°와 90°',
-  dfg:'Re 20 · 10 / 20 / 40셀 · 0.2 m/s · 40셀 격자 판정 · CPU는 수십 분 걸릴 수 있습니다.',
+  dfg:'원통 채널 · Re 20 · 0.2 m/s · 기존 기록을 재현하려면 BGK와 기존 합산을 선택하세요.',
   car:'미러 유무',plane:'지지대 유무',
 };
 
+export function describeStudy(g){
+  return g.reason??[labels[g.consistency],g.detail].filter(Boolean).join(' · ');
+}
+
 export function validationPanel(run,stop,observe) {
   const cases=$('case-id'), engine=$('case-backend'), state=$('validation-state'), out=$('validation-results');
-  let running=false, jobId=0;
+  let running=false, jobId=0, completed=[], partial;
+  const controls=$('dfg-options');
   function notify(kind,r={}) {
     if(kind==='validate' || kind==='reset') jobId++;
     observe({kind,jobId,caseId:cases.value,label:cases.selectedOptions[0].textContent,
       backend:r.applied?.backend ?? engine.value,caseVersion:r.caseVersion,
-      steps:r.steps,status:r.status,metrics:r.metrics,reason:r.reason,message:state.textContent});
+      steps:r.steps,status:r.status,metrics:r.metrics,rows:r.rows,suiteStatus:r.suiteStatus,finestStatus:r.finestStatus,gridSeries:r.gridSeries,reason:r.reason,message:state.textContent});
   }
   function busy(active) {
     running=active;
+    controls.disabled=active;
     $('validate').hidden=active;
     $('stop-validation').hidden=!active;
   }
@@ -32,20 +40,23 @@ export function validationPanel(run,stop,observe) {
     const id=cases.value,parts=['car','plane'].includes(id);
     engine.disabled=parts||id==='plates'||id==='agreement';
     if(engine.disabled) engine.value=id==='plates'?'cpu':'webgpu';
+    setDfgControls(id==='dfg',engine.value==='webgpu');
     $('case-note').textContent=descriptions[id]+(parts?' · Re 30 · 270°와 45° · 16~128셀 · 수 분 소요':'');
     state.textContent='';
     notify('reset');
     out.replaceChildren();
   }
-  cases.onchange=engine.onchange=change;
+  controls.onchange=cases.onchange=engine.onchange=change;
   change();
   $('validate').onclick=()=>{
+    completed=[];
+    partial=undefined;
     busy(true);
     state.dataset.error='false';
     state.textContent='검증 준비 중 · 일반 해석은 검증 종료 후 재개합니다.';
     out.replaceChildren();
     notify('validate');
-    run(cases.value,engine.value);
+    run(cases.value,engine.value,cases.value==='dfg'?dfgOptions(engine.value==='webgpu'):undefined);
   };
   $('stop-validation').onclick=stop;
 
@@ -66,7 +77,14 @@ export function validationPanel(run,stop,observe) {
         if(/^(실패|비교 불가)/.test(v)) td.dataset.error='true';
       }
     }
-    out.append(table);
+    const wrap=document.createElement('div');
+    wrap.className='metrics-wrap';
+    wrap.setAttribute('role','region');
+    wrap.setAttribute('aria-label',headers.slice(0,3).join(' · '));
+    wrap.tabIndex=0;
+    wrap.append(table);
+    out.append(wrap);
+    return body;
   }
   function note(text) {
     const p=document.createElement('p');
@@ -75,10 +93,12 @@ export function validationPanel(run,stop,observe) {
   }
   function display(r) {
     busy(false);
-    state.dataset.error=String(r.status!=='pass');
-    state.textContent=[r.observation?'표본 검사':'검증',labels[r.status],r.reason,
+    if(r.status==='cancelled'&&completed.length)r={...partial,...r,rows:completed,suiteStatus:'cancelled',metrics:[]};
+    state.dataset.error=String((r.suiteStatus??r.status)!=='pass');
+    state.textContent=[r.observation?'표본 검사':'검증',gradeLabel(r),r.reason,r.interrupted?'일시정지 포함 · 시간 비교 제외':'',
       r.applied?.backend,r.caseVersion?'v'+r.caseVersion:'',r.timing?fmt(r.timing.totalMs/1000)+' s':''].filter(Boolean).join(' · ');
     notify(r.status==='cancelled'?'cancel':'validationResult',r);
+    if(r.suiteStatus&&r.rows?.length)return showDfg(r);
     if(!r.metrics?.length) return;
     table(['항목','단위','기준','실측','오차','허용','판정'],r.metrics.map(m=>{
       const error=x=>m.errorKind==='relative'&&Number.isFinite(x)?fmt(x*100)+'%':value(x);
@@ -94,14 +114,76 @@ export function validationPanel(run,stop,observe) {
         r.rows.map(a=>[a.d,a.angle+'°',a.first??'—',a.steps,a.converged?'안정':'미확정',value(a.loads.coefficients?.Cd),
           value(a.loads.coefficients?.Cl),value(a.pressure),value(a.fluxImbalance*100)+'%',labels[a.status]??'—']));
     }
-    if(r.gridStudy) {
-      note('FEATFLOW DFG 2D-1 · 기준해 오차와 공간 수렴은 별도 판정입니다. Cd의 세밀 격자 GCI 목표는 3% 이하입니다.');
-      table(['항목','관측 차수','외삽값','세밀 GCI','점근비','공간 수렴'],Object.entries(r.gridStudy).map(([k,g])=>
-        [k,value(g.p),value(g.extrapolated),g.fine===null?'—':value(g.fine*100)+'%',value(g.ratio),g.reason??labels[g.status]??'관측']));
+  }
+
+  function showDfg(r){
+    const opts=r.applied;
+    const solver=opts?.solver;
+    if(solver)note([solver.lattice.toUpperCase(),solver.collision.toUpperCase(),
+      solver.collision==='trt'?'Λ '+solver.lambda:null,solver.wallRule,solver.inletRule,solver.probeRule,
+      'U '+solver.uLat,opts.backend==='cpu'?solver.storage:solver.accumulation,opts.repeats+'회',
+      '판정 '+opts.profile+' v'+opts.criteriaVersion].filter(Boolean).join(' · '));
+    const button=document.createElement('button');
+    button.className='jump';
+    button.textContent='첫 실패 항목으로 이동';
+    button.hidden=true;
+    out.append(button);
+    if(solver){
+      const save=document.createElement('button');
+      save.textContent='측정값 저장 (JSON)';
+      save.className='jump';
+      save.onclick=()=>{
+        const link=document.createElement('a');
+        link.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));
+        link.download='dfg-'+solver.lattice+'-'+solver.collision+'.json';
+        link.click();
+        setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+      };
+      out.append(save);
+    }
+    table(['셀/D','최초 수렴','종료','T*','하중','Cd','Cl','Δp (Pa)','유량 차이','기존 기준','판정','사유'],
+      r.rows.map(a=>[a.d,a.first??'—',a.steps??'—',value(a.timeD),a.converged?'안정':'미확정',
+        value(a.loads?.coefficients?.Cd),value(a.loads?.coefficients?.Cl),value(a.pressure),
+        Number.isFinite(a.fluxImbalance)?value(a.fluxImbalance*100)+'%p':'—',labels[a.legacyStatus]??'—',labels[a.status],a.reason??'']));
+    if(opts?.stopT)note('기존 기준은 같은 종료 시각의 마지막 3구간 하중과 마지막 압력·유량으로 판정합니다. 선택한 판정은 10구간을 검사합니다.');
+    const metrics=r.rows.flatMap(a=>a.metrics.map(m=>({...m,id:a.d+'셀 '+m.id})));
+    if(metrics.length){
+      const body=table(['항목','단위','기준','실측','오차','허용','판정'],metrics.map(m=>{
+        const error=x=>m.errorKind==='relative'&&Number.isFinite(x)?fmt(x*100)+'%':value(x);
+        return [m.id,m.unit,value(m.reference),value(m.value),error(m.error),error(m.tolerance),
+          [labels[m.status],m.reason].filter(Boolean).join(' · ')];
+      }));
+      const target=body.querySelector('[data-error=true]')?.parentElement;
+      if(target){
+        button.hidden=false;
+        target.tabIndex=-1;
+        button.onclick=()=>{target.focus();target.scrollIntoView({block:'center'});};
+      }
+    }
+    const windows=r.rows.filter(a=>a.window?.stats);
+    if(windows.length){
+      note('마지막 10구간의 시간 안정성입니다. 압력은 각 구간 끝에서 읽습니다.');
+      table(['셀/D','구간','최대 잔차','Cl 표준편차','Cl 범위','Δp 범위','압력 마지막 값','독립 출구 잔차'],
+        windows.map(a=>[a.d,a.window.startStep+'~'+a.window.endStep,value(a.window.maxResidual),value(a.window.stats.Cl.sd),
+          value(a.window.stats.Cl.span),value(a.window.stats.pressure.span),value(a.pressures?.[a.applied?.probeRule]),value(a.faceResidual)]));
+    }
+    const groups=Object.entries(r.gridSeries??{}).flatMap(([k,items])=>items.map(g=>[k,g.grids.join(' → '),
+      value(g.p),value(g.extrapolated),g.fine===null?'—':value(100*g.fine)+'%',value(g.absolute),describeStudy(g)]));
+    if(groups.length){
+      note('공간 수렴은 기준해와 따로 판정합니다. 공통 시각에서 4개 이상 연속 격자를 3회 반복해야 연속 판정이 가능합니다.');
+      table(['항목','격자','관측 차수','외삽값','세밀 GCI','절대 추정폭','연속 판정'],groups);
+    }
+    if(r.gridStudy?.Cd&&opts?.stopT===undefined){
+      note('기존 종료 시각별 Cd GCI '+(r.gridStudy.Cd.reason??(value(r.gridStudy.Cd.fine*100)+'%'))+' · 진단 전용');
     }
   }
   function progress(r) {
-    state.textContent=['검증 중',r.label,r.angle!=null?r.angle+'°':'',r.d||r.depth?(r.d||r.depth)+'셀':'',
+    if(r.completed){
+      completed.push(r.completed);
+      partial={caseId:r.caseId,caseVersion:r.applied.caseVersion,schemaVersion:r.applied.schemaVersion,
+        requested:r.applied,applied:r.applied,gridSeries:r.gridSeries};
+    }
+    state.textContent=['검증 중',r.run&&r.run+'회차',r.label,r.angle!=null?r.angle+'°':'',r.d||r.depth?(r.d||r.depth)+'셀':'',
       r.maxSteps?r.steps+' / '+r.maxSteps:''].filter(Boolean).join(' · ');
     notify('validationProgress',r);
   }

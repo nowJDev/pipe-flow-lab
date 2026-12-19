@@ -1,4 +1,5 @@
 // 실제 반사 분포로 벽 운동량과 모델 기준 모멘트를 적분하고 동기 구간별로 평균한다.
+import { wallLink, returning } from './wall.js';
 import { directions, opposite } from './lbm.js';
 
 const cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a];
@@ -9,13 +10,14 @@ export function loadPlan(grid,origin,gpu=false) {
   const {size,nx,ny,boundary:b,solid,basis,world,active}=grid;
   const addr=(k,i)=>gpu?i*size+k:19*k+i;
   const rows=[];
+  const extended=grid.solver?.wallRule==='quadratic';
+  const stride=extended?11:9;
   function link(k,i,q,geom) {
     if(active && !active[k]) return;
     const dir=directions[i], [x,y,z]=dir;
-    const back=k-x-nx*(y+(grid.channel?0:ny*z));
     const point=world(k%nx+geom*x,Math.floor(k/nx)%ny+geom*y,Math.floor(k/(nx*ny))+geom*z);
     const arm=point.map((v,j)=>v-origin[j]);
-    rows.push(addr(k,i),q<.5?addr(back,i):addr(k,opposite[i]),q<.5?2*q:.5/q,
+    rows.push(...wallLink(grid,k,i,opposite[i],dir,q,addr),
       ...dir,...cross(arm,basis.world(...dir)));
   }
   for(let k=0;k<size;k++) {
@@ -31,15 +33,17 @@ export function loadPlan(grid,origin,gpu=false) {
   const data=gpu?Float32Array.from(rows):Float64Array.from(rows);
   if(gpu) {
     const ids=new Uint32Array(data.buffer);
-    for(let t=0;t<rows.length;t+=9) {ids[t]=rows[t]; ids[t+1]=rows[t+1];}
+    for(let t=0;t<rows.length;t+=stride) {
+      ids[t]=rows[t]; ids[t+1]=rows[t+1];
+      if(extended) ids[t+3]=rows[t+3];
+    }
     return {data};
   }
   const sum=new Float64Array(6);
   function add(input) {
-    for(let t=0;t<data.length;t+=9) {
-      const out=input[data[t]], other=input[data[t+1]];
-      const impulse=out+(other+data[t+2]*(out-other));
-      for(let j=0;j<6;j++) sum[j]+=impulse*data[t+3+j];
+    for(let t=0;t<data.length;t+=stride) {
+      const impulse=input[data[t]]+returning(input,data,t,extended);
+      for(let j=0;j<6;j++) sum[j]+=impulse*data[t+stride-6+j];
     }
   }
   return {data,add,take(){const result=Array.from(sum);sum.fill(0);return result;}};

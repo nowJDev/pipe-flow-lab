@@ -61,7 +61,7 @@ export function mount(host, tab) {
         lastCheck = check;
         liveChart?.();
         live.replaceChildren();
-        if (check?.metrics?.length) liveChart = mountChart(live, validationData(check));
+        if (check?.metrics?.length || check?.suiteStatus && check.rows?.some(row => row.metrics.length)) liveChart = mountChart(live, validationData(check));
         else live.append(el('h4','이번 검증'), el('p', check?.message || '위의 표준 유동 검증에서 사례를 선택해 실행하세요.'));
       }
     },

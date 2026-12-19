@@ -1,8 +1,16 @@
 // 길이 방향이 균일한 평판 채널을 한 단면으로 축약하고 일정한 압력 구배를 체적력으로 준다.
-import { reflect, directions, weights, opposite } from './lbm.js';
+import { returning, stencil } from './wall.js';
+import { directions, weights, opposite, collisionStep } from './lbm.js';
 
-export function channel(q,wall=q) {
+import { collisionRates } from './conditions.js';
+
+export function channel(q,wall=q,solver={}) {
   const force=1e-5, height=11+2*q, nu=.1, omega=1/(.5+3*nu);
+  const extended=solver.wallRule==='quadratic';
+  const plan=stencil(wall,0,1,2,3,solver.wallRule);
+  const rates=collisionRates(solver,1/omega);
+  const collide=collisionStep(rates);
+  const delta=new Float64Array(19), change=new Float64Array(19);
   let field=Array.from({length:12},()=>weights.slice());
   let u,load,body;
   for(let t=0;t<2400;t++) {
@@ -13,7 +21,7 @@ export function channel(q,wall=q) {
         const row=field[y-dy];
         const j=opposite[i];
         if(row) return row[i];
-        const back=reflect(wall,field[y][j],field[y][i],field[y+dy][j]);
+        const back=returning([field[y][j],field[y+dy][j],field[y+2*dy][j],field[y][i]],plan,0,extended);
         load+=(field[y][j]+back)*directions[j][0];
         return back;
       });
@@ -21,6 +29,20 @@ export function channel(q,wall=q) {
       body+=force*r;
       const v=f.reduce((a,b,i)=>a+b*directions[i][0],0)/r;
       u.push(v+force/2);
+      if(rates.collision!=='bgk'){
+        const row=[];
+        for(let i=0;i<19;i++) {
+          const a=3*directions[i][0];
+          delta[i]=weights[i]*r*(1+a*v+(.5*a*a-1.5)*v*v)-f[i];
+        }
+        collide(delta,change);
+        for(let i=0;i<19;i++){
+          const a=3*directions[i][0];
+          row.push(f[i]+change[i]+weights[i]*r*force*(a+(.5*a*a-1.5)*(2*v+force)));
+        }
+        next.push(row);
+        continue;
+      }
       next.push(f.map((value,i)=>{
         const a=3*directions[i][0];
         const eq=x=>weights[i]*r*(1+a*x+(.5*a*a-1.5)*x*x);

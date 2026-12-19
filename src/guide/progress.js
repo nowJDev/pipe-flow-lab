@@ -8,6 +8,12 @@ export function accept(state, event) {
   if (channel==='liquid' && old?.jobId===jobId && event.step<old.step) return false;
   if (channel === 'flow' && kind !== 'start') {
     if (!old || jobId !== old.jobId || old.cancelled || old.error) return false;
+    const epoch=event.planEpoch??old.planEpoch??0;
+    if(epoch<(old.planEpoch??0))return false;
+    if(epoch>(old.planEpoch??0)){
+      if(kind!=='selected')return false;
+      Object.assign(old,{steps:0,loads:null,cp:null,preview:false});
+    }
     if (event.steps < old.steps) return false;
     Object.assign(old,event);
     if (kind === 'measuring') old.measuring = true;

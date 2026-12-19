@@ -43,7 +43,8 @@ function patch(parent,origin,extent) {
     ghosts:Uint32Array.from(ghosts), faces:Int32Array.from(faces), covered:Uint32Array.from(covered)});
 }
 
-export function planBlocks(root,parts,maxD) {
+export function planBlocks(root,parts,maxD,{budget=768*2**20,focus}={}) {
+  if(root.D!==16||![16,32,64,128,256].includes(maxD)) throw new RangeError('국소 격자 단계 오류');
   const lo=[Infinity,Infinity,Infinity], hi=lo.map(v=>-v);
   // 항상 선택 부품 전체의 합집합을 쓴다. 같은 풍향의 비교 실험에서 배치가 유지된다.
   for(const {geometry} of parts) {
@@ -61,9 +62,18 @@ export function planBlocks(root,parts,maxD) {
     // 벽 뒤쪽 이웃·표면 표본·다음 레벨 복사 영역이 닿지 않도록 여유를 둔다.
     const a=lo.map(v=>Math.floor((v*d-5)/2)*2);
     const b=hi.map((v,i)=>a[i]+Math.ceil((v*d+5-a[i]+(i===0 && d===maxD ? d*.08:0))/8)*8);
+    // 부품을 켜고 끈 대조 쌍은 두 예비 마스크의 합집합을 먼저 구한 뒤 한 번만 정렬한다.
+    const masks=(Array.isArray(focus)?focus:[focus]).filter(m=>m?.d===d && m.selected);
+    if(masks.length) for(let i=0;i<3;i++) {
+      a[i]=Math.min(a[i],...masks.map(m=>m.lo[i]));
+      b[i]=a[i]+8*Math.ceil((Math.max(b[i],...masks.map(m=>m.hi[i]))-a[i])/8);
+    }
     boxes.unshift({d,a,b});
     a.forEach((v,i)=>{lo[i]=v/d;hi[i]=b[i]/d;});
   }
+  // 교점 목록을 만들기 전에 호스트 지도와 작업 배열의 임시 할당도 제한한다.
+  const hostSlots=boxes.reduce((sum,{a,b})=>sum+b.reduce((n,x,i)=>n*(x-a[i]+4),1),root.size);
+  if(92*hostSlots>budget) throw Error('국소 격자 호스트 메모리 예산 초과');
   root.active=new Uint8Array(root.size).fill(1);
   root.hidden=new Uint8Array(root.size);
   root.activeCells=root.size;

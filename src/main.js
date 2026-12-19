@@ -2,6 +2,7 @@
 import './styles.css';
 import { nextTab } from './simulation/liquid/vessels.js';
 import { createGuide } from './guide/index.js';
+import { gridSummary } from './dfg-controls.js';
 import { validationPanel } from './validation-panel.js';
 import { engineering, fmt } from './engineering.js';
 import { createFlowView, createPipeView } from './scenes.js';
@@ -331,14 +332,14 @@ function createFlow() {
   const backend = $('backend'), resolution = $('resolution'), finish = $('finish');
   const labels = { cpu: 'CPU', basic: '기본', medium: '중간', high: '고급', veryHigh: '매우 높음' };
   const geometry = $('geometry'), parts = $('parts'), meshNote = $('mesh-note');
-  let resumeFlow=false;
-  const validation=validationPanel((caseId,engine)=>{
+  let resumeFlow=false,planEpoch=0;
+  const validation=validationPanel((caseId,engine,options)=>{
     resumeFlow=!['converged','limit'].includes(snapshot?.status);
     if (resumeFlow) report('cancel', { cp:null, loads:null, appliedConditions:null });
     worker?.postMessage({type:'cancel',jobId});
     jobId++;
     if(resumeFlow) $('flow-status').textContent='검증 중 · 일반 해석 대기';
-    submit({type:'validate',caseId,backend:engine,jobId,visible:visible(panel)});
+    submit({type:'validate',caseId,options,backend:engine,jobId,visible:visible(panel)});
   },()=>finishValidation({status:'cancelled'}), event => guide.update({channel:'check', ...event}));
 
   function finishValidation(result) {
@@ -407,6 +408,7 @@ function createFlow() {
     const cpu = backend.value === 'cpu';
     const local = !parts.hidden && $('grid').value!=='uniform';
     $('grid').disabled = cpu || Boolean(blocked);
+    $('sparse-label').hidden=!local||cpu||Boolean(blocked);
     resolution.disabled = local && !cpu && !blocked;
     $('measure').disabled = cpu;
     for (const option of resolution.options) {
@@ -456,10 +458,22 @@ function createFlow() {
       $('flow-status').textContent = '성능 측정 중 · ' + (data.stage === 'cpu' ? 'CPU' : 'WebGPU ' + labels[data.stage]);
       return;
     }
+    if ((data.planEpoch??0)<planEpoch) return;
     if (data.type === 'selected') {
+      if((data.planEpoch??0)>planEpoch) {
+        planEpoch=data.planEpoch;
+        snapshot=null;
+        $('progress').value=0;
+        $('coverage').textContent='—';
+        $('elapsed').textContent='';
+        $('quality').textContent='새 격자 계산 중';
+        view.update(null);
+        loads.clear();
+      }
       describe(data);
+      showEvidence(data);
       const { geometryKey, appliedConditions, backend, appliedGrid, maxD, blockCounts, fluxVariant, reason, maxSteps } = data;
-      report('selected', { geometryKey, appliedConditions, backend, appliedGrid, maxD,
+      report('selected', { planEpoch, geometryKey, appliedConditions, backend, appliedGrid, maxD,
         blockCounts, fluxVariant, reason, maxSteps, stage:'initializing', steps:0 });
       loads.selected(data.appliedConditions);
       $('condition').textContent='· Re '+fmt(data.appliedConditions.reD)+' · '+angle+'° 유입';
@@ -482,7 +496,7 @@ function createFlow() {
         || data.surfaceValid.length!==vertices || data.lineOffsets.at(-1)*3>data.linePositions.length)) return;
     if (data.steps < $('progress').value) return;
     loads.render(data);
-    report(data.type, { stage:data.status ?? data.stage, steps:data.steps, residual:data.residual,
+    report(data.type, { planEpoch,stage:data.status ?? data.stage, steps:data.steps, residual:data.residual,
       loads:data.loads });
     $('elapsed').textContent = (data.elapsedMs / 1000).toFixed(2) + ' s';
     $('progress').max = data.status === 'converged' ? data.steps : data.maxSteps;
@@ -499,6 +513,7 @@ function createFlow() {
       worker.postMessage({ type: 'recycle', jobId, arrays }, Object.values(arrays).map(v => v.buffer));
     }
     $('flow-status').textContent = { initializing: '유동 초기화 중', running: '계산 중', converged: '수렴', limit: '미수렴 미리보기' }[data.status];
+    showEvidence(data.diagnostics);
     const { coverage, thin, saturated } = data.diagnostics;
     $('coverage').textContent = (100 * coverage).toFixed(1) + '%';
     $('coverage').title = '전체 ' + data.diagnostics.total + ' · 내부 ' + data.diagnostics.buried
@@ -508,6 +523,12 @@ function createFlow() {
       + '% · 색 포화 ' + saturated;
   }
 
+  function showEvidence(info){
+    const box=$('grid-evidence');
+    box.textContent=info?.counts?gridSummary(info):'';
+    box.hidden=!box.textContent;
+  }
+
   function start(deg, force = false, remeasure = false, recovery = '') {
     const id = $('model').value;
     if (!force && id === modelId && angle === deg) return;
@@ -515,6 +536,8 @@ function createFlow() {
     worker?.postMessage({ type: 'cancel', jobId });
     jobId++;
     angle = deg;
+    planEpoch=0;
+    showEvidence(null);
     report('start', { modelId:id, angle, requestedBackend:backend.value, recovery });
     snapshot = null;
     loads.clear();
@@ -557,7 +580,9 @@ function createFlow() {
     submit({ type: 'start', jobId, conditions:loads.input, modelId, airFromDeg: angle, visible: visible(panel),
         requestedGeometry:detail?'detail':'standard', enabledParts:selectedParts(),
         requestedBackend: backend.value, requestedGrid:local?'local':'uniform',
-        maxD:local?Number($('grid').value):undefined, requestedQuality:local?'high':resolution.value, cachedProfile: profile,
+        gridPolicy:local&&$('grid').value==='adaptive'?'adaptive':'fixed',
+        sparse:local&&$('sparse').checked,
+        maxD:local?($('grid').value==='adaptive'?128:Number($('grid').value)):undefined, requestedQuality:local?'high':resolution.value, cachedProfile: profile,
         remeasure, recovery: Boolean(blocked) });
   }
 
@@ -574,7 +599,7 @@ function createFlow() {
     if (blocked && backend.value === 'webgpu') retry();
     else start(angle, true);
   };
-  $('grid').onchange = parts.onchange = geometry.onchange = resolution.onchange = () => start(angle, true);
+  $('sparse').onchange = $('grid').onchange = parts.onchange = geometry.onchange = resolution.onchange = () => start(angle, true);
   finish.onchange = () => {
     view.paint(finish.value === 'paint');
     sync();

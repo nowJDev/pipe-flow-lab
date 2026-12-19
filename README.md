@@ -117,14 +117,15 @@ npm run build
 | --- | --- | --- |
 | 배관 온도 | 20 → 50 → 80 → 50 → 20 °C | [기본 전체 확산, 양 끝과 중간 두 지점 및 열원](docs/usage.md#브라우저-실측) |
 | 설비 주변 유동 | 14개 조건 모두 수렴 | [기존 외피 7종 × 270°·45°, WebGPU 고급 격자](docs/usage.md#브라우저-실측) |
+| DFG 원통 검증 | 10셀 양력 절대 오차 0.003853 → 0.001318 | [TRT와 보상 합산, 10·20·40셀 기존 기준 통과](docs/flow-detail/results-08-20.md) |
 | 실제 6초 급수 | 5 mm에서 261 mL, 4 mm에서 192.384 mL | [WebGPU 상주, 50 mL/s, 각 5회 중앙값](docs/liquid/results-34-45.md) |
 
-**해석 범위.** 배관의 압력은 분포 예제입니다. 공력 하중은 정지 물체, 20 ≤ Re ≤ 30, Ma < 0.1 범위의 연구용 계산입니다. [기준 사례 검증](docs/flow-detail/engineering-results.md)에는 미달 항목이 있어 실제 차량과 항공기 성능 예측에 사용할 수 없습니다. 급수량은 생성된 물 전체를 집계합니다. 실제 6초에 300 mL를 생성하는 목표는 아직 달성하지 못했습니다.
+**해석 범위.** 배관의 압력은 분포 예제입니다. 공력 하중은 정지 물체, 20 ≤ Re ≤ 30, Ma < 0.1 범위의 연구용 계산입니다. [원통의 강화 기준과 자동차 표면의 격자 차이 목표](docs/flow-detail/results-08-20.md)에 미달해 실제 차량과 항공기 성능 예측에 사용할 수 없습니다. 급수량은 생성된 물 전체를 집계합니다. 실제 6초에 300 mL를 생성하는 목표는 아직 달성하지 못했습니다.
 
 ## 기술 문서
 
 - [상세 사용 가이드와 과거 측정표](docs/usage.md) · [앱 내 알고리즘 해설](docs/algorithm-guide/README.md)
 - [수치 알고리즘과 경계조건](docs/simulation-algorithms.md) · [개발 상세 설계](docs/simulation-design.md)
-- [설비 형상과 공력 해석 1~7단계](docs/flow-detail/README.md) · [액체 유동 1~45단계](docs/liquid/README.md)
+- [설비 형상과 공력 해석 1~20단계](docs/flow-detail/README.md) · [액체 유동 1~45단계](docs/liquid/README.md)
 
 다음 검증 과제는 [격자에 따른 공력 하중 변화](docs/flow-detail/engineering-results.md)와 [급수 속도 및 부피 오차](docs/liquid/validation-34-45.md)입니다.

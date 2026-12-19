@@ -52,13 +52,22 @@ export function metricRow(m) {
     [labels[m.status], m.reason].filter(Boolean).join(' · ')];
 }
 
+export function gradeLabel(check) {
+  return check.suiteStatus ? ['전체 '+labels[check.suiteStatus],check.finestStatus&&'최세밀 '+labels[check.finestStatus]].filter(Boolean).join(' · ')
+    : labels[check.status];
+}
+
 export function validationData(check) {
+  const metrics=check.suiteStatus&&check.rows?.length
+    ? check.rows.flatMap(row=>row.metrics.map(m=>({...m,id:row.d+'셀 '+m.id}))) : check.metrics;
+  const studies=Object.entries(check.gridSeries??{}).flatMap(([id,groups])=>groups.map(g=>
+    id+' '+g.grids.join('/')+'셀 · '+(g.reason??('GCI '+number(g.fine*100)+'% · 연속 판정 '+labels[g.consistency]))));
   return {
     kind: 'current', source: check.caseId, revision: check.caseVersion,
-    setup: [check.label, check.backend, labels[check.status], check.reason].filter(Boolean).join(' · '),
+    setup: [check.label, check.backend, gradeLabel(check), check.reason].filter(Boolean).join(' · '),
     headers: [...errors.headers.slice(0,6), '단위', '판정'],
-    rows: check.metrics.map(metricRow),
-    normalized: check.metrics.map(m => m.status === 'incomparable' ? null : ratio(m.error, m.tolerance)),
-    note: '100%는 허용선입니다. 허용값이 0이거나 비교할 수 없는 항목은 표에서 확인하세요. 개별 항목과 전체 판정은 다를 수 있습니다.',
+    rows: metrics.map(metricRow),
+    normalized: metrics.map(m => m.status === 'incomparable' ? null : ratio(m.error, m.tolerance)),
+    note: [...studies,'100%는 허용선입니다. 허용값이 0이거나 비교할 수 없는 항목은 표에서 확인하세요. 개별 항목과 전체 판정은 다를 수 있습니다.'].join(' / '),
   };
 }

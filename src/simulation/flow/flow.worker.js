@@ -2,6 +2,7 @@
 import { runValidation } from '../../../scripts/validate-flow.js';
 import { resolveConditions } from './conditions.js';
 import { loadMonitor } from './loads.js';
+import { inspectShape, flowRefinement, compareResolution, sampleResolution, schedule, comparisonStep } from './adaptive.js';
 import { planBlocks } from './blocks.js';
 import { multigrid } from './multigrid.js';
 import { domain } from './domain.js';
@@ -21,7 +22,7 @@ const yieldTask = () => new Promise(resolve => {
 let current, gpu, queue = Promise.resolve();
 const cancelled = Symbol('취소');
 const send = (job, type, payload) => {
-  if (job === current) postMessage({ jobId: job.jobId, type, ...payload });
+  if (job === current) postMessage({ jobId: job.jobId, planEpoch:job.planEpoch??0, type, ...payload });
 };
 
 async function ready(job) {
@@ -146,8 +147,11 @@ async function createGrid(job, D, active=job) {
   return cached.grid;
 }
 
+const wantsLoads=job=>job.conditions?.mode==='physical'||Boolean(job.conditions?.requestLoads);
+
 function configure(job,config,grids) {
-  config.conditions=resolveConditions(job.conditions,grids.map(g=>g.D),job.airFromDeg);
+  const input=job.comparing && !wantsLoads(job)?{areaOverD2:1,momentLengthOverD:1,requestLoads:true}:job.conditions;
+  config.conditions=resolveConditions(input,grids.map(g=>g.D),job.airFromDeg);
   const b=grids.at(-1).boundary;
   if(job.omitted || (b && Object.values(b.hitsById).some(n=>!n)))
     config.loadError='요청한 형상의 일부 벽 교점이 없습니다. 해상도 또는 부품을 변경하세요.';
@@ -156,28 +160,57 @@ function configure(job,config,grids) {
 
 async function prepare(job, choice) {
   if (job.requestedGrid==='local' && choice.target!=='cpu') {
-
     const tick=async()=>{await yieldTask(); await ready(job);};
     const {modelId:id,airFromDeg:deg,enabledParts}=job;
     const key=geometryKey(id,enabledParts);
     if (cached?.key!==key) cached={key,tree:meshIndex(buildParts(id,enabledParts))};
     const envelope=buildParts(id);
-    for (let maxD=job.maxD;maxD>=64;maxD/=2) {
+    for (const maxD of job.candidates) {
+      if(job.comparing && maxD<job.nextD) continue;
       await tick();
-      const grids=planBlocks(domain(null,deg,16),envelope,maxD);
-      await tick();
-      buildBoundary(cached.tree,grids.at(-1));
-      await tick();
-      const config=configure(job,settings('high'),grids);
       try {
-        const sim=await multigrid(gpu,grids,config,tick);
-        if (gpu.exchangeFailure) choice.reason=[choice.reason,gpu.exchangeFailure].filter(Boolean).join(' / ');
+        const grids=planBlocks(domain(null,deg,16),envelope,maxD,{focus:job.focus});
+        await tick();
+        buildBoundary(cached.tree,grids.at(-1));
+        await tick();
+        const shape=inspectShape(grids.at(-1));
+        job.history.push(shape);
+        if(job.comparing && maxD<job.maxD && (shape.missing.length || shape.low.length)) {
+          job.planEpoch++;
+          continue;
+        }
+        const config=configure(job,settings('high'),grids);
+        config.sparse=Boolean(job.sparse);
+        let sim;
+        try {
+          sim=maxD===16 ? await gpuLattice(gpu,grids[0],config) : await multigrid(gpu,grids,config,tick);
+        } catch(error) {
+          if(!config.sparse || gpu.failed || maxD===16 || error===cancelled || error instanceof NumericError) throw error;
+          config.sparse=false;
+          choice.reason=[choice.reason,'희소 격자 준비 실패 · 조밀 경로 적용'].filter(Boolean).join(' / ');
+          sim=await multigrid(gpu,grids,config,tick);
+        }
+        if (gpu.exchangeFailure) choice.reason=[choice.reason,'특화 셰이더 준비 실패 · 기준 경로 적용'].filter(Boolean).join(' / ');
         return {sim,config,quality:'high',backend:'webgpu'};
       } catch(error) {
         if (error===cancelled || error instanceof NumericError || error.message.includes('교점')) throw error;
         choice.reason=[choice.reason,'국소 '+maxD+'셀 준비 실패 · '+error.message].filter(Boolean).join(' / ');
         choice.invalidate=true;
         choice.profile=undefined;
+        job.planEpoch++;
+        if(job.comparing && job.focus?.selected && job.focus.d===maxD) {
+          job.focus={...job.focus,selected:0,skipped:true};
+          return prepare(job,choice);
+        }
+        if(job.comparing) {
+          // 더 큰 후보는 같은 예산에서 준비할 수 없다. 마지막 유효 격자를 다시 계산한다.
+          job.comparing=false;
+          if(job.previous && !gpu.failed) {
+            job.candidates=[job.previous.d];
+            return prepare(job,choice);
+          }
+          break;
+        }
       }
     }
   }
@@ -211,20 +244,42 @@ async function solve(job) {
   resolveConditions(job.conditions);
   const choice = await select(job);
   await ready(job);
+  job.planEpoch=0;
+  job.history=[];
+  if(job.requestedGrid==='local' && choice.target!=='cpu') {
+    job.candidates=schedule(job.gridPolicy,job.maxD);
+    job.comparing=job.gridPolicy==='adaptive';
+    job.nextD=16;
+  }
+  while(await solvePlan(job,choice)) {
+    job.planEpoch++;
+    job.pool.length=0;
+    await yieldTask();
+    await ready(job);
+  }
+}
+
+async function solvePlan(job,choice) {
   const { sim, config, quality, backend } = await prepare(job, choice);
   try {
     await ready(job);
     const { nx, ny, nz } = sim.grid;
-    const { maxSteps, ramp, period, D } = config;
+    const { ramp, period, D } = config;
+    const compare=job.comparing && !config.loadError;
+    const maxSteps=compare?comparisonStep:config.maxSteps;
+    const showLoads=wantsLoads(job);
+    const appliedConditions=showLoads?config.conditions:{...config.conditions,requestLoads:false};
     const { reason, profile, unavailable, invalidate } = choice;
     const finest=sim.levels?.at(-1) ?? sim;
     const b = finest.grid.boundary;
     const enabled = b ? job.enabledParts : undefined;
     const key = geometryKey(job.modelId,enabled);
     const unresolvedParts = job.omitted ?? enabled?.filter(id=>!b.counts[id]) ?? [];
-    const detail = { appliedConditions:config.conditions,geometryKey:key, fluxVariant:sim.fluxVariant, appliedGeometry:b?'detail':'standard', appliedGrid:sim.levels?'local':'uniform',
+    const detail = { sparse:Boolean(sim.sparse), denseBytes:sim.denseBytes??sim.allocatedBytes,
+      flowRefinement:job.focus,lowSampleIds:b?inspectShape(finest.grid).low:[],planHistory:job.history,
+      appliedConditions,geometryKey:key, fluxVariant:sim.fluxVariant, appliedGeometry:b?'detail':'standard', appliedGrid:sim.levels?'local':'uniform',
       minD:D, maxD:finest.grid.D, activeCells:sim.activeCells ?? sim.grid.size,
-      blockCounts:sim.levels?.map(({grid:g})=>({D:g.D,allocated:g.size,active:g.activeCells})), allocatedBytes:sim.allocatedBytes,
+      blockCounts:sim.levels?.map(({grid:g,packedSize})=>({D:g.D,allocated:packedSize??g.size,active:g.activeCells})), allocatedBytes:sim.allocatedBytes,
       unresolvedParts, unresolvedIds:b && Object.keys(b.hitsById).filter(id=>!b.hitsById[id]),
       counts:b?.counts, hitsById:b?.hitsById,
       boundaryLinks:b?.q.length, fallbackLinks:b?.fallback, fallbackByPart:b?.fallbackByPart };
@@ -265,8 +320,8 @@ async function solve(job) {
         loads=monitor?.record(steps,sim.takeLoads?.(),passes>=3);
       }
       const converged=passes>=3 && (!monitor || config.loadError || loads?.state==='stable');
-      const done = converged || steps === maxSteps;
-      const status = steps < ramp ? 'initializing' : converged ? 'converged' : done ? 'limit' : 'running';
+      const done = steps===maxSteps || (!compare && converged);
+      let status = steps < ramp ? 'initializing' : done && converged ? 'converged' : done ? 'limit' : 'running';
       if(done && sim.advance && steps!==preview && steps!==maxSteps) {
         try { await sim.readField(); }
         catch(error) {
@@ -279,17 +334,36 @@ async function solve(job) {
         await ready(job);
       }
       if (steps === preview || done) {
+        if(compare && job.sparse && !job.focus && sim.levels && steps>=ramp && !done) {
+          job.focus=flowRefinement(finest);
+          detail.flowRefinement=job.focus;
+          if(job.focus.selected) {
+            job.nextD=finest.grid.D;
+            return true;
+          }
+        }
         preview = (Math.floor(steps / (20*D)) + 1) * 20*D;
         const pool = job.pool.pop();
         const { Cp, surfaceValid, diagnostics } = surface(sim, geometry, pool);
         const { linePositions, lineOffsets } = streamlines(sim, pool);
         elapsedMs += now() - stamp;
-        postMessage({ type: 'flowSnapshot', jobId: job.jobId, status, steps, maxSteps, elapsedMs, loads, firstConvergence,
+        let refine=false;
+        if(done && compare) {
+          const sample=sampleResolution(sim,Cp,surfaceValid,loads,steps);
+          detail.accuracy=compareResolution(job.previous,sample);
+          job.previous=sample;
+          job.nextD=sample.d*2;
+          refine=!detail.accuracy.pass && sample.d<job.maxD;
+          if(refine) status='running';
+        }
+        postMessage({ type: 'flowSnapshot', jobId: job.jobId, planEpoch:job.planEpoch,
+          status, steps, maxSteps, elapsedMs, loads:showLoads?loads:undefined, firstConvergence,
           Cp, surfaceValid, linePositions, lineOffsets, geometryKey:key, diagnostics:{...diagnostics,...detail,interfaceFluxError:sim.interfaceFluxError}, ...check },
         [Cp.buffer, surfaceValid.buffer, linePositions.buffer, lineOffsets.buffer]);
+        if(refine) return true;
       } else if (inspect) {
         elapsedMs += now() - stamp;
-        send(job, 'progress', { stage: status, steps, maxSteps, elapsedMs, loads, firstConvergence, ...check });
+        send(job, 'progress', { stage: status, steps, maxSteps, elapsedMs, loads:showLoads?loads:undefined, firstConvergence, ...check });
       }
       if (done) return;
       await yieldTask();
@@ -305,13 +379,13 @@ async function validate(job) {
   const [result]=await runValidation([job.caseId],job.backend,async info=>{
     await yieldTask();
     await ready(job);
-    if(now()-last>=100) {
+    if(info.completed||now()-last>=100) {
       send(job,'validationProgress',info);
       last=now();
     }
-  });
+  },job.options);
   await ready(job);
-  send(job,'validationResult',result);
+  send(job,'validationResult',{...result,interrupted:!!job.interrupted});
 }
 
 self.onmessage = ({ data }) => {

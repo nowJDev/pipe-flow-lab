@@ -1,7 +1,21 @@
 // CPU와 같은 방향표를 펼쳐 각 셀에서 이동·충돌과 인접 입출구 외삽을 수행한다.
-import { directions, weights } from './lbm.js';
+import { momentShader } from './moments.js';
+import { directions, weights, opposite } from './lbm.js';
 
-export const wgsl = `
+function collisionSource(rates) {
+  if(rates.collision==='bgk') return {prefix:'',delta:i=>`p.omega*(e-f${i})`};
+  const prefix=directions.map((d,i)=>`let d${i}=eq(${weights[i]},vec3f(${d}),vec4f(r,u))-f${i};`).join('\n');
+  if(rates.collision==='mrt') {
+    const {code,delta}=momentShader(directions,weights,rates);
+    return {prefix:prefix+'\n'+code,delta};
+  }
+  return {prefix,delta:i=>i===0?'p.omega*d0':
+    `(.5*p.omega*(d${i}+d${opposite[i]})+.5*${rates.odd}f*(d${i}-d${opposite[i]}))`};
+}
+
+export function flowShader(rates,extended=false,face=false) {
+  const collision=collisionSource(rates);
+  return `
 struct Params { inflow:f32, du:f32, omega:f32, nx:u32, size:u32, ny:u32, localGrid:u32, channel:u32 };
 @group(0) @binding(0) var<storage,read> fin:array<f32>;
 @group(0) @binding(1) var<storage,read_write> fout:array<f32>;
@@ -19,7 +33,7 @@ fn population(base:u32, i:u32, regular:u32)->f32 {
  if(idx<0x80000000u){return fin[idx];}
  let j=idx&0x7fffffffu;
  let b=fin[link[j+1u]];
- return b+bitcast<f32>(link[j+2u])*(fin[link[j]]-b);
+ return b+bitcast<f32>(link[j+2u])*(fin[link[j]]-b)${extended?'+bitcast<f32>(link[j+4u])*(fin[link[j+3u]]-b)':''};
 }
 @compute @workgroup_size(128)
 fn main(@builtin(global_invocation_id) id:vec3u) {
@@ -45,10 +59,12 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
    if(p.channel==1u && x==1u){
      let y=(f32(k/p.nx)+.5)/f32(p.ny);
      hb.y=p.inflow*6.*y*(1.-y);
+     ${face?'hb.y=2.*hb.y-v.x;':''}
    }
    field[b]=hb;
  }
  let baseEq=1.-1.5*dot(u,u);
+ ${collision.prefix}
  let diff=-1.5*p.du*(2.*u.x+p.du);
  ${directions.map((d,i)=>`{
  let c=vec3f(${d});
@@ -56,7 +72,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
  let s=3.*dot(c,u);
  let ds=3.*c.x*p.du;
  let e=w*r*(baseEq+s+.5*s*s);
- let q=f${i}+p.omega*(e-f${i})+w*r*(diff+ds*(1.+s+.5*ds));
+ let q=f${i}+${collision.delta(i)}+w*r*(diff+ds*(1.+s+.5*ds));
  fout[${i}u*n+k]=q;
  if(edge){fout[${i}u*n+b]=eq(w,c,hb)+q-eq(w,c,h);}
  }`).join('\n')}
@@ -78,3 +94,6 @@ fn outlet(@builtin(global_invocation_id) id:vec3u) {
    fout[a+1u]=eq(w,c,hb)+fout[a]-eq(w,c,h);
  }`).join('\n')}
 }`;
+}
+
+export const wgsl=flowShader({collision:'bgk'});

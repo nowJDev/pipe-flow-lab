@@ -25,16 +25,20 @@ function fluxTerms(variant) {
   const term=`
    let reverse=select(j-1,j+1,(j&1)==1);
    let lateral=dot(stride.xyz,c[j])-dn;
-   let a=k+j*stride.w;
-   let b=k+dn+reverse*stride.w;
+   let a=j*stride.w;
+   let b=reverse*stride.w;
+   let s=address(k,child);
+   let t=address(k-lateral,child);
+   let u=address(k+dn,child);
+   let v=address(k+dn+lateral,child);
    var go=0.;
    var back=0.;
    if(child){
-     go=fine[a]+fine[a-lateral];
-     back=fine[b]+fine[b+lateral];
+     go=fine[s+a]+fine[t+a];
+     back=fine[u+b]+fine[v+b];
    }else{
-     go=old[a]+old[a-lateral];
-     back=old[b]+old[b+lateral];
+     go=old[s+a]+old[t+a];
+     back=old[u+b]+old[v+b];
    }
    result+=.5*vec4f(go-back,(go+back)*vec3f(c[j]));
   `;
@@ -49,7 +53,7 @@ function fluxTerms(variant) {
   return 'switch(axis*2+select(0,1,sign<0)){\n'+cases.join('\n')+'\ndefault:{}\n}';
 }
 
-const exchange = variant => `
+const exchange = (variant,sparse) => `
 struct Params {
  parent:vec4i, child:vec4i, origin:vec4i, counts:vec4i, scale:vec4f
 };
@@ -65,6 +69,11 @@ const w=array<f32,19>(${weights.join(',')});
 fn eq(j:i32,r:f32,u:vec3f)->f32{
  let s=3.*dot(vec3f(c[j]),u);
  return w[j]*r*(1.+s+.5*s*s-1.5*dot(u,u));
+}
+fn address(k:i32,child:bool)->i32{
+ ${sparse?`let off=select(p.origin.w,p.counts.w,child);
+ if(off==0){return k;}
+ return ids[off+k];`:'return k;'}
 }
 fn transfer(k:i32,down:bool,halfway:bool){
  let a=p.parent;
@@ -98,12 +107,12 @@ fn transfer(k:i32,down:bool,halfway:bool){
       let idx=src+dot(v,stride);
       if(down){
        let h=select(1.-t,t,v==vec3i(1));
-       let l=idx+j*a.w;
+       let l=address(idx,false)+j*a.w;
        var sample=old[l];
        if(halfway){sample=.5*(sample+next[l]);}
        value+=h.x*h.y*h.z*sample;
       }else{
-       value+=.125*fine[idx+j*b.w];
+       value+=.125*fine[address(idx,true)+j*b.w];
       }
      }
     }
@@ -115,8 +124,8 @@ fn transfer(k:i32,down:bool,halfway:bool){
  let u=m/rho;
  for(var j=0;j<19;j++){
    let e=eq(j,rho,u);
-   if(down){fine[dest+j*b.w]=e+p.scale.x*(f[j]-e);}
-   else{next[dest+j*a.w]=e+p.scale.y*(f[j]-e);}
+   if(down){fine[address(dest,true)+j*b.w]=e+p.scale.x*(f[j]-e);}
+   else{next[address(dest,false)+j*a.w]=e+p.scale.y*(f[j]-e);}
  }
 }
 @compute @workgroup_size(128)
@@ -154,18 +163,19 @@ fn balance(k:i32,second:bool) {
    return;
  }
  let delta=diff[k]-.125*sum;
+ let targetCell=address(coarse,false);
  var actual=vec4f(0.);
  for(var j=0;j<19;j++){
-   let i=coarse+j*p.parent.w;
+   let i=targetCell+j*p.parent.w;
    let v=next[i];
    let d=vec3f(c[j]);
    let adjusted=v+w[j]*(delta.x+3.*dot(d,delta.yzw));
    next[i]=adjusted;
    actual+=(adjusted-v)*vec4f(1.,d);
  }
- let h=field[coarse];
+ let h=field[targetCell];
  let r=h.x+actual.x;
- field[coarse]=vec4f(r,(h.x*h.yzw+actual.yzw)/r);
+ field[targetCell]=vec4f(r,(h.x*h.yzw+actual.yzw)/r);
  let err=delta-actual;
  diff[k]=vec4f(abs(delta.x),length(delta.yzw),abs(err.x),length(err.yzw));
 }
@@ -178,11 +188,11 @@ fn lastFlux(@builtin(global_invocation_id) id:vec3u){
  if(i32(id.x)<p.counts.z){balance(i32(id.x),true);}
 }`;
 
-export async function exchangePipelines(device,variant='specialized') {
+export async function exchangePipelines(device,variant='specialized',sparse=false) {
   // 후보 코드의 오류만 격리한다. 장치 전체의 uncapturederror로 전파하지 않는다.
   device.pushErrorScope('validation');
   try {
-    const result=await compileExchange(device,variant);
+    const result=await compileExchange(device,variant,sparse);
     return result;
   } finally {
     const validation=await device.popErrorScope();
@@ -190,8 +200,8 @@ export async function exchangePipelines(device,variant='specialized') {
   }
 }
 
-async function compileExchange(device,variant) {
-  const module=device.createShaderModule({code:exchange(variant)});
+async function compileExchange(device,variant,sparse) {
+  const module=device.createShaderModule({code:exchange(variant,sparse)});
   const types=['read-only-storage','storage','storage','read-only-storage','storage','storage','uniform'];
   const layout=device.createBindGroupLayout({entries:types.map((type,binding)=>({
     binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}
@@ -204,26 +214,31 @@ async function compileExchange(device,variant) {
   return {layout,pipelines,variant};
 }
 
-export async function selectExchange(context,variant='specialized',build=exchangePipelines) {
+export async function selectExchange(context,variant='specialized',build=exchangePipelines,sparse=false) {
   const cache=context.exchanges ??= new Map();
   if(context.exchangeFailure) variant='reference';
-  if(!cache.has(variant)) {
+  const key=sparse?'sparse/'+variant:variant;
+  if(!cache.has(key)) {
     try {
-      cache.set(variant,await build(context.device,variant));
+      cache.set(key,await build(context.device,variant,sparse));
     } catch(error) {
       if(variant==='reference' || context.failed) throw error;
       context.exchangeFailure='특화 셰이더 준비 실패 · 기준 경로 적용';
-      return selectExchange(context,'reference',build);
+      return selectExchange(context,'reference',build,sparse);
     }
   }
-  return cache.get(variant);
+  return cache.get(key);
 }
 
 export function couple(context,parent,child,allocate) {
   const {device,exchange:{layout,pipelines}}=context;
   const {origin,ghosts,covered,faces}=child.grid;
   const B=GPUBufferUsage;
-  const index=new Int32Array(ghosts.length+covered.length+faces.length);
+  const base=ghosts.length+covered.length+faces.length;
+  const childBase=base+(parent.packed?.map.length??0);
+  const index=new Int32Array(childBase+(child.packed?.map.length??0));
+  if(parent.packed) index.set(parent.packed.map,base);
+  if(child.packed) index.set(child.packed.map,childBase);
   index.set(ghosts);
   index.set(covered,ghosts.length);
   index.set(faces,ghosts.length+covered.length);
@@ -232,8 +247,8 @@ export function couple(context,parent,child,allocate) {
   const bytes=counts[2]*16;
   const diff=allocate(bytes,B.STORAGE|B.COPY_SRC);
   const staging=allocate(bytes,B.MAP_READ|B.COPY_DST);
-  const shape=({nx,ny,size})=>[1,nx,nx*ny,size];
-  const data=new Int32Array([...shape(parent.grid),...shape(child.grid),...origin,0,...counts,0,0,0,0,0]);
+  const shape=({grid:{nx,ny,size},packedSize})=>[1,nx,nx*ny,packedSize??size];
+  const data=new Int32Array([...shape(parent),...shape(child),...origin,parent.packed?base:0,...counts,child.packed?childBase:0,0,0,0,0]);
   const factor=ratio(parent.grid.D,parent.conditions);
   new Float32Array(data.buffer).set([factor,1/factor],16);
   const params=allocate(data.byteLength,B.UNIFORM,data);

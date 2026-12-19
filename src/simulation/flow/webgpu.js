@@ -4,8 +4,8 @@ import { metrics, reducers, reduction } from './reduce.js';
 import { allows, estimateBuffers } from './policy.js';
 import { loadPlan } from './loads.js';
 import { gpuLoads } from './load-gpu.js';
-import { tau } from './conditions.js';
-import { wgsl } from './shader.js';
+import { tau, collisionRates } from './conditions.js';
+import { wgsl, flowShader } from './shader.js';
 
 // 드라이버가 응답하지 않아도 CPU 요청이 대기열에 남지 않도록 한다.
 export async function timed(promise, ms, release) {
@@ -75,9 +75,28 @@ function uniforms({ D, size, nx, ny, ghosts, channel }, { maxSteps, ramp, condit
 }
 
 export async function gpuLattice(context, grid, config) {
-  const { device, layout, pipeline } = context;
+  if(config.solver?.storage?.startsWith('f64')) throw Error('GPU 장치는 배정밀 기준 경로를 지원하지 않습니다.');
+  const { device, layout } = context;
   const { size: n, D } = grid;
   if (!allows(device.limits, D, {size:n,linkBytes:4*n,paramsBytes:32})) throw Error('격자가 GPU 한도를 초과합니다.');
+  const rates=collisionRates(config.solver,tau(D,config.conditions));
+  if(grid.ghosts && rates.collision!=='bgk') throw Error('국소 격자는 BGK 충돌만 지원합니다.');
+  const extended=grid.solver?.wallRule==='quadratic';
+  const face=config.solver?.inletRule==='face';
+  const loadStride=extended?11:9;
+  let pipeline=context.pipeline;
+  if(rates.collision!=='bgk' || extended || face){
+    const key=JSON.stringify([rates,extended,face]);
+    if(context.variant?.key!==key) {
+      const code=flowShader(rates,extended,face);
+      const candidate=await device.createComputePipelineAsync({
+        layout:device.createPipelineLayout({bindGroupLayouts:[layout]}),
+        compute:{module:device.createShaderModule({code}),entryPoint:'main'},
+      });
+      context.variant={key,pipeline:candidate};
+      pipeline=candidate;
+    } else pipeline=context.variant.pipeline;
+  }
   const B = GPUBufferUsage;
   const buffers = [];
   const dispose = () => buffers.forEach(buffer => buffer.destroy());
@@ -87,9 +106,9 @@ export async function gpuLattice(context, grid, config) {
     if (data) device.queue.writeBuffer(buffer, 0, data);
     return buffer;
   }
-  const { links, ends } = planLinks(grid, true, true);
+  const { links, ends } = grid.packed ?? planLinks(grid, true, true);
   if (grid.hidden) for(let k=0;k<n;k++) if(grid.hidden[k]) links[k]=0xffffffff;
-  if (grid.ghosts) for(const k of grid.ghosts) links[k]=0xffffffff;
+  if (grid.ghosts && !grid.packed) for(const k of grid.ghosts) links[k]=0xffffffff;
   const initial = new Float32Array(19*n);
   const {conditions}=config;
   const speed=config.initialSpeed??conditions?.uLat??U;
@@ -101,9 +120,10 @@ export async function gpuLattice(context, grid, config) {
   const stride = Math.max(32, device.limits.minUniformBufferOffsetAlignment);
   const params = uniforms(grid, config, stride / 4);
   const data=conditions?.requestLoads && !config.loadError && !config.skipLoads
-    ? loadPlan(grid,conditions.reference.originD,true).data : null;
+    ? (grid.packed?.loadData ?? loadPlan(grid,conditions.reference.originD,true).data) : null;
+  const accumulation=config.solver?.accumulation??'plain';
   if(data && !data.length) throw Error('벽 교점 누락');
-  const spec = {loadLinks:data?data.length/9:0,size:n,linkBytes:links.byteLength,paramsBytes:params.byteLength,masked:Boolean(grid.active)};
+  const spec = {accumulation,loadStride,loadLinks:data?data.length/loadStride:0,size:n,linkBytes:links.byteLength,paramsBytes:params.byteLength,masked:Boolean(grid.active)};
   if (!allows(device.limits,D,spec)) throw Error('경계 자료가 GPU 한도를 초과합니다.');
   const {total:allocatedBytes,inspect:header} = estimateBuffers(spec);
   const rho = new Float32Array(n).fill(1);
@@ -125,7 +145,7 @@ export async function gpuLattice(context, grid, config) {
       staging = allocate(n*16+header, B.COPY_DST | B.MAP_READ);
       const constants = allocate(params.byteLength, B.UNIFORM, params);
       populations = [a,b];
-      if(data) loads=await gpuLoads(context,allocate,populations,data);
+      if(data) loads=await gpuLoads(context,allocate,populations,data,accumulation,loadStride);
       reduce = reduction(context,allocate,n,field,constants,grid.active);
       groups = [[a, b], [b, a]].map(pair => device.createBindGroup({
         layout, entries: [...pair, ids, field, constants, fault].map((buffer, binding) =>
