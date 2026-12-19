@@ -12,7 +12,8 @@
 | 해설 1~7단계 | [3D 화면 아래 알고리즘 해설](#9-알고리즘-해설-화면-설계)과 [분야별 개발 순서](algorithm-guide/README.md)를 구현했다. |
 | 액체 유동 1~10단계 | [세 번째 탭의 공통 계약](#10-액체-유동-개발-설계)과 [8종 용기 및 해석기별 구현·검증 결과](liquid/results.md) |
 | 액체 유동 11~20단계 | [특수 용기 개발 설계](#11-특수-용기-개발-설계), [단계별 계획](liquid/README.md#특수-용기-확장-계획), [구현 차이와 실측](liquid/results-11-20.md) |
-| 액체 유동 21~33단계 | [실시간 급수와 수면 개발 설계](#12-실시간-급수와-수면-개발-설계), [분야별 구현 순서](liquid/README.md#실시간-급수와-수면-개선-계획). 후속 개발 계획이다. |
+| 액체 유동 21~33단계 | [실시간 급수와 수면 개발 설계](#12-실시간-급수와-수면-개발-설계), [구현 결과와 검증 범위](liquid/results-21-33.md) |
+| 액체 유동 34~45단계 | [WebGPU 실시간 급수 개발 설계](#13-webgpu-실시간-급수-개발-설계), [단계별 구현 계획](liquid/README.md#webgpu-실시간-급수-개발-계획) |
 
 ## 1. 화면과 상태
 
@@ -590,7 +591,7 @@ flowchart TD
 
 [알고리즘 선정](simulation-algorithms.md#실시간-급수와-수면-복원-알고리즘) · [21~33단계 순서](liquid/README.md#실시간-급수와-수면-개선-계획) · [통합 검증](liquid/33-qualification.md)
 
-**현재와 목표.** `1128183`에서 28종, 기존 CPU PBF·DFSPH, 기본 용기 혼합 계산과 상주 PBF, 유리 투명도와 윤곽선을 유지한다. 아래는 후속 설계다. 기존 10·11절 중 제안만 된 부분은 [기본 구현 기록](liquid/results.md)과 [특수 용기 기록](liquid/results-11-20.md)을 우선 대조한다. 21~33단계에서 배관·설비의 해석기나 용기 물성을 변경하지 않는다.
+이 절은 `1128183`에서 출발한 21~33단계의 설계다. 실제 지원 범위는 [구현 결과](liquid/results-21-33.md)를 따른다. 이후 개발은 [13절](#13-webgpu-실시간-급수-개발-설계)에서 다룬다.
 
 ### 12.1 사용자 동작과 계산 경로
 
@@ -665,3 +666,84 @@ drawn    { jobId, epoch, viewRevision, step, appliedMode, appliedQuality, reason
 ### 12.4 구현 검토와 결과 기록
 
 각 단계의 회귀 시험과 [공통 완료 기준](liquid/README.md#단계별-완료-기준)을 함께 적용한다. 중간 검토에서 빈 실험의 급수 비용 누락, 노즐 응답 지연, 복구 중 이중 생성, 다른 격실의 시각적 연결, 메시 초과 후 잔상을 우선 확인한다. 브라우저에서 실행한 조건만 결과에 기록한다. 성능 및 수량 목표와 실물 검증은 각각 구분한다. 외부 공개 예제는 알고리즘 비교 자료로 사용하고 새 코드·자산·도구의 배포 조건을 확인한다.
+
+## 13. WebGPU 실시간 급수 개발 설계
+
+[알고리즘](simulation-algorithms.md#webgpu-실시간-급수-알고리즘) · [분야별 계획](liquid/README.md#webgpu-실시간-급수-개발-계획) · [기준 구현 결과](liquid/results-21-33.md)
+
+**설계 상태.** `1a862e2`에서 시작하는 34~45단계 계획이다. 기존 단일 스텝 경로를 비교 기준으로 유지한다. 첫 적용 대상은 기본 유리컵 A와 비커 B의 단상 물 PBF다. 28종은 형상별 지원 여부를 검증한 뒤 확대한다. DFSPH, 두 상 실험, 배관·설비 탭의 계산 방식은 유지한다.
+
+### 13.1 사용자가 확인할 동작
+
+- 액체 유동에서 [실시간 5 mm 또는 정밀 4 mm](liquid/43-simulation-modes.md)를 고르고 새 실험을 적용한다. 지원 장치, 적용 간격, 입자 한도와 남은 생성 가능량을 표시한다. 폭이 좁은 통로 등 지원하지 않는 설정은 사유를 알려 주고 현재 실험을 유지한다.
+- 물 붓기를 켜면 요청 유량과 실제 생성량, A·B 잔량, 실제 초와 승인 모의 초, 진행률과 계산 장치를 보여 준다. 초기화 지연·물리 지연·막힘·입자 한도·장치 복구를 구별한다. 정지·숨김 동안 유량과 시간 예산을 쌓지 않는다.
+- 노즐·유량·자세·배수 변경은 다음 묶음 경계에서 순서대로 적용한다. 카메라·투명도·단면·정지 메시는 현재 승인 상태를 이용한다. 용기 교체와 초기화는 기존처럼 새 작업으로 전환한다.
+
+### 13.2 모듈과 실행 순서
+
+파일 기준은 `src/simulation/liquid/`다. 이름 앞의 `+`는 제안 경로다. 각 단계의 문서에서 단위 시험과 수동 검사를 지정한다.
+
+| 단계 | 파일 | 책임 |
+| --- | --- | --- |
+| [34](liquid/34-profiling.md) | `gpu/probe.js`, `+gpu/profile.js`, `gpu/integrate.js` | 진단 모드에서 구간별 GPU 시간, CPU 대기, 급수 명령과 승인 경계를 측정한다. |
+| [35](liquid/35-gpu-inlet.md)~[37](liquid/37-gpu-batch.md) | `emitter.js`, `engine.js`, `clock.js`, `gpu/resident.worker.js`, `gpu/integrate.js`, `+gpu/step.wgsl` | Worker가 시간 예산과 명령을 발행하고 GPU가 후보 시간 간격, 생성과 물리 스텝을 결정한다. |
+| [38](liquid/38-verlet.md)~[40](liquid/40-gpu-memory.md) | `gpu/contacts.wgsl`, `gpu/integrate.js`, `+gpu/neighbors.js`, `gpu/resume.js` | 이웃 목록과 공간 격자, 바인딩·용량, 무효화와 원래 탐색 경로를 관리한다. |
+| [41](liquid/41-adaptive-pbf.md)~[42](liquid/42-multirate.md) | `pbf.js`, `gpu/contacts.wgsl`, `+gpu/step.wgsl`, `+gpu/multirate.js` | 잔차 판정과 재시도를 수행하고 영역별 간격을 단일 간격 기준과 대조한다. |
+| [43](liquid/43-simulation-modes.md)~[44](liquid/44-async-recovery.md) | `controls.js`, `index.js`, `backend.js`, `runner.js`, `gpu/resident.js`, `gpu/draw.js`, `gpu/resume.js` | 물리 설정과 표시 세대를 분리하고 복구점과 명령 기록을 보존한다. |
+| [45](liquid/45-realtime-validation.md) | `qualification.js`, `validation.js`, 루트 `scripts/check-liquid-browser.mjs`와 `scripts/validate-liquid.js` | 실제 6초·모의 6초의 측정, 자동 판정, 후퇴 검사와 결과 기록을 담당한다. |
+
+```mermaid
+flowchart TD
+    accTitle: GPU 묶음 제출과 승인
+    accDescr: CPU가 보낸 명령과 시간 예산으로 GPU가 순차 계산한다. 검사 실패 시 미공개 후보를 버리고 승인 상태에서 다시 시작한다.
+    A["Worker · 명령과 시간 예산 고정"] --> B["마지막 승인 상태에서 작업본 준비"]
+    B --> C["안정 간격 산출과 노즐 점유 검사"]
+    C --> D["입자 생성과 위치 예측"]
+    D --> E{"이웃 목록 유효"}
+    E -->|아니요| F["격자와 후보 목록 갱신"]
+    E -->|예| G["밀도와 위치 보정"]
+    F --> G
+    G --> H{"잔차와 수지 검사"}
+    H -->|추가 보정| E
+    H -->|실패| I["작업본 폐기와 원인별 복구"]
+    H -->|통과| J{"시간과 스텝 여유"}
+    J -->|있음| C
+    J -->|없음| K["요약과 복구 기록을 확인한 뒤 승인"]
+    K --> L["표시와 계측에 공개"]
+    I -->|재시도 가능| B
+```
+
+### 13.3 상태와 버퍼 계약
+
+기존 [12.2절](#122-상태-소유권과-메시지)의 표본에 아래 정보를 추가한다. 식별자는 정수, 시간 예산은 초, 성능은 ms, 거리와 속도는 m와 m/s, 공급량은 mL로 통일한다. 명령 전송·Worker 적용·Worker 승인·메인 수신 시각은 `performance.timeOrigin + performance.now()`로 기록한다. GPU 타임스탬프는 동일 장치 내 경과 시간에만 쓴다.
+
+```text
+config  { mode, mm, capacity, path, maxBatchSteps, maxIterations, multirate }
+batch   { jobId, epoch, batchId, baseStep, throughSeq, budgetS, configRevision }
+result  { jobId, epoch, batchId, baseStep, throughSeq, configRevision,
+          steps, advancedS, remainingS, createdCount, supply, inventory,
+          maxSpeed, maxCompression, iterations, flags, journal, approvedAtMs }
+frame   { jobId, epoch, step, viewRevision, submittedAtMs, completedAtMs }
+```
+
+- `jobId`는 새 실험, `epoch`은 장치 복구 세대, `batchId`는 그 세대의 제출 번호다. `baseStep`은 제출 직전 승인 스텝이다. `throughSeq`까지의 입력만 묶음에 넣고 정렬·중복 제거한다. `configRevision`은 적용한 물리 설정의 버전이다. `approvedAtMs`는 Worker에서 검사와 기록을 마친 뒤에만 찍는다.
+- Worker가 마지막 승인 상태의 소유자다. GPU에는 읽기 전용 승인본과 두 작업 버퍼를 둔다. 한 작업만 승인 대기시킨다. `steps`는 유효한 하위 스텝 수, `createdCount`는 이 묶음의 생성 수다. `supply`는 작업 시작 이후 누적, `inventory`는 승인 시점의 구역별 개수다. `journal`은 하위 스텝별 간격·명령 경계·생성 ID와 초기 상태·통과 사건·급수 잔여량을 담는다. 수치 요약만 남겨 재생에 필요한 입력이 사라지지 않게 한다.
+- 유량 적분과 ID 증가, 배수·통과 사건은 작업본에서만 수행한다. `flags`에 비유한 수, 수지 불일치, 후보·기록 초과, 미수렴을 구별한다. 묶음의 모든 유효 스텝을 검사한 뒤 한 번에 승인한다. `advancedS + remainingS = budgetS`를 확인하고 `clock.accept(advancedS)`를 한 번 호출한다. 실패한 묶음의 시간과 사건은 합산하지 않는다.
+- GPU에서 다음 단계가 이전 단계의 전역 결과를 읽을 때 디스패치를 분리한다. [WGSL 동기화](https://www.w3.org/TR/WGSL/#sync-builtin-functions)의 작업 그룹 장벽은 그룹 간 완료 신호로 쓸 수 없다. 간접 실행 인자는 계산 패스에서 쓰고 다음 디스패치에서는 쓰기 바인딩에서 제외한다. 장치별 실제 한도로 [메모리 계획](liquid/40-gpu-memory.md)을 먼저 검사한다.
+
+### 13.4 승인 실패와 복구
+
+| 상황 | 처리와 확인 |
+| --- | --- |
+| 명령 도착·일시정지·탭 숨김 | 직전까지 예약한 예산만 사용한다. 진행 중인 묶음의 정산 뒤 새 제출을 멈추고 마지막 표본을 한 번 보낸다. 중지 이후의 실제 시간은 재개 때 더하지 않는다. |
+| 입력 막힘·한도 도달 | 정상적인 급수 중지 사건으로 기록한다. 미공급량을 남기고 이미 생성된 물은 계속 적분한다. 목표 시험에서는 별도 실패 사유가 된다. |
+| 이웃 목록·통과 기록 초과 | 잘린 목록을 채택하지 않는다. 승인본에서 일반 탐색 또는 더 작은 묶음으로 다시 계산한다. 한 스텝에서도 안전하게 처리할 수 없으면 CPU에서 재시도한다. |
+| 미수렴·비유한 결과 | 미수렴은 [41단계](liquid/41-adaptive-pbf.md)의 제한 안에서 재시도한다. 비유한 결과나 수지 불일치는 공개를 중단하고 실패 시점과 원인을 기록한다. |
+| 장치 손실·복구 중 재시작 | 세대를 올리고 [44단계](liquid/44-async-recovery.md)의 완료된 복구점과 승인 기록만 재생한다. 유효 복구점이 없으면 정지하고 사유를 표시한다. |
+| 표시 오류·해제 | 표시만 단순화한다. 새 작업·종료 시 뒤늦은 매핑과 표시 응답을 폐기하고 쿼리, 버퍼, 텍스처, Worker를 정리한다. |
+
+### 13.5 검증 순서와 배포
+
+34단계에서 현행 경로를 먼저 재현한다. 37단계에서 한 스텝과 여러 스텝의 생성·수지·복구를 대조한다. 40단계에서 일반 탐색과 이웃 목록의 누락 여부를 검사한다. 41~42단계에서는 같은 물리 시각의 수치 차이를 남긴다. 43~45단계에서는 실제 앱의 장치 선택과 실패 경로까지 검증한다. 성능과 정확성은 각각 통과해야 자동 후보가 된다.
+
+기존 로컬 Vite·Three.js·WebGPU·CPU Worker 구성을 유지한다. 진단은 선택 사항이며 계측을 위해 외부 전송, 새 브라우저 권한이나 필수 의존성을 추가하지 않는다. 외부 자료는 설계 근거로만 인용한다. [공통 완료 기준](liquid/README.md#단계별-완료-기준)과 [45단계 결과 양식](liquid/45-realtime-validation.md)에 따라 실제 시험한 환경과 미측정 범위를 남긴다.
