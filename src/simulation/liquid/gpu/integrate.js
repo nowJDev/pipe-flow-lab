@@ -35,7 +35,7 @@ function field(device,c,d){
 }
 
 const statsBytes=(1104+8*1024)*4;
-export async function integrate(s,canvas,onLost){
+export async function integrate(s,canvas,onLost,onMesh){
   const adapter=await navigator.gpu?.requestAdapter();
   if(!adapter||!canvas||!globalThis.Float16Array)throw Error('WebGPU 상주 미지원');
   const device=await adapter.requestDevice();
@@ -84,7 +84,7 @@ export async function integrate(s,canvas,onLost){
       ...[points[i],points[1-i],...shared].map(buffer=>({buffer})),maps[0].view,maps[1].view,sampler,{buffer:ports},{buffer:oldPosition},
     ].map((resource,binding)=>({resource,binding}))}));
     const summary=staging(statsBytes),recovery=staging(bytes);
-    const renderer=await createDraw(device,canvas,points);
+    const renderer=await createDraw(device,canvas,points,onMesh);
     const error=await device.popErrorScope();
     if(error)throw Error(error.message);
     let read=0;
@@ -194,7 +194,7 @@ export async function integrate(s,canvas,onLost){
       }finally{summary.unmap();}
     }
     return {step,readState,upload,camera:renderer.camera,complete:()=>q.onSubmittedWorkDone(),
-      draw(){valid();renderer.draw(read,s.n,s.d);},
+      draw(){valid();renderer.draw(read,s);},
       dispose(){device.destroy();}};
   }catch(e){device.destroy();throw e;}
 }

@@ -1,21 +1,28 @@
 // 깊이와 누적 두께를 분리해 수면을 합성하고 입자 진단 모드로 전환한다.
 import * as T from 'three';
 import post from './surface.glsl?raw';
-import {resolution} from './optics.js';
+import {resolution,ellipsoid,freeJet} from './optics.js';
 
 const vs=`
 uniform float radius, factor;
 attribute vec3 dye;
+attribute float replaced;
+uniform int pass;
+attribute vec4 shape;
+varying vec4 axis;
 varying float z;
 varying vec3 tint;
 void main(){
   vec4 p=modelViewMatrix*vec4(position,1.);
   z=-p.z;tint=dye;
-  gl_Position=projectionMatrix*p;
-  gl_PointSize=radius*factor/max(z,.001);
+  gl_Position=(pass==2&&replaced>.5)?vec4(2.,2.,1.,1.):projectionMatrix*p;
+  axis=vec4(mat3(viewMatrix)*shape.xyz,shape.w);
+  gl_PointSize=radius*abs(axis.w)*factor/max(z,.001);
 }`;
 const fs=`
-uniform float nearClip,farClip,radius,transmission;
+varying vec4 axis;
+uniform float nearClip,farClip,radius,transmission,sceneScale;
+uniform vec2 projectionScale;
 uniform sampler2D glassDepth;
 uniform int pass;
 uniform sampler2D depthMap;
@@ -24,14 +31,22 @@ varying float z;
 varying vec3 tint;
 void main(){
   vec2 p=gl_PointCoord*2.-1.;
-  float q=1.-dot(p,p);
+  float a=abs(axis.w);
+  vec2 uv=vec2(p.x,-p.y)*a;
+  float k=1./(a*a)-a,t=dot(axis.xy,uv);
+  float A=a+k*axis.z*axis.z,B=k*t*axis.z,C=a*dot(uv,uv)+k*t*t-1.;
+  float q=B*B-A*C;
+  if(axis.w<0.&&dot(p,p)>.54)discard;
   if(q<0.&&pass!=3)discard;
-  float span=radius*sqrt(max(q,0.));
-  float f=max(nearClip,z-span);
+  float span=radius*sqrt(max(q,0.))/A;
+  float center=z+radius*B/A;
+  float f=max(nearClip,center-span);
   gl_FragDepth=(farClip-nearClip*farClip/f)/(farClip-nearClip);
+  if(pass==2){gl_FragColor=vec4(tint.r,0.,0.,1.);return;}
   if(pass==1){
     float wall=nearClip*farClip/(farClip-texture2D(depthMap,gl_FragCoord.xy*pixel).x*(farClip-nearClip));
-    gl_FragColor=vec4(vec3(max(0.,min(wall,z+span)-f)*.34),1.);
+    float ray=length(vec3((gl_FragCoord.xy*pixel*2.-1.)*projectionScale,1.));
+    gl_FragColor=vec4(max(0.,min(wall,center+span)-f)*.40*ray/sceneScale,0.,0.,1.);
   }else{
     gl_FragColor=vec4(tint*(.58+.38*sqrt(max(q,0.))-.2*p.y),1.);
     if(transmission<1.&&gl_FragDepth>texture2D(glassDepth,gl_FragCoord.xy*pixel).r)gl_FragColor.a=transmission;
@@ -39,11 +54,16 @@ void main(){
   }
 }`;
 export function createSurface(renderer,fail){
+  const halfFloat=renderer.extensions.has('EXT_color_buffer_float')||renderer.extensions.has('EXT_color_buffer_half_float');
   const target=()=>new T.WebGLRenderTarget(1,1,{depthTexture:new T.DepthTexture(1,1)});
-  const bg=target(),front=target(),volume=new T.WebGLRenderTarget(1,1,{depthBuffer:false});
+  const bg=target(),front=target(),volume=new T.WebGLRenderTarget(1,1,{depthBuffer:false,type:T.HalfFloatType});
+  front.texture.minFilter=front.texture.magFilter=T.NearestFilter;
+  const meshDepth=new T.MeshBasicMaterial({side:T.DoubleSide,color:0xffffff});
+  const buffers=[0,1].map(()=>new T.WebGLRenderTarget(1,1,{depthBuffer:false,type:T.HalfFloatType,
+    minFilter:T.NearestFilter,magFilter:T.NearestFilter}));
   const glass=target(),wall=new T.MeshDepthMaterial({side:T.DoubleSide,colorWrite:false});
   const uniforms={};
-  for(const [k,v] of Object.entries({glassDepth:glass.depthTexture,transmission:1,backdrop:bg.texture,depthMap:bg.depthTexture,front:front.depthTexture,
+  for(const [k,v] of Object.entries({stage:0,filtered:null,sceneScale:1,projectionScale:new T.Vector2(),glassDepth:glass.depthTexture,transmission:1,backdrop:bg.texture,depthMap:bg.depthTexture,front:front.depthTexture,regions:front.texture,
     volume:volume.texture,pixel:new T.Vector2(),nearClip:.025,farClip:90,radius:1,factor:1,pass:0}))uniforms[k]={value:v};
   const geo=new T.BufferGeometry(),particles=new T.Scene(),quad=new T.Scene();
   const mat=new T.ShaderMaterial({uniforms,vertexShader:vs,fragmentShader:fs});
@@ -53,16 +73,31 @@ export function createSurface(renderer,fail){
     fragmentShader:post,depthTest:false,depthWrite:false}));
   plane.frustumCulled=false;quad.add(plane);
   const color=new T.Color();
+  let model,skip;
+  function setMesh(data){
+    if(model){particles.remove(model);model.geometry.dispose();}
+    model=null;skip=null;
+    if(!data?.triangles)return;
+    const g=new T.BufferGeometry();
+    g.setAttribute('position',new T.BufferAttribute(data.positions,3));
+    g.setAttribute('normal',new T.BufferAttribute(data.normals,3));
+    model=new T.Mesh(g,meshDepth);particles.add(model);
+    skip=new Set(data.indices);
+  }
   function update(s,mode){
     if(!geo.attributes.position||geo.attributes.position.count<s.n){
       geo.dispose();
-      for(const k of ['position','dye'])geo.setAttribute(k,new T.BufferAttribute(new Float32Array(s.buffer.byteLength/8),3));
+      for(const k of ['position','dye'])geo.setAttribute(k,new T.BufferAttribute(new Float32Array(s.buffer.byteLength/(s.layout===2?16:8)),3));
+      geo.setAttribute('replaced',new T.BufferAttribute(new Float32Array(geo.attributes.position.count),1));
+      geo.setAttribute('shape',new T.BufferAttribute(new Float32Array(4*geo.attributes.position.count),4));
     }
-    const raw=new Float32Array(s.buffer),grid=mode==='grid',cells=new Map(),d=2*s.d;
-    const {position,dye}=geo.attributes;
+    const ids=new Uint32Array(s.buffer),raw=new Float32Array(s.buffer),grid=mode==='grid',cells=new Map(),d=2*s.d;
+    const {position,dye,shape}=geo.attributes;
+    const [tap,outlet,lip]=freeJet(s);
     let count=0;
     for(let i=0;i<s.n;i++){
-      const k=i*6,x=raw[k],y=raw[k+1],z=raw[k+2];
+      geo.attributes.replaced.setX(count,skip?.has(i)?1:0);
+      const k=i*(s.layout===2?12:6),x=raw[k],y=raw[k+1],z=raw[k+2];
       if(s.multi&&mode==='surface'){
         if((s.model==='neck'||s.model==='pockets')&&raw[k+5]&&z>0)continue;
         if(s.model!=='neck'&&s.model!=='pockets'&&z>0&&(!s.gas||!raw[k+5]))continue;
@@ -72,28 +107,45 @@ export function createSurface(renderer,fail){
         const a=Math.floor(x/d),b=Math.floor(y/d),key=a*4096+b;
         const c=cells.get(key)||{a,b,n:0};c.n++;cells.set(key,c);continue;
       }
-      position.setXYZ(count,x,y,z);
+      let contraction=1;
+      if(s.layout===2&&mode==='surface'&&!s.multi){
+        const type=ids[k+10]&3;
+        const e=ellipsoid(type===1?[raw[k+6],raw[k+7],raw[k+8]]:[0,0,0],s.d);
+        if(type===1&&y>lip&&Math.hypot(x-tap,z)<.012){
+          const falling=Math.max(0,Math.min(1,(outlet-y)/.05));
+          contraction=1-(.42+.48*falling)*Math.min(1,(y-lip)/(.015));
+        }
+        if(type===3)e.stretch=-1;
+        shape.setXYZW(count,...e.axis,e.stretch);
+      }else shape.setXYZW(count,0,1,0,1);
+      position.setXYZ(count,contraction===1?x:tap+(x-tap)*contraction,y,z*contraction);
       if(mode==='speed')color.setHSL(.6*(1-Math.min(1,raw[k+3]/2)),.89,.56);
       else if(mode==='density')color.setHSL(.33-Math.max(-.33,Math.min(.33,(raw[k+4]-1)*3.3)),.86,.55);
       else color.setHex(raw[k+5]?(s.gas?0xf5ffff:0xffb430):0x31bdfa);
-      dye.setXYZ(count++,color.r,color.g,color.b);
+      dye.setXYZ(count++,mode==='surface'&&!s.multi?(ids[k+10]>>>2)/255:color.r,color.g,color.b);
     }
     for(const {a,b,n} of cells.values()){
+      shape.setXYZW(count,0,1,0,1);
       position.setXYZ(count,(a+.5)*d,(b+.5)*d,0);
       color.setHSL(.62*(1-Math.min(1,n/10)),.9,.5);
       dye.setXYZ(count++,color.r,color.g,color.b);
     }
     geo.setDrawRange(0,count);
-    position.needsUpdate=dye.needsUpdate=true;
+    geo.attributes.replaced.needsUpdate=true;
+    shape.needsUpdate=position.needsUpdate=dye.needsUpdate=true;
   }
   function draw(scene,camera,s,mode,scale){
     if(!s.n)return renderer.render(scene,camera);
     const {width:w,height:h}=renderer.domElement;
     const water=mode==='surface'&&!s.multi;
-    const [W,H]=resolution(w,h);
+    if(water&&!halfFloat){fail('부동소수점 렌더 타깃 미지원 · 입자 표시');return;}
+    const [W,H]=scene.userData.rounds===4?[w,h]:resolution(w,h);
     update(s,mode);
     dots.scale.setScalar(scale);
+    if(model){model.visible=water;model.scale.setScalar(scale);}
     uniforms.radius.value=scale*s.d*(water?.84:mode==='grid'?.94:.485);
+    uniforms.sceneScale.value=scale;
+    uniforms.projectionScale.value.set(1/camera.projectionMatrix.elements[0],1/camera.projectionMatrix.elements[5]);
     uniforms.factor.value=(water?H:h)*camera.projectionMatrix.elements[5];
     mat.transparent=false;mat.depthTest=mat.depthWrite=true;mat.blending=T.NoBlending;
     uniforms.pass.value=mode==='grid'?3:0;
@@ -125,17 +177,28 @@ export function createSurface(renderer,fail){
       bg.setSize(w,h);front.setSize(W,H);volume.setSize(W,H);
       uniforms.pixel.value.set(1/W,1/H);
       renderer.setRenderTarget(bg);renderer.render(scene,camera);
+      uniforms.pass.value=2;
       renderer.setRenderTarget(front);renderer.render(particles,camera);
       mat.transparent=true;mat.depthTest=mat.depthWrite=false;mat.blending=T.AdditiveBlending;
+      if(model)model.visible=false;
       uniforms.pass.value=1;
       renderer.setRenderTarget(volume);renderer.render(particles,camera);
+      for(let i=0;i<2*(scene.userData.rounds||2);i++){
+        const target=buffers[i%2];
+        target.setSize(W,H);
+        uniforms.stage.value=i;
+        uniforms.filtered.value=i?buffers[1-i%2].texture:volume.texture;
+        renderer.setRenderTarget(target);renderer.render(quad,camera);
+      }
+      uniforms.filtered.value=buffers[1].texture;uniforms.stage.value=-1;
       renderer.setRenderTarget(null);renderer.render(quad,camera);
     }catch(e){
       if(!water)throw e;
       renderer.setRenderTarget(null);renderer.render(scene,camera);fail(e.message);
     }finally{renderer.autoClear=true;}
   }
-  return {draw,dispose(){
-    for(const obj of [geo,mat,bg,front,volume,glass,wall,plane.geometry,plane.material])obj.dispose();
+  return {draw,setMesh,dispose(){
+    setMesh();
+    for(const obj of [...buffers,meshDepth,geo,mat,bg,front,volume,glass,wall,plane.geometry,plane.material])obj.dispose();
   }};
 }

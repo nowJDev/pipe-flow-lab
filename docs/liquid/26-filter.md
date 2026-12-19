@@ -19,8 +19,10 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-filter.test.js`에 평면, 깊이 단차, 한 픽셀 폭 빈틈과 같은 깊이의 양쪽 격실을 넣는다. 일반 블러로 빈틈이나 벽 너머 색이 섞이는 경우를 검출한다.
-- [ ] `node --test test/liquid-filter.test.js`에서 위 실패를 확인한 뒤 `optics.js`의 기준 필터와 `surface.js`, `surface.glsl`, `gpu/draw.js`, `gpu/surface.wgsl`의 분리 패스를 연결한다.
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
+- [x] `test/liquid-filter.test.js`에 평면, 깊이 단차, 한 픽셀 폭 빈틈과 같은 깊이의 양쪽 격실을 넣는다. 일반 블러로 빈틈이나 벽 너머 색이 섞이는 경우를 검출한다.
+- [x] `node --test test/liquid-filter.test.js`에서 위 실패를 확인한 뒤 `optics.js`의 기준 필터와 `surface.js`, `surface.glsl`, `gpu/draw.js`, `gpu/surface.wgsl`의 분리 패스를 연결한다.
 - [ ] `node --test test/liquid-filter.test.js test/liquid-surface.test.js test/liquid-glass.test.js test/liquid-interiors.test.js`를 실행한다. 상수 평면은 유지되고 무효 픽셀의 신규 연결 수는 0이다. 원본과 각 반복 결과에 비유한 법선이 없어야 한다.
 - [ ] 유리컵 정지면의 깊이 편차와 이중 격실 벽의 단면을 0·1·2·4쌍으로 대조한다. 프레임 시간과 단면 보존 여부를 함께 기록한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 26단계 코드·시험·판정을 함께 커밋한다.

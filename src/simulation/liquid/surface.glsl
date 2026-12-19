@@ -1,36 +1,62 @@
 // 깊이 단절을 보존하는 양방향 필터와 수면 법선 합성이다.
 uniform float transmission;
-uniform sampler2D glassDepth, backdrop, depthMap, front, volume;
+uniform sampler2D regions, glassDepth, backdrop, depthMap, front, volume;
 uniform vec2 pixel;
-uniform float nearClip, farClip, radius;
+uniform float nearClip, farClip, radius, factor;
 varying vec2 coord;
 float zAt(sampler2D tex,vec2 p){
   return nearClip*farClip/(farClip-texture2D(tex,p).x*(farClip-nearClip));
 }
-float smoothAt(vec2 p,float z){
-  float sum=0.,weight=0.;
-  for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
-    vec2 a=vec2(float(i),float(j));
-    float dz=zAt(front,p+pixel*a)-z;
-    float w=exp(-dot(a,a)*.33-dz*dz/(radius*radius*3.));
-    weight+=w;sum+=dz*w;
-  }
-  return sum/max(weight,.001);
+uniform int stage;
+uniform sampler2D filtered;
+vec2 readLayer(vec2 p){
+  return stage==0?vec2(zAt(front,p),texture2D(volume,p).r):texture2D(filtered,p).rg;
+}
+float slope(vec2 offset,float z){
+  float x=readLayer(coord+offset).x-z;
+  float y=z-readLayer(coord-offset).x;
+  return abs(x)<abs(y)?x:y;
 }
 void main(){
-  float z=zAt(front,coord);
+  float raw=zAt(front,coord);
+  vec2 data=readLayer(coord);
+  float z=data.x;
+  if(stage>=0){
+    if(raw>=farClip-.1||raw>=zAt(depthMap,coord)){gl_FragColor=vec4(0.);return;}
+    vec2 dir=(stage%2==0?vec2(pixel.x,0.):vec2(0.,pixel.y));
+    float sigma=clamp(.5*radius*factor/raw,1.,3.);
+    vec2 sum=data;
+    float total=1.;
+    for(int signIndex=-1;signIndex<=1;signIndex+=2){
+      for(int j=1;j<=6;j++){
+        if(float(j)>ceil(2.*sigma))break;
+        vec2 p=coord+dir*float(signIndex*j);
+        if(texture2D(regions,p).r!=texture2D(regions,coord).r)break;
+        float other=zAt(front,p);
+        float delta=(other-raw)*.84/radius;
+        if(abs(delta)>2.||other>=zAt(depthMap,p))break;
+        float u=float(j)/sigma;
+        float w=exp(-.5*(u*u+delta*delta));
+        sum+=w*readLayer(p);total+=w;
+      }
+    }
+    gl_FragColor=vec4(sum.x/total,stage<2?sum.y/total:data.y,0.,1.);
+    return;
+  }
   vec3 col=texture2D(backdrop,coord).rgb;
-  if(z<zAt(depthMap,coord)&&z<farClip-.1){
-    vec2 ex=vec2(pixel.x,0.),ey=vec2(0.,pixel.y);
-    vec2 grad=vec2(smoothAt(coord+ex,z)-smoothAt(coord-ex,z),smoothAt(coord+ey,z)-smoothAt(coord-ey,z));
-    vec3 n=normalize(vec3(grad/(pixel.y*z*1.36),1.));
+  if(z>0.&&raw<zAt(depthMap,coord)&&raw<farClip-.1){
+    vec2 grad=vec2(slope(vec2(pixel.x,0.),z),slope(vec2(0.,pixel.y),z));
+    vec3 n=normalize(vec3(grad*factor/(2.*z),1.));
     vec2 q=coord-n.xy*.016;
     if(min(q.x,q.y)>0.&&max(q.x,q.y)<1.&&zAt(depthMap,q)>z)col=texture2D(backdrop,q).rgb;
-    float t=texture2D(volume,coord).r;
-    vec3 tint=mix(vec3(.005,.265,.48),vec3(.08,.61,.76),n.y*.5+.5);
-    col=mix(tint,col,exp(-vec3(9.,5.,3.)*t)*.48);
-    float fresnel=.04+.96*pow(1.-n.z,4.);
-    col+=vec3(.52,.86,.99)*(fresnel+.72*pow(max(0.,dot(n,normalize(vec3(-.4,.7,.8)))),24.));
+    float t=data.y;
+    vec3 trans=exp(-vec3(3.,1.,.5)*t);
+    float fresnel=.02037+.97963*pow(1.-n.z,5.);
+    float glint=pow(max(0.,dot(n,normalize(vec3(-.38,.62,.8)))),55.);
+    vec3 sky=mix(vec3(.025,.12,.21),vec3(.8,.95,1.),.5+.5*n.y);
+    vec3 refracted=mix(vec3(.01,.39,.61),col,trans);
+    float strip=pow(max(0.,1.-abs(n.x+.23)),12.)*.32+pow(max(0.,1.-abs(n.x-.37)),18.)*.17;
+    col=mix(refracted,sky,fresnel)+glint*vec3(.6,.91,1.)+vec3(.006,.07,.115)+strip*vec3(.7,.96,1.);
   }
   if(transmission<1.&&texture2D(front,coord).r>texture2D(glassDepth,coord).r)
     col=mix(texture2D(backdrop,coord).rgb,col,transmission);

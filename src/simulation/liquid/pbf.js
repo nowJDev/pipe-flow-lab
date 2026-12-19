@@ -13,22 +13,30 @@ export function stepPBF(s,dt,project){
   let list;
   for(let pass=0;pass<=s.iterations;pass++){
     list=pairs(s);
-    density(s,list);
-    if(pass===s.iterations)break;
-    let max=0;
-    for(let i=0;i<n;i++){
-      const err=Math.max(0,rho[i]-1);
-      max=Math.max(err,max);
-      lambda[i]=-err/(s.diag[i]+.03);
-      const a=-2*lambda[i]*s.solid[i];
-      dx[i]=a*s.nx[i];dy[i]=a*s.ny[i];dz[i]=a*s.nz[i];
+    let parallel=false;
+    if(s.pool&&pass<s.iterations&&n){
+      try{parallel=s.pool.correct(s,list);}
+      catch(e){s.pool.dispose();s.pool=null;s.reason='JS 복귀 · '+e.message;}
+      if(s.pool&&!parallel){density(s,list);break;}
     }
-    if(max<.0005)break;
-    for(let k=0;k<list.count;k++){
-      const i=list.a[k],j=list.b[k],l=lambda[i]+lambda[j];
-      const a=l*list.gx[k],b=l*list.gy[k],c=l*list.gz[k];
-      dx[i]+=a;dy[i]+=b;dz[i]+=c;
-      dx[j]-=a;dy[j]-=b;dz[j]-=c;
+    if(!parallel){
+      density(s,list);
+      if(pass===s.iterations)break;
+      let max=0;
+      for(let i=0;i<n;i++){
+        const err=Math.max(0,rho[i]-1);
+        max=Math.max(err,max);
+        lambda[i]=-err/(s.diag[i]+.03);
+        const a=-2*lambda[i]*s.solid[i];
+        dx[i]=a*s.nx[i];dy[i]=a*s.ny[i];dz[i]=a*s.nz[i];
+      }
+      if(max<.0005)break;
+      for(let k=0;k<list.count;k++){
+        const i=list.a[k],j=list.b[k],l=lambda[i]+lambda[j];
+        const a=l*list.gx[k],b=l*list.gy[k],c=l*list.gz[k];
+        dx[i]+=a;dy[i]+=b;dz[i]+=c;
+        dx[j]-=a;dy[j]-=b;dz[j]-=c;
+      }
     }
     for(let i=0;i<n;i++){
       const f=d*Math.min(.72,.23/Math.sqrt(dx[i]**2+dy[i]**2+dz[i]**2+1e-12));

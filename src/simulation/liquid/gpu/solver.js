@@ -39,7 +39,7 @@ export async function createGPU(mm){
     let tmp;
     async function step(s,dt){
       if(lost)throw Error(lost);
-      if(!tmp||tmp.capacity!==s.capacity)tmp={x:new Float32Array(cap),y:new Float32Array(cap),z:new Float32Array(cap)};
+      if(!tmp||tmp.capacity!==s.capacity)tmp={capacity:s.capacity,x:new Float32Array(cap),y:new Float32Array(cap),z:new Float32Array(cap)};
       const prev=s.step,n=s.n;
       const predicted={...s,...tmp,separated:null};
       for(let i=0;i<n;i++){

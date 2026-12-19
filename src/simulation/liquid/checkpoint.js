@@ -24,21 +24,30 @@ export async function retryStep(s,prepare,solve){
     const dt=prepare(s);await solve(s,dt);return dt;
   }
   const saved={};
-  for(const k of ['n','step','time','maxSpeed','created','serial','remainder','cursor','block','unsent','pour'])saved[k]=s[k];
+  for(const k of ['n','blockedUntil','cap','compression','requestedMl','obstacle','step','time','maxSpeed','created','serial','remainder','cursor','block','unsent','pour'])saved[k]=s[k];
   const pose=structuredClone({action:s.action,cups:s.cups,targets:s.targets});
   const arrays=s.backup??={};
-  for(const k of ['x','y','z','u','v','w']){
+  for(const k of ['x','y','z','u','v','w','rho']){
     arrays[k]??=new Float32Array(s.capacity);
     arrays[k].set(s[k].subarray(0,s.n));
   }
-  for(let i=0;i<=2;i++){
-    if(i){
+  function restore(){
       s.inv.place.fill(0,saved.n,s.n);
       Object.assign(s,saved,structuredClone(pose));
       for(const k in arrays)s[k].set(arrays[k].subarray(0,s.n));
-    }
-    const dt=prepare(s,2**-i);await solve(s,dt);
-    s.df.retries=i;
-    if(!s.df.failed||i===2)return dt;
   }
+  for(let i=0;i<=2;i++){
+    if(i)restore();
+    const dt=prepare(s,2**-i);
+    try{await solve(s,dt);}
+    catch(e){
+      restore();
+      if(e.retryCPU){i--;continue;}
+      throw e;
+    }
+    s.df.retries=i;
+    if(!s.df.failed)return dt;
+  }
+  restore();
+  throw Error('DFSPH 미수렴 · 3회 시도 후 '+s.step+'스텝 복원 · 밀도 '+(s.df.volume?.mean??'미측정')+' · 발산 '+(s.df.divergence?.mean??'미측정'));
 }

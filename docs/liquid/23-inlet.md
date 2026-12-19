@@ -21,8 +21,10 @@
 
 ## 구현과 검증 순서
 
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
 - [ ] `test/liquid-inlet.test.js`에 유량 변경, 영 유량, 가변 dt, 막힘 후 재개, 한도와 재시도를 넣는다. 단면 전체를 고정 주기로 만들면 낮은 유량에서 개수와 시각이 어긋나야 한다.
 - [ ] `node --test test/liquid-inlet.test.js`에서 위 실패를 확인한 뒤 `emitter.js`, `engine.js`, `checkpoint.js`, `gpu/resident.worker.js`, `gpu/resume.js`와 `inventory.js`에서 이벤트와 복구 기록을 연결한다.
-- [ ] `node --test test/liquid-inlet.test.js test/liquid-boundaries.test.js test/liquid-transfer.test.js test/liquid-resident.test.js`를 실행한다. 막힘 없는 5 mm의 모의 0.5초에서 200개, 4 mm의 모의 6초에서 4,687개와 0.032 mL 잔량을 얻고 중복 ID가 없어야 한다.
+- [x] `node --test test/liquid-inlet.test.js test/liquid-boundaries.test.js test/liquid-transfer.test.js test/liquid-resident.test.js`를 실행한다. 막힘 없는 5 mm의 모의 0.5초에서 200개, 4 mm의 모의 6초에서 4,687개와 0.032 mL 잔량을 얻고 중복 ID가 없어야 한다.
 - [ ] 급수 중 높이·유량 변경과 재시작, 부츠 이동, 5 mm 한도 도달 시 안내를 확인한다. 첫 생성 지연과 컵 도달 시각을 따로 기록한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 23단계 코드·시험·판정을 함께 커밋한다.

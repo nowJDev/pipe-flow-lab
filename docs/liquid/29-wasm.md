@@ -22,8 +22,10 @@
 
 ## 구현과 검증 순서
 
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
 - [ ] `test/liquid-wasm.test.js`에 공유 메모리 없음, 잘못된 오프셋, 도중에 멈춘 하위 Worker, 늦은 완료 신호와 스레드별 결과 비교를 넣는다.
-- [ ] `node --test test/liquid-wasm.test.js`에서 위 실패를 확인한 뒤 `wasm/pool.js`와 `wasm/pbf.cpp`를 추가하고 `runner.js`, `liquid.worker.js`, 루트의 `vite.config.js`와 빌드 도구에 선택 경로를 연결한다.
-- [ ] `node --test test/liquid-wasm.test.js test/liquid-pbf.test.js test/liquid-backend.test.js test/liquid-collision.test.js`를 실행한다. 미지원 시 JS에서 동일 입력을 이어 간다. 동일한 짧은 스텝 열에서 생성 수가 같고 위치 RMS 차이가 0.01d 이내인 후보만 성능 비교에 넣는다.
+- [x] `node --test test/liquid-wasm.test.js`에서 위 실패를 확인한 뒤 `wasm/pool.js`와 `wasm/pbf.cpp`를 추가하고 `runner.js`, `liquid.worker.js`, 루트의 `vite.config.js`와 빌드 도구에 선택 경로를 연결한다.
+- [x] `node --test test/liquid-wasm.test.js test/liquid-pbf.test.js test/liquid-backend.test.js test/liquid-collision.test.js`를 실행한다. 미지원 시 JS에서 동일 입력을 이어 간다. 동일한 짧은 스텝 열에서 생성 수가 같고 위치 RMS 차이가 0.01d 이내인 후보만 성능 비교에 넣는다.
 - [ ] 헤더가 있는 환경과 없는 환경에서 배포본을 열고 스레드 수·로드 실패 사유·중단과 재실행을 확인한다. 3개 탭과 시작 배치 파일도 검사한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 29단계 코드·시험·판정을 함께 커밋한다.

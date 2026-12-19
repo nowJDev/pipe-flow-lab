@@ -3,7 +3,7 @@ export const fields='x y z u v w oldX oldY oldZ rho lambda dx dy dz gx gy gz dia
 export function particles(capacity,d) {
   if(!(d>0&&Number.isFinite(d)&&capacity>=1))throw RangeError('입자 설정을 확인하세요.');
   const s={capacity,d,n:0,time:0,step:0,g:9.81,maxSpeed:0,unit:d**3*1e6,iterations:4,
-    phase:new Uint8Array(capacity),id:new Uint32Array(capacity),serial:0};
+    phase:new Uint8Array(capacity),id:new Uint32Array(capacity),serial:0,classes:[],streamId:1,stream:new Uint32Array(capacity)};
   for(const name of fields)s[name]=new Float32Array(capacity);
   return s;
 }
@@ -11,6 +11,7 @@ export function add(s,x,y,z,u=0,v=0,w=0,phase=0){
   if(s.n>=s.capacity)return -1;
   const i=s.n++;
   s.x[i]=x;s.y[i]=y;s.z[i]=z;s.u[i]=u;s.v[i]=v;s.w[i]=w;
+  s.classes[i]=null;s.stream[i]=0;
   s.phase[i]=phase;s.id[i]=++s.serial;
   return i;
 }

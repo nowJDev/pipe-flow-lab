@@ -174,6 +174,7 @@ export function createView(host,actions){
     }
     if(surface && sample&&!sample.resident) surface.draw(scene,camera,sample,mode,scale);
     else renderer.render(scene,camera);
+    scene.userData.selected=selected;
     actions.camera?.(camera,scale,mode,scene);
   }
   function reset(){
@@ -203,6 +204,7 @@ export function createView(host,actions){
   observer.observe(host);
   const stop=attachFlyCamera(camera,canvas,render);
   function updates(s){
+    if(sample!==s)surface?.setMesh();
     sample=s;
     tap.visible=!s.multi&&s.active==null;
     box.visible=!!s.multi;
@@ -277,6 +279,8 @@ export function createView(host,actions){
   canvas.onlostpointercapture=canvas.onpointercancel=canvas.onpointerup=()=>{dragging=null;};
   canvas.addEventListener('keydown',e=>{if(e.code==='Space'&&!e.repeat){e.preventDefault();actions.toggle();}});
   return {reset,renderer,render,updates,
+    quality(level){scene.userData.rounds=1<<level;render();},
+    mesh(data){surface.setMesh(data);render();},
     setSurface(v){surface=v;},
     select(i){selected=i;if(sample)updates(sample);},
     shell(key,value,highlight){
@@ -284,7 +288,7 @@ export function createView(host,actions){
       scene.userData.transmission=key==='glass'?value/100:1;
       cups.forEach(style);render();
     },
-    display(key){mode=key;render();},
+    display(key,detail){mode=key;scene.userData.mesh=detail;render();},
     show(on){active=on;if(on)resize();else{dragging=null;stop();}},
     dispose(){active=false;stop();window.removeEventListener('blur',stop);observer.disconnect();surface?.dispose();release(scene);renderer.dispose();canvas.remove();},
   };

@@ -40,8 +40,10 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-qualification.test.js`에 95% 진행과 285 mL, 5 mm 한도, 수지 분모 0, 품질 진동, 28종과 784쌍 누락 검사를 넣는다.
-- [ ] `node --test test/liquid-qualification.test.js`에서 위 실패를 확인한 뒤 `validation.js`, `backend.js`, `index.js`, `gallery.js`와 루트 `scripts/validate-liquid.js`에 시험 및 품질 판정을 연결한다.
-- [ ] `node --test test/liquid-qualification.test.js test/liquid-gallery.test.js test/liquid-validation.test.js test/liquid-glass.test.js test/liquid-resident.test.js`를 실행한다. 성능과 수량, 표시와 물리, 미측정과 성공을 독립 판정해야 한다. `node scripts/validate-liquid.js`와 `node scripts/validate-liquid.js --boot`도 대조한다.
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
+- [x] `test/liquid-qualification.test.js`에 95% 진행과 285 mL, 5 mm 한도, 수지 분모 0, 품질 진동, 28종과 784쌍 누락 검사를 넣는다.
+- [x] `node --test test/liquid-qualification.test.js`에서 위 실패를 확인한 뒤 `validation.js`, `backend.js`, `index.js`, `gallery.js`와 루트 `scripts/validate-liquid.js`에 시험 및 품질 판정을 연결한다.
+- [x] `node --test test/liquid-qualification.test.js test/liquid-gallery.test.js test/liquid-validation.test.js test/liquid-glass.test.js test/liquid-resident.test.js`를 실행한다. 성능과 수량, 표시와 물리, 미측정과 성공을 독립 판정해야 한다. `node scripts/validate-liquid.js`와 `node scripts/validate-liquid.js --boot`도 대조한다.
 - [ ] 위 장치·용기별 브라우저 시험을 실행하고 `src/guide/liquid.js`와 `src/guide/diagrams/liquid.mmd`의 설명을 실제 결과와 맞춘다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 33단계 코드·시험·판정을 함께 커밋한다.

@@ -44,20 +44,31 @@ export function fill(s,ml,c=s.cups[0]){
   s.initial=count;s.shortfall=Math.max(0,ml-count*s.unit);
   return count;
 }
-export function emit(s,dt){
-  if(!s.pour)return;
-  const d=s.d;
-  s.remainder=(s.remainder||0)+s.rate*dt;
-  const nozzle=s.spots??=[[0,0]];
-  if(nozzle.length===1)for(let i=-8;i<=8;i++)for(let j=-8;j<=8;j++){
-    if((i||j)&&Math.hypot(i,j)*d<=.008)nozzle.push([i*d,j*d]);
+// 각 동심원에서 서로 반대인 후보를 번갈아 골라 횡방향 편향을 줄인다.
+function disk(d){
+  const points=[[0,0]],r=.008-d/2;
+  for(let radius=r;radius>=.848*d;radius-=.87*d){
+    const n=Math.floor(Math.PI/Math.asin(.85*d/(2*radius)));
+    for(let i=0;i<n;i++){
+      const angle=(Math.floor(i/2)+(i%2)*Math.ceil(n/2))*2*Math.PI/n;
+      points.push([radius*Math.cos(angle),radius*Math.sin(angle)]);
+    }
   }
-  while(s.remainder+1e-10>=s.unit){
+  return points;
+}
+export function emit(s,dt){
+  if(!s.pour||!s.rate)return;
+  const d=s.d,nozzle=s.spots??=disk(d);
+  s.requestedMl=(s.requestedMl||0)+s.rate*dt;
+  s.remainder=(s.remainder||0)+s.rate*dt;
+  const speed=s.rate*1e-6/(Math.PI*.008**2);
+  while(s.remainder+s.unit*1e-9>=s.unit){
     let ok=false;
     for(let j=0;j<nozzle.length;j++){
       const [a,z]=nozzle[(s.cursor||0)%nozzle.length];
       s.cursor=(s.cursor||0)+1;
-      const p=[s.nozzle+a,s.height-.006,z];
+      const lag=Math.min(dt,Math.max(0,dt-(s.remainder-s.unit)/s.rate));
+      const p=[s.nozzle+a,s.height-.006+speed*lag,z];
       if(s.cups.some(c=>sweep(c,p,p,d*.5)))continue;
       let free=true;
       for(let i=s.n-1;i>=0;i--)if((s.y[i]-p[1])**2+(s.x[i]-p[0])**2+(s.z[i]-z)**2<.72*d*d){free=false;break;}
@@ -66,7 +77,8 @@ export function emit(s,dt){
           s.inv.place[s.n-1]=s.cups.findIndex(c=>contains(c,...p))+1;
           s.inv.origin[s.n-1]=0;
         }
-        s.remainder-=s.unit;s.created=(s.created||0)+1;ok=true;break;
+        s.stream[s.n-1]=s.streamId||1;
+        s.remainder=Math.max(0,s.remainder-s.unit);s.created=(s.created||0)+1;ok=true;break;
       }
     }
     if(!ok){

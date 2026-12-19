@@ -21,8 +21,10 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-gpu-mesh.test.js`에 개수 열 [0,2,0,1]과 빈 입력, 그룹 경계 양쪽, 한도 초과와 이전 프레임 잔류 인자를 넣는다.
-- [ ] `node --test test/liquid-gpu-mesh.test.js`에서 위 실패를 확인한 뒤 `gpu/mesh.js`, `gpu/mesh.wgsl`에 필드와 스캔을 만들고 `gpu/integrate.js`, `gpu/draw.js`에 간접 그리기와 실패 처리를 연결한다.
-- [ ] `node --test test/liquid-gpu-mesh.test.js test/liquid-resident.test.js test/liquid-surface.test.js`를 실행한다. 오프셋은 [0,0,2,2], 정점 수는 9다. 한도 초과와 빈 입력은 0이며 CPU 기준과 동점 없는 평면의 삼각형 수가 일치해야 한다.
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
+- [x] `test/liquid-gpu-mesh.test.js`에 개수 열 [0,2,0,1]과 빈 입력, 그룹 경계 양쪽, 한도 초과와 이전 프레임 잔류 인자를 넣는다.
+- [x] `node --test test/liquid-gpu-mesh.test.js`에서 위 실패를 확인한 뒤 `gpu/mesh.js`, `gpu/mesh.wgsl`에 필드와 스캔을 만들고 `gpu/integrate.js`, `gpu/draw.js`에 간접 그리기와 실패 처리를 연결한다.
+- [x] `node --test test/liquid-gpu-mesh.test.js test/liquid-resident.test.js test/liquid-surface.test.js`를 실행한다. 오프셋은 [0,0,2,2], 정점 수는 9다. 한도 초과와 빈 입력은 0이며 CPU 기준과 동점 없는 평면의 삼각형 수가 일치해야 한다.
 - [ ] 실제 GPU에서 진단 시에만 정점 일부를 읽어 CPU 기준과 오차 0.01셀 이내인지 대조한다. 출력 부족·장치 손실·컵 교체를 주입하고 할당량과 복귀 경로를 검사한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 32단계 코드·시험·판정을 함께 커밋한다.

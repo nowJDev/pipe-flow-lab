@@ -10,14 +10,30 @@ for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(let k=-1;k<=1;k++)offsets.push(i
 export const kernel=1/(1+6*.75**3+12*.5**3+8*.25**3);
 export function pairs(s){
   const {x,y,z,n,d}=s;
+  const h=1/(2*d),inv=1/d;
   const cells=s.cells??=new Map(), next=s.next??=new Int32Array(s.capacity);
   let list=s.list??=allocate(Math.max(n*16,128)), count=0;
-  cells.clear();
-  const h=1/(2*d),inv=1/d;
+  // 입자가 차지하는 영역이 작으면 해시 조회 대신 패딩한 밀집 셀을 쓴다.
+  let x0=Infinity,y0=Infinity,z0=Infinity,x1=-Infinity,y1=-Infinity,z1=-Infinity;
   for(let i=0;i<n;i++){
-    const key=Math.floor(x[i]*h)*1048576+Math.floor(y[i]*h)*1024+Math.floor(z[i]*h);
+    const a=Math.floor(x[i]*h),b=Math.floor(y[i]*h),c=Math.floor(z[i]*h);
+    x0=Math.min(x0,a);y0=Math.min(y0,b);z0=Math.min(z0,c);
+    x1=Math.max(x1,a);y1=Math.max(y1,b);z1=Math.max(z1,c);
+  }
+  let sy=z1-z0+3,sx=sy*(y1-y0+3);
+  const length=sx*(x1-x0+3);
+  let head=null,steps=offsets;
+  if(length>0&&length<1500000){
+    if(!s.head||s.head.length<length)s.head=new Int32Array(Math.ceil(length*1.3));
+    head=s.head;head.fill(-1,0,length);
+    steps=[];
+    for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++)steps.push(a*sx+b*sy+c);
+  }else{sx=1048576;sy=1024;cells.clear();}
+  const shift=head?(1-x0)*sx+(1-y0)*sy+1-z0:0;
+  for(let i=0;i<n;i++){
+    const key=shift+Math.floor(x[i]*h)*sx+Math.floor(y[i]*h)*sy+Math.floor(z[i]*h);
     for(let k=0;k<27;k++){
-      for(let j=cells.get(key+offsets[k]);j>=0;j=next[j]){
+      for(let j=head?head[key+steps[k]]:cells.get(key+steps[k]);j>=0;j=next[j]){
         let dx=(x[i]-x[j])*inv,dy=(y[i]-y[j])*inv,dz=(z[i]-z[j])*inv;
         let r2=dx*dx+dy*dy+dz*dz;
         if(r2>=4||s.separated?.(i,j))continue;
@@ -35,8 +51,8 @@ export function pairs(s){
         count++;
       }
     }
-    next[i]=cells.get(key)??-1;
-    cells.set(key,i);
+    if(head){next[i]=head[key];head[key]=i;}
+    else{next[i]=cells.get(key)??-1;cells.set(key,i);}
   }
   list.count=count;
   return list;

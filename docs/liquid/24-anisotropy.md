@@ -18,8 +18,10 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-anisotropy.test.js`에 같은 속력의 수직·수평 표본과 정지 입자, 큰 정수 ID와 배수 후 재배열을 넣는다. 기존 속력 한 값으로는 두 방향을 구분할 수 없다.
-- [ ] `node --test test/liquid-anisotropy.test.js`에서 위 실패를 확인한 뒤 `engine.js`, `liquid.worker.js`, `gpu/resident.worker.js`의 규격을 맞추고 `surface.js`, `gpu/draw.js`, `gpu/surface.wgsl`에 `ellipsoid(position, velocity, d)`의 같은 축 규칙을 적용한다.
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
+- [x] `test/liquid-anisotropy.test.js`에 같은 속력의 수직·수평 표본과 정지 입자, 큰 정수 ID와 배수 후 재배열을 넣는다. 기존 속력 한 값으로는 두 방향을 구분할 수 없다.
+- [x] `node --test test/liquid-anisotropy.test.js`에서 위 실패를 확인한 뒤 `engine.js`, `liquid.worker.js`, `gpu/resident.worker.js`의 규격을 맞추고 `surface.js`, `gpu/draw.js`, `gpu/surface.wgsl`에 `ellipsoid(position, velocity, d)`의 같은 축 규칙을 적용한다.
 - [ ] `node --test test/liquid-anisotropy.test.js test/liquid-surface.test.js test/liquid-glass.test.js test/liquid-resident.test.js`를 실행한다. 구의 중심 광선 길이 2r, 축 반경 곱 오차 10⁻⁵ 이하와 벽 차단을 확인한다.
 - [ ] 정면·측면·위에서 노즐을 보고, 정지 중 카메라만 돌려 늘어나는 축이 세계 속도를 따르는지 검사한다. 배수와 CPU 복귀 후 속도색과 ID도 대조한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 24단계 코드·시험·판정을 함께 커밋한다.

@@ -40,8 +40,9 @@ export function startResident(host){
         }
         meshes.push(desc);
       });
+      const factor=mode==='surface'&&(scene.userData.rounds??2)<4?.5:1;
       frame={type:'camera',view:camera.matrixWorldInverse.elements,proj:camera.projectionMatrix.elements,
-        width:base.width,height:base.height,scale,mode,meshes,transmission:scene.userData.transmission};
+        width:Math.ceil(factor*base.width),height:Math.ceil(factor*base.height),scale,mode,meshes,mesh:scene.userData.mesh,selected:scene.userData.selected,rounds:scene.userData.rounds,transmission:scene.userData.transmission};
       if(ready)worker.postMessage(frame);
     },
     terminate(){

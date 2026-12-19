@@ -38,3 +38,9 @@ export async function sampleCost(s,step,frames){
   return {mm:s.d*1000,p95:times[Math.ceil(frames*.95)-1],median:times[Math.floor(frames/2)],
     ratio:(s.time-start)*1000/Math.max(.001,times.reduce((a,b)=>a+b)),frames};
 }
+export function preferGpu(record,device){
+  if(!record||device==='cpu')return false;
+  const {cpu,cost,births,valid,delta}=record;
+  return valid&&births>0&&delta<=1&&Number.isFinite(cpu+cost)&&cost>0&&
+    (device!=='auto'||cost<.9*cpu);
+}

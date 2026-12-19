@@ -21,8 +21,10 @@
 
 ## 구현과 검증 순서
 
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
 - [ ] `test/liquid-execution.test.js`에 두 장치 모두 목표 미달이고 GPU가 더 빠른 경우, 빈 용기, 재고 불일치, CPU 강제와 늦은 측정 응답을 추가한다. 초기 정지 상태만 비교하면 순위가 뒤집히는 입력을 쓴다.
-- [ ] `node --test test/liquid-execution.test.js`에서 위 실패를 확인한 뒤 `backend.js`, `runner.js`, `gpu/probe.js`, `gpu/integrate.js`, `gpu/resident.worker.js`, `index.js`에 공통 측정과 선택을 연결한다.
-- [ ] `node --test test/liquid-execution.test.js test/liquid-backend.test.js test/liquid-resident.test.js`를 실행한다. 재고가 틀린 고속 후보는 제외하고 측정 전후 실제 작업의 시간·생성량은 같아야 한다.
+- [x] `node --test test/liquid-execution.test.js`에서 위 실패를 확인한 뒤 `backend.js`, `runner.js`, `gpu/probe.js`, `gpu/integrate.js`, `gpu/resident.worker.js`, `index.js`에 공통 측정과 선택을 연결한다.
+- [x] `node --test test/liquid-execution.test.js test/liquid-backend.test.js test/liquid-resident.test.js`를 실행한다. 재고가 틀린 고속 후보는 제외하고 측정 전후 실제 작업의 시간·생성량은 같아야 한다.
 - [ ] 일반 유리컵과 부츠에서 자동·CPU·지원 GPU 경로의 급수 비용과 선택 사유를 비교한다. 강제 손실 시 생성 ID 중복과 미반환 버퍼를 검사한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 22단계 코드·시험·판정을 함께 커밋한다.

@@ -21,8 +21,10 @@ WebGL의 `front.depthTexture`와 `volume`, 상주 경로의 누적 두께와 최
 
 ## 구현과 검증 순서
 
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
 - [ ] `test/liquid-depth.test.js`에 빈 장면, 구 두 개가 겹친 광선, 중간의 불투명 벽, 투명 유리와 비스듬한 광선을 넣는다. 거리와 전방 깊이를 혼용하는 계산을 검출한다.
 - [ ] `node --test test/liquid-depth.test.js`에서 위 실패를 확인한 뒤 `optics.js`에 기준 `visibleSpan(ray, interval, clip)`을 두고 `surface.js`, `surface.glsl`, `gpu/draw.js`, `gpu/surface.wgsl`의 Z·H·M 출력을 통일한다.
-- [ ] `node --test test/liquid-depth.test.js test/liquid-surface.test.js test/liquid-glass.test.js`를 실행한다. 동일 중심의 구 두 개는 가중치 1에서 Z가 같고 H가 두 배다. 빈 영역은 무효이고 가린 구간은 H에 기여하지 않는다.
+- [x] `node --test test/liquid-depth.test.js test/liquid-surface.test.js test/liquid-glass.test.js`를 실행한다. 동일 중심의 구 두 개는 가중치 1에서 Z가 같고 H가 두 배다. 빈 영역은 무효이고 가린 구간은 H에 기여하지 않는다.
 - [ ] 두 경로의 Z·H·M을 같은 시점에서 읽어 중심 광선의 기준값과 비교한다. 크기 변경·컵 교체·빈 컵에서 잔상이 없어야 한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 25단계 코드·시험·판정을 함께 커밋한다.

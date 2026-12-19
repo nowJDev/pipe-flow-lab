@@ -5,30 +5,44 @@ import {measure} from '../inventory.js';
 export const eligible=r=>r.delta<=1&&r.cost>0&&r.cost<r.cpu&&r.p95<=33.3&&r.ratio>=.9;
 const rank=(a,p)=>a.slice().sort((x,y)=>x-y)[Math.ceil(a.length*p)-1];
 
-export async function probe(s,gpu,seed,full){
-  const trial=experiment(structuredClone(seed)),cpu=[],cost=[];
-  let delta=0;
-  for(let i=0;i<6;i++){
-    const dt=prepare(trial);
-    let t=performance.now();
-    cpuStep(trial,dt);measure(trial);
-    if(i)cpu.push(performance.now()-t);
-    t=performance.now();
-    await gpu.step(dt,s.n);
-    if(i)cost.push(performance.now()-t);
-    delta=Math.max(delta,...trial.inv.counts.map((n,k)=>Math.abs(n-s.inv.counts[k])));
-  }
-  const frameTimes=[],ratios=[];
-  for(let i=0;i<(full?5:1);i++){
-    const start=s.time,t0=performance.now();
-    for(let j=0;j<(full?120:8);j++){
-      const t=performance.now();
-      await gpu.step(prepare(s),s.n);
-      gpu.draw();
-      await gpu.complete();
-      frameTimes.push(performance.now()-t);
+// 동일한 모의 시간과 급수 명령으로 양쪽 경로의 실제 처리량을 잰다.
+export async function profile(seed,state,advance,complete,full){
+  const trial=experiment(structuredClone(seed)),cpu=[],cost=[],frames=[];
+  let delta=0,valid=true,interval=0;
+  const runs=full?5:3;
+  const batch=full?24:5;
+  for(let k=0;k<=runs;k++){
+    const supply=k>0;
+    state.pour=trial.pour=supply;
+    const start=state.time;
+    let a=0,b=0;
+    for(let j=0;j<batch;j++){
+      let t=performance.now();
+      const budget=Math.min(1/240,.25*state.d/Math.max(.001,trial.maxSpeed,state.maxSpeed));
+      const dt=prepare(trial,1,budget);
+      cpuStep(trial,dt);measure(trial);
+      a+=performance.now()-t;
+      t=performance.now();
+      const n=state.n;
+      const span=prepare(state,1,dt);
+      await advance(span,n);
+      b+=performance.now()-t;
+      delta=Math.max(delta,...trial.inv.counts.map((count,i)=>Math.abs(count-state.inv.counts[i])));
+      valid&&=Math.abs(span-dt)<1e-9&&state.created===trial.created&&state.n===trial.n&&
+        !trial.inv.leaks&&!state.inv.leaks&&(!state.n||Number.isFinite(state.compression)&&state.compression<.5);
     }
-    ratios.push((s.time-start)*1000/Math.max(.001,performance.now()-t0));
+    const t=performance.now();
+    await complete();
+    b+=performance.now()-t;
+    if(k){
+      interval=state.time-start;
+      cpu.push(a/interval);cost.push(b/interval);frames.push(b);
+    }
   }
-  return {cpu:rank(cpu,.5),cost:rank(cost,.5),delta,p95:rank(frameTimes,.95),ratio:rank(ratios,.5),frames:frameTimes.length,date:Date.now()};
+  const median=rank(cost,.5);
+  return {cpu:rank(cpu,.5),cost:median,ratio:1000/Math.max(.001,median),valid,births:state.created,
+    delta,p95:rank(frames,.95),frames:batch*runs,date:Date.now()};
+}
+export function probe(s,gpu,seed,full){
+  return profile(seed,s,gpu.step,()=>{gpu.draw();return gpu.complete();},full);
 }

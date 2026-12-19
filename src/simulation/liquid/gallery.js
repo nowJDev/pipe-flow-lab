@@ -115,6 +115,8 @@ function draw(results,mm){
   $('progress').textContent='비교 완료 · '+mm+' mm · CPU PBF';
 }
 export function comparison(spec,pause){
+  $('basis').add(new Option('PBF / DFSPH · 정지','rest'));
+  $('basis').add(new Option('PBF / DFSPH · 25 mL 급수','supply'));
   let task;
   function stop(message=''){
     if(task){
@@ -134,11 +136,20 @@ export function comparison(spec,pause){
     w.onmessage=({data})=>{
       if(w!==task)return;
       if(data.error)stop(data.error);
+      else if(data.rows){
+        stop('CPU 비교 · 표면장력 0 · 수위는 A 입자의 최고점입니다.');
+        const table=document.createElement('table');
+        const add=values=>{const row=table.insertRow();for(const v of values)row.insertCell().textContent=v;};
+        add(['모델','초','A mL','수위 mm','유출각 °','압축 %','누수','발산','ms/모의 초']);
+        for(const r of data.rows)add([r.model.toUpperCase(),r.time.toFixed(2),r.a.toFixed(2),r.level==null?'–':(r.level*1000).toFixed(1),
+          r.angle?.toFixed(1)??'–',(100*r.peak).toFixed(2),r.leaks,r.df?.divergence.mean?.toExponential(2)??'–',Math.round(r.msPerS)]);
+        $('results').replaceChildren(table);
+      }
       else if(data.results){stop();draw(data.results,data.mm);}
       else $('progress').textContent='독립 계산 중 · '+data.progress+'%';
     };
     w.onerror=e=>{if(task===w)stop('비교 실패 · '+e.message);};
-    w.postMessage({spec:spec(),boot:$('basis').value==='boot',fraction:$('basis').value==='fraction'});
+    w.postMessage({solver:['rest','supply'].includes($('basis').value)?$('basis').value:null,spec:spec(),boot:$('basis').value==='boot',fraction:$('basis').value==='fraction'});
   };
   $('cancel').onclick=()=>stop('비교 중단');
   return ()=>{stop();$('results').replaceChildren();};

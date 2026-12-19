@@ -15,8 +15,10 @@
 
 ## 구현과 검증 순서
 
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
 - [ ] `test/liquid-optical-water.test.js`에 정면·접선 입사, 두께 0과 증가하는 두께, 유리 앞뒤 입자와 화면 밖 굴절을 넣는다. 투명도 0.5가 두 번 적용되는 오류를 검출한다.
-- [ ] `node --test test/liquid-optical-water.test.js`에서 위 실패를 확인한 뒤 `optics.js`의 `waterLight(cosine, thicknessM, absorption)`과 `surface.glsl`, `surface.js`, `gpu/surface.wgsl`, `gpu/draw.js`, `view.js`를 같은 합성 순서로 맞춘다.
-- [ ] `node --test test/liquid-optical-water.test.js test/liquid-surface.test.js test/liquid-glass.test.js`를 실행한다. 정면 F는 0.020~0.021, 접선 F는 1이다. H=0에서 T=1이며 흡광이 클수록 투과율이 커지지 않아야 한다.
+- [x] `node --test test/liquid-optical-water.test.js`에서 위 실패를 확인한 뒤 `optics.js`의 `waterLight(cosine, thicknessM, absorption)`과 `surface.glsl`, `surface.js`, `gpu/surface.wgsl`, `gpu/draw.js`, `view.js`를 같은 합성 순서로 맞춘다.
+- [x] `node --test test/liquid-optical-water.test.js test/liquid-surface.test.js test/liquid-glass.test.js`를 실행한다. 정면 F는 0.020~0.021, 접선 F는 1이다. H=0에서 T=1이며 흡광이 클수록 투과율이 커지지 않아야 한다.
 - [ ] 정지된 유리컵과 부츠를 회전해 가장자리 반사, 벽 앞 물방울, 배경 왜곡과 상주 근사 모드의 차이를 확인한다. 유리 투명도 0·50·85·100%에서 재고를 대조한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 27단계 코드·시험·판정을 함께 커밋한다.

@@ -59,13 +59,14 @@ export function drain(s){
   for(let i=0;i<s.n;i++){
     if(s.inv.place[i]===3){for(const map of s.inv.tracks)map.delete(s.id[i]);s.drained++;continue;}
     if(i!==j){
-      for(const k of [...fields,'id','phase'])s[k][j]=s[k][i];
+      s.classes[j]=s.classes[i];
+      for(const k of [...fields,'id','phase','stream'])s[k][j]=s[k][i];
       s.inv.place[j]=s.inv.place[i];s.inv.origin[j]=s.inv.origin[i];
     }
     j++;
   }
   s.inv.place.fill(0,j);s.inv.origin.fill(0,j);
-  s.n=j;measure(s);
+  s.classes.length=j;s.n=j;measure(s);
 }
 export function totals(s){
   const {counts,events,leaks,transfer,returned}=s.inv;

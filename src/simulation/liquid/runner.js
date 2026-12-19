@@ -1,31 +1,35 @@
 // 공통 초기 조건으로 장치를 측정하고 GPU 실행 실패 시 같은 입력에서 CPU로 이어 간다.
 import {experiment,cpuStep} from './engine.js';
-import {quality,choose,measure,automatic,sampleCost} from './backend.js';
+import {measure} from './inventory.js';
+import {profile} from './gpu/probe.js';
+import {quality,preferGpu,automatic,sampleCost} from './backend.js';
 import {createGPU} from './gpu/solver.js';
 import {vessel} from './vessels.js';
 
 export async function runner(spec){
   let mm=spec.mm||5;
-  let gpu,cpu=0,cost=0,why,record;
+  let gpu,why,record;
   const special=spec.cups.some(c=>c.shape);
-  const supported=!special&&spec.model==='pbf'&&spec.device!=='cpu';
+  const supported=!special&&spec.model==='pbf'&&!['cpu','wasm'].includes(spec.device);
   if(supported){
     try{
       gpu=await createGPU(spec.mm||2.5);
       if(gpu){
         record=spec.record;
         if(!record){
-          const trial=()=>experiment({...quality(5),cups:[vessel('square')],fill:250});
-          const a=trial(),b=trial();
-          cpu=await measure(()=>cpuStep(a,.001),7);
-          cost=await measure(()=>gpu.step(b,.001),7);
-          if(b.n!==a.n||b.compression>.5)throw Error('GPU 기준 수조 검사 실패');
-          record={cpu,cost,date:Date.now()};
+          const seed={...spec,...quality(mm)};
+          const b=experiment(structuredClone(seed));
+          record=await profile(seed,b,async dt=>{
+            if(b.n)await gpu.step(b,dt);else cpuStep(b,dt);
+            measure(b);
+          },()=>{},spec.full);
         }
       }
     }catch(e){why=e.message;gpu?.dispose();gpu=null;record=null;}
   }
-  const plan=choose(supported?spec.device:'cpu',record?.cpu,record?.cost);
+  const plan={backend:gpu&&preferGpu(record,spec.device)?'WebGPU':'CPU',
+    reason:record?'급수 CPU '+record.cpu.toFixed(0)+' / 혼합 '+record.cost.toFixed(0)+' ms/모의 초'+
+      (record.valid&&record.delta<=1&&record.births?'':' · 급수 대조 실패'):supported?'WebGPU 미지원':'CPU 직접 선택'};
   if(special)plan.reason='특수 용기 · CPU 형상 해석';
   if(why)plan.reason='WebGPU 초기화 실패 · '+why;
   if(spec.model!=='pbf')plan.reason='연구 사례 · CPU 기준 계산';
@@ -51,7 +55,20 @@ export async function runner(spec){
     }
   }
   const state=experiment({...spec,...plan,...(spec.model==='pockets'?{capacity:180000,d:mm*.001}:quality(mm)),...(spec.model==='neck'?{capacity:mm<5?80000:10000}:{})});
+  if(spec.model==='dfsph'&&spec.device==='webgpu'){
+    if(!special&&spec.cups.length===2&&!spec.sigma&&mm>=4){
+      try{
+        gpu=await (await import('./gpu/dfsph.js')).createDFGPU();
+        if(gpu){state.backend='WebGPU';state.reason='DFSPH 혼합 · 벽과 이웃은 CPU';}
+        else state.reason='WebGPU 미지원 · CPU DFSPH';
+      }catch(e){state.reason='CPU DFSPH · '+e.message;}
+    }else state.reason='GPU DFSPH는 기본 용기 2개 · 4~5 mm · 표면장력 0에서 지원 · CPU 사용';
+  }
   if(!gpu&&mm<4)state.reason+=' · 고해상도 CPU 저속 실행';
+  if(!gpu&&spec.model==='pbf'&&['auto','wasm'].includes(spec.device)){
+    try{state.reason+=' · '+await (await import('./wasm/pool.js')).tune(state,spec);}
+    catch(e){state.reason+=' · JS 유지 · '+e.message;}
+  }
   async function advance(s,dt){
     if(gpu&&s.n){
       const before=s.step;
@@ -59,6 +76,7 @@ export async function runner(spec){
       catch(e){
         gpu.dispose();gpu=null;
         s.backend='CPU';s.reason='WebGPU 중단 · '+before+'스텝에서 복구 · '+e.message;
+        if(s.model==='dfsph')throw Object.assign(Error(e.message),{retryCPU:true});
         if(s.step!==before)throw e;
       }
     }

@@ -27,8 +27,10 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-clock.test.js`에 가짜 시계로 1배속 1초, 숨김 5초, 0.5배속 2초를 넣는다. 매 10 ms마다 예산을 모두 소진하면 W=3, T=S=2다. 단일 120 ms 정체에서 유실 70 ms가 누락되는 경우도 재현한다.
-- [ ] `node --test test/liquid-clock.test.js`에서 위 실패를 확인한 뒤 `clock.js`를 만들고 `liquid.worker.js`, `gpu/resident.worker.js`, `engine.js`, `index.js`의 승인·표본 경로에 연결한다.
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
+- [x] `test/liquid-clock.test.js`에 가짜 시계로 1배속 1초, 숨김 5초, 0.5배속 2초를 넣는다. 매 10 ms마다 예산을 모두 소진하면 W=3, T=S=2다. 단일 120 ms 정체에서 유실 70 ms가 누락되는 경우도 재현한다.
+- [x] `node --test test/liquid-clock.test.js`에서 위 실패를 확인한 뒤 `clock.js`를 만들고 `liquid.worker.js`, `gpu/resident.worker.js`, `engine.js`, `index.js`의 승인·표본 경로에 연결한다.
 - [ ] `node --test test/liquid-clock.test.js test/liquid-pbf.test.js test/liquid-transfer.test.js test/liquid-resident.test.js`를 실행한다. 실패 재시도와 표본 슬롯 부족에도 예산 항등식 오차가 10⁻⁸초 이하이고 시간 역행이 없어야 한다.
-- [ ] Chrome에서 급수 도중 정지·탭 왕복·배속 변경을 반복해 지연, 첫 물 표시와 복귀 순간의 생성량을 확인한다.
+- [x] Chrome에서 급수 도중 정지·탭 왕복·배속 변경을 반복해 지연, 첫 물 표시와 복귀 순간의 생성량을 확인한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 21단계 코드·시험·판정을 함께 커밋한다.

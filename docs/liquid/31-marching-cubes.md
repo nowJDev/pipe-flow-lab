@@ -26,8 +26,10 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-marching-cubes.test.js`에 빈 장, 단일 구, 평면, 분리된 격실, 한도보다 삼각형 하나가 많은 경우를 넣는다. 잘린 메시를 성공으로 취급하는 오류를 검출한다.
-- [ ] `node --test test/liquid-marching-cubes.test.js`에서 위 실패를 확인한 뒤 `mesh.js`와 `mesh.worker.js`를 추가해 `view.js`, `surface.js`에 연결한다. 기준 메타볼 실험과 제품용 장을 별도 시험으로 둔다.
-- [ ] `node --test test/liquid-marching-cubes.test.js test/liquid-surface.test.js test/liquid-glass.test.js test/liquid-geometry.test.js`를 실행한다. 평면 교점 오차는 한 셀의 10⁻⁴ 이하, 빈 장의 정점은 0개다. 닫힌 시험 구의 모서리는 두 번씩 사용되고 초과 시 부분 메시를 표시하지 않는다.
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
+- [x] `test/liquid-marching-cubes.test.js`에 빈 장, 단일 구, 평면, 분리된 격실, 한도보다 삼각형 하나가 많은 경우를 넣는다. 잘린 메시를 성공으로 취급하는 오류를 검출한다.
+- [x] `node --test test/liquid-marching-cubes.test.js`에서 위 실패를 확인한 뒤 `mesh.js`와 `mesh.worker.js`를 추가해 `view.js`, `surface.js`에 연결한다. 기준 메타볼 실험과 제품용 장을 별도 시험으로 둔다.
+- [x] `node --test test/liquid-marching-cubes.test.js test/liquid-surface.test.js test/liquid-glass.test.js test/liquid-geometry.test.js`를 실행한다. 평면 교점 오차는 한 셀의 10⁻⁴ 이하, 빈 장의 정점은 0개다. 닫힌 시험 구의 모서리는 두 번씩 사용되고 초과 시 부분 메시를 표시하지 않는다.
 - [ ] 유리컵 확대와 정지, 부츠·격실 단면, 재생 복귀와 연속 교체를 시험한다. 메시·수면을 전환해도 물리 시각과 재고는 같아야 한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 31단계 코드·시험·판정을 함께 커밋한다.

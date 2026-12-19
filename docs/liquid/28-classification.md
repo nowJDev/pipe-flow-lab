@@ -20,8 +20,10 @@
 
 ## 구현과 검증 순서
 
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
 - [ ] `test/liquid-classification.test.js`에 급수·충돌·분리·재합류 시각 열, 벽 너머 근접 표본, 정렬과 재사용 ID를 넣는다. 한 프레임마다 분류가 뒤집히는 조건을 재현한다.
-- [ ] `node --test test/liquid-classification.test.js`에서 위 실패를 확인한 뒤 `classification.js`, `engine.js`, `neighbors.js`, `gpu/integrate.js`, `surface.js`, `gpu/draw.js`에서 이력과 그리기 대상을 연결한다.
+- [x] `node --test test/liquid-classification.test.js`에서 위 실패를 확인한 뒤 `classification.js`, `engine.js`, `neighbors.js`, `gpu/integrate.js`, `surface.js`, `gpu/draw.js`에서 이력과 그리기 대상을 연결한다.
 - [ ] `node --test test/liquid-classification.test.js test/liquid-surface.test.js test/liquid-outlets.test.js test/liquid-transfer.test.js`를 실행한다. 시점과 표시 FPS에 관계없이 같은 승인 시각에서 분류가 같고 세 집합의 합집합은 대상 입자 전체이며 교집합은 비어야 한다.
 - [ ] 급수 중단 후 마지막 방울, 부츠 가장자리 유출, 이중 격실 합류를 정상 속도와 일시정지로 검사한다. 21~28단계의 첫 중간 검증을 기록한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 28단계 코드·시험·판정을 함께 커밋한다.

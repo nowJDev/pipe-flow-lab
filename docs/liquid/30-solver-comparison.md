@@ -24,8 +24,10 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-solver-comparison.test.js`에 반복 한도 소진, 내부 표본 없음, 세 번째 실패 직전 급수와 동일 시각 비교를 넣는다. 실패 결과가 시간과 재고에 포함되는 현행 경로를 검출한다.
-- [ ] `node --test test/liquid-solver-comparison.test.js`에서 위 실패를 확인한 뒤 `dfsph.js`, `checkpoint.js`, `compare.js`, `compare.worker.js`, `runner.js`와 새 `gpu/dfsph.wgsl`, `gpu/dfsph.js`에 두 잔차와 승인 경계를 연결한다.
-- [ ] `node --test test/liquid-solver-comparison.test.js test/liquid-dfsph.test.js test/liquid-wetting.test.js test/liquid-transfer.test.js`를 실행한다. 수렴·미수렴·판정 불가를 구분하고 거절된 시도 전후 ID와 재고가 일치해야 한다.
+[구현 결과와 검증 범위](results-21-33.md)에서 실제 지원 조건과 미달 항목을 확인할 수 있다.
+
+- [x] `test/liquid-solver-comparison.test.js`에 반복 한도 소진, 내부 표본 없음, 세 번째 실패 직전 급수와 동일 시각 비교를 넣는다. 실패 결과가 시간과 재고에 포함되는 현행 경로를 검출한다.
+- [x] `node --test test/liquid-solver-comparison.test.js`에서 위 실패를 확인한 뒤 `dfsph.js`, `checkpoint.js`, `compare.js`, `compare.worker.js`, `runner.js`와 새 `gpu/dfsph.wgsl`, `gpu/dfsph.js`에 두 잔차와 승인 경계를 연결한다.
+- [x] `node --test test/liquid-solver-comparison.test.js test/liquid-dfsph.test.js test/liquid-wetting.test.js test/liquid-transfer.test.js`를 실행한다. 수렴·미수렴·판정 불가를 구분하고 거절된 시도 전후 ID와 재고가 일치해야 한다.
 - [ ] Chrome에서 PBF와 DFSPH의 같은 물리 시각 결과를 표로 대조한다. 반복 한도 강제 축소와 GPU 손실 때의 문구·마지막 상태를 확인한다.
 - [ ] [공통 검사와 기록](README.md#단계별-완료-기준)을 마치고 30단계 코드·시험·판정을 함께 커밋한다.

@@ -64,7 +64,7 @@ fn projected(input:Point)->Point{
 fn predict(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i>=u32(cfg.fluid.x)){return;}
-  oldPosition[i]=src[i].p;
+  oldPosition[i]=vec4f(src[i].p.xyz,src[i].normal.x);
   let dt=cfg.fluid.z;
   var a=src[i];
   a.p=vec4f(a.p.xyz+dt*(a.v.xyz-vec3f(0.,cfg.tap.z*dt,0.)),1.);
@@ -126,6 +126,7 @@ fn visit(i:u32,mode:u32)->vec4f{
   var diag=0.;
   var grad=-2.*a.normal.w*a.normal.xyz;
   var shift=vec3f(0.);
+  var neighbors=0.;
   if(mode==1u){shift=grad*info[i].x;}
   for(var k=0;k<27;k++){
     let key=c+vec3i(k%3,k/3%3,k/9)-vec3i(1);
@@ -144,11 +145,11 @@ fn visit(i:u32,mode:u32)->vec4f{
       let g=dp*(-.44762328*(1.-.5*r)*(1.-.5*r)/r);
       if(mode==0u){rho+=w;grad+=g;diag+=dot(g,g);}
       if(mode==1u){shift+=(info[i].x+info[j].x)*g;}
-      if(mode==2u){shift+=cfg.fluid.w*w*(b.v.xyz-a.v.xyz);}
+      if(mode==2u){neighbors+=1.;shift+=cfg.fluid.w*w*(b.v.xyz-a.v.xyz);}
     }
   }
   if(mode==0u){return vec4f(-max(0.,rho-1.)/(diag+dot(grad,grad)+.03),rho,0.,0.);}
-  return vec4f(shift,0.);
+  return vec4f(shift,neighbors);
 }
 @compute @workgroup_size(64)
 fn density(@builtin(global_invocation_id) tid:vec3u){
@@ -214,7 +215,8 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i>=u32(cfg.fluid.x)){return;}
   var a=src[i];
-  var v=a.v.xyz+visit(i,2u).xyz;
+  let near=visit(i,2u);
+  var v=a.v.xyz+near.xyz;
   if(a.normal.w>.19){v-=min(0.,dot(a.normal.xyz,v-a.wall.xyz))*a.normal.xyz;}
   let p=a.p.xyz;
   if(!(length(v)<100.&&length(p)<10.&&a.p.w<100.)){atomicStore(&stats[10],1u);}
@@ -239,6 +241,18 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
       if(place==1u&&a.v.w==2.){atomicAdd(&stats[12],1u);}
       a.v.w=0.;
     }
+  }
+  let jet=v.y< -.12&&((abs(p.x-cfg.tap.x)<.012&&abs(p.z)<.012)||a.v.w>0.);
+  let kind=select(select(3.,1.,jet&&near.w>0.),2.,near.w>=8.||(near.w>2.&&!jet));
+  let prior=oldPosition[i].w;
+  let prev=floor(prior);
+  let elapsed=fract(prior)+cfg.fluid.z;
+  let keep=prev>0.&&prev!=kind&&elapsed<.02&&!(prev==1.&&!jet);
+  a.normal.x=select(kind,prev+elapsed,keep);
+  a.normal.y=0.;
+  if(place==1u||place==2u){
+    let c=cfg.cups[place-1u];
+    a.normal.y=f32(zone(place-1u,turn(vec4f(-c.q.xyz,c.q.w),p-c.pivot.xyz)));
   }
   a.wall.w=f32(place);
   a.v=vec4f(v,a.v.w);

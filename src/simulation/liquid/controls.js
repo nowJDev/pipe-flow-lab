@@ -51,8 +51,8 @@ export function setup(){
       <p>회전 고리 모드에서는 바닥 중심을 기준으로 X(빨강)는 위아래, Y(초록)와 Z(파랑)는 좌우로 끕니다. 양의 Z 기울기는 시계 방향입니다.</p>
     </details>
     <details id="l-comparison">
-      <summary>A와 B 독립 비교</summary>
-      <p>두 용기에 각각 초기 A 설정량을 채우고 0.1초부터 90°까지 같은 속도로 기울입니다. CPU PBF로 1.05초씩 계산합니다. 원래 장면은 보존됩니다.</p>
+      <summary>용기와 해석기 독립 비교</summary>
+      <p>두 용기에 각각 초기 A 설정량을 채우고 0.1초부터 90°까지 같은 속도로 기울입니다. CPU PBF로 1.05초씩 계산합니다. 해석기 비교는 현재 초기량에서 표면장력 0으로 0.5초 동안 정지 또는 급수를 시험합니다. 원래 장면은 보존됩니다.</p>
       <div class="l-row">
         <select id="l-basis" aria-label="비교 기준"><option value="volume">같은 부피</option><option value="fraction">같은 충전율</option><option value="boot">부츠 앞코 세 방향 · 150 mL</option></select>
         <button id="l-compare" class="l-key">비교 실행</button><button id="l-cancel" disabled>비교 중단</button>
@@ -82,6 +82,7 @@ export function setup(){
         <label>입자 간격 <select id="l-spacing"><option value="0">자동</option><option>5</option><option>4</option><option>2.5</option><option>2</option><option>1.5</option><option>1.25</option></select> mm</label>
         <label>초기 A <input id="l-fill" type="number" min="0" max="400" value="100"> mL</label>
         <label>재생 <select id="l-speed"><option value="1">1×</option><option value=".5">0.5×</option><option value=".25">0.25×</option></select></label>
+        <label>수면 품질 <select id="l-quality"><option value="auto">자동</option><option value="0">절약</option><option value="1">일반</option><option value="2">고급</option></select></label>
         <button id="l-apply" class="l-key">새 실험 적용</button>
         <button id="l-remeasure">다시 측정</button>
       </div>
