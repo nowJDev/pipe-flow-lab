@@ -31,7 +31,8 @@ export async function createDraw(device,canvas,buffers){
   const bin=buffers.map(buffer=>device.createBindGroup({layout:counter.getBindGroupLayout(0),
     entries:[resource(0,uniform),resource(1,buffer),resource(4,cells)]}));
   const meshes=new Map();
-  let depth,volume,quad,frame;
+  let depth,glass,volume,quad,frame;
+  const masks=new Map();
   function camera(m){
     frame=m;
     for(const obj of m.meshes){
@@ -56,18 +57,23 @@ export async function createDraw(device,canvas,buffers){
     const kind=['surface','particles','speed','density','grid'].indexOf(mode);
     const water=kind===0;
     if(!depth||canvas.width!==width||canvas.height!==height){
-      depth?.destroy();volume?.destroy();
+      depth?.destroy();glass?.destroy();volume?.destroy();
       canvas.width=width;canvas.height=height;
       const size={width,height};
       const usage=GPUTextureUsage.RENDER_ATTACHMENT;
       depth=device.createTexture({size,format:'depth24plus',usage});
+      glass=device.createTexture({size,format:'depth24plus',usage:usage|GPUTextureUsage.TEXTURE_BINDING});
+      for(const pipeline of [particles,front,grid,post]){
+        masks.set(pipeline,device.createBindGroup({layout:pipeline.getBindGroupLayout(1),
+          entries:[{binding:0,resource:glass.createView()}]}));
+      }
       volume=device.createTexture({size,format:'rgba16float',usage:usage|GPUTextureUsage.TEXTURE_BINDING});
       quad=bind(post,{binding:2,resource:volume.createView()});
     }
     const enc=device.createCommandEncoder(),output=context.getCurrentTexture().createView();
     const layer=view=>({view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]});
     const limit=scene.find(o=>o.clip!=null)?.clip??1e6;
-    device.queue.writeBuffer(uniform,0,new Float32Array([...view,...proj,scale,d*scale*(water?.84:.485),kind,d,n,limit,0,0]));
+    device.queue.writeBuffer(uniform,0,new Float32Array([...view,...proj,scale,d*scale*(water?.84:.485),kind,d,n,limit,frame.transmission,0]));
     if(kind===4){
       enc.clearBuffer(cells);
       const count=enc.beginComputePass();
@@ -75,27 +81,35 @@ export async function createDraw(device,canvas,buffers){
       count.dispatchWorkgroups(Math.ceil(n/64));count.end();
     }
     const ds={view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'};
-    const z=enc.beginRenderPass({colorAttachments:[],depthStencilAttachment:ds});
-    z.setPipeline(opaque);z.setBindGroup(0,depthGroup);
-    scene.forEach(({key},i)=>{
-      const g=meshes.get(key);
-      if(!g)return;
-      z.setVertexBuffer(0,g.vertex);
-      if(g.index){z.setIndexBuffer(g.index,g.format);z.drawIndexed(g.count,1,0,0,i);}
-      else z.draw(g.count,1,0,i);
-    });
-    z.end();
+    // 불투명 물체는 깊이 검사로 가리고 투명 벽은 물의 알파에만 반영한다.
+    for(const transparent of [false,true]){
+      const attachment=transparent?{...ds,view:glass.createView()}:ds;
+      const z=enc.beginRenderPass({colorAttachments:[],depthStencilAttachment:attachment});
+      z.setPipeline(opaque);z.setBindGroup(0,depthGroup);
+      scene.forEach(({key,glass},i)=>{
+        if(glass!==transparent)return;
+        const g=meshes.get(key);
+        if(!g)return;
+        z.setVertexBuffer(0,g.vertex);
+        if(g.index){z.setIndexBuffer(g.index,g.format);z.drawIndexed(g.count,1,0,0,i);}
+        else z.draw(g.count,1,0,i);
+      });
+      z.end();
+    }
     const pass=enc.beginRenderPass({colorAttachments:[layer(water?volume.createView():output)],
       depthStencilAttachment:{...ds,depthLoadOp:'load'}});
+    const pipeline=kind===4?grid:water?front:particles;
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(1,masks.get(pipeline));
     if(kind===4){
-      pass.setPipeline(grid);pass.setBindGroup(0,gridCell);pass.draw(6,256*256);
+      pass.setBindGroup(0,gridCell);pass.draw(6,256*256);
     }else{
-      pass.setPipeline(water?front:particles);pass.setBindGroup(0,layers[read][water?0:1]);pass.draw(6,n);
+      pass.setBindGroup(0,layers[read][water?0:1]);pass.draw(6,n);
     }
     pass.end();
     if(water){
       const final=enc.beginRenderPass({colorAttachments:[layer(output)]});
-      final.setPipeline(post);final.setBindGroup(0,quad);final.draw(3);final.end();
+      final.setPipeline(post);final.setBindGroup(0,quad);final.setBindGroup(1,masks.get(post));final.draw(3);final.end();
     }
     device.queue.submit([enc.finish()]);
   }

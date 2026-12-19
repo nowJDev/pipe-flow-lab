@@ -10,6 +10,12 @@ struct Face { @builtin(position) loc:vec4f, @location(0) gap:f32 }
 @group(0) @binding(4) var<storage,read_write> counts:array<atomic<u32>>;
 @group(0) @binding(5) var<storage,read> cells:array<u32>;
 
+@group(1) @binding(0) var glass:texture_depth_2d;
+fn throughGlass(pixel:vec2f,z:f32)->f32{
+  let wall=textureLoad(glass,vec2i(pixel),0);
+  return select(1.,camera.options.z,z>wall);
+}
+
 fn clip(p:vec4f)->vec4f{
   let c=camera.proj*p;
   return vec4f(c.xy,.5*(c.z+c.w),c.w);
@@ -56,7 +62,9 @@ fn gridCount(@builtin(global_invocation_id) tid:vec3u){
   let p=camera.view*vec4f(xy*2.*camera.params.w*camera.params.x,0.,1.);
   return Vertex(select(vec4f(2.,2.,1.,1.),clip(p),n>0u),uv,color,-p.z);
 }
-@fragment fn gridColor(i:Vertex)->@location(0) vec4f{return vec4f(i.dye,1.);}
+@fragment fn gridColor(i:Vertex)->@location(0) vec4f{
+  return vec4f(i.dye,1.)*throughGlass(i.loc.xy,i.loc.z);
+}
 struct Layer { @location(0) value:vec4f,@builtin(frag_depth) z:f32 }
 @fragment fn accumulate(i:Vertex)->Layer{
   let f=1.-dot(i.uv,i.uv);
@@ -66,7 +74,7 @@ struct Layer { @location(0) value:vec4f,@builtin(frag_depth) z:f32 }
   let c=clip(vec4f(0.,0.,-z,1.));
   if(camera.params.z!=0.){
     let diffuse=.62+.39*span+.22*i.uv.y;
-    return Layer(vec4f(i.dye*diffuse,1.),c.z/c.w);
+    return Layer(vec4f(i.dye*diffuse,1.)*throughGlass(i.loc.xy,c.z/c.w),c.z/c.w);
   }
   return Layer(vec4f(span,0.,0.,1./z),c.z/c.w);
 }
@@ -100,7 +108,8 @@ fn depth(p:vec2i,z:f32)->f32{
   let n=normalize(vec3f(slope/(max(weight,vec2f(.001))*perPixel),1.));
   let shine=pow(max(dot(n,normalize(vec3f(-.48,-.56,1.))),0.),24.);
   let tint=mix(vec3f(.15,.78,.97),vec3f(.03,.38,.8),1.-exp(-data.x*.09));
-  let alpha=.6+.35*(1.-exp(-data.x*.18));
+  let projected=clip(vec4f(0.,0.,-z,1.));
+  let alpha=(.6+.35*(1.-exp(-data.x*.18)))*throughGlass(coord.xy,projected.z/projected.w);
   let rgb=tint*(.7+.3*n.z-.15*n.y)+vec3f(.65*shine+.2*pow(1.-n.z,2.));
   return vec4f(min(vec3f(1.),rgb)*alpha,alpha);
 }

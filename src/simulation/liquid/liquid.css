@@ -1,5 +1,17 @@
 /* 액체 조작과 물의 위치별 계측값을 정렬한다. */
 #liquid-view canvas { touch-action:none; }
+#l-glass-settings:not([hidden]), #l-glass-settings label {
+  display:flex; align-items:center; gap:6px;
+}
+#l-glass-settings {
+  background:#122c38f2; border:1px solid #516e7a; border-radius:6px; padding:0 9px;
+  min-height:34px; font-size:.75rem; font-weight:650; white-space:nowrap;
+}
+#l-glass-settings input { margin:0; padding:0; min-height:0; cursor:pointer; accent-color:#6fe4c9; }
+#l-glass-settings input[type=range] { width:clamp(76px,8vw,120px); height:30px; }
+#l-glass-settings input[type=checkbox] { width:16px; height:16px; }
+#l-glass-settings output { width:4ch; text-align:right; color:#a0f5e2; font-variant-numeric:tabular-nums; }
+#l-glass-settings label:has(input) { border-left:1px solid #516e7a; padding-left:9px; margin-left:4px; min-height:28px; cursor:pointer; }
 #liquid-view .telemetry { max-width:calc(100% - 24px); }
 #l-tools { font-size:.82rem; padding:6px 12px 14px; }
 .l-row, .l-row label { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
@@ -30,6 +42,7 @@
   .scene-tabs button { font-size:.75rem; padding-inline:3px; }
   #liquid-view .viewport-actions { gap:4px; }
   #liquid-view .reset { margin-left:0; }
+  #l-glass-settings { order:1; }
   #l-meters { grid-template-columns:repeat(2,1fr); }
 }
 #l-catalog { width:min(910px,94vw); padding:14px 22px 20px; color:var(--ink); border:none; border-radius:14px; }

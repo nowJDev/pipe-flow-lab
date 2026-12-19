@@ -1,5 +1,6 @@
 // 깊이 단절을 보존하는 양방향 필터와 수면 법선 합성이다.
-uniform sampler2D backdrop, depthMap, front, volume;
+uniform float transmission;
+uniform sampler2D glassDepth, backdrop, depthMap, front, volume;
 uniform vec2 pixel;
 uniform float nearClip, farClip, radius;
 varying vec2 coord;
@@ -31,6 +32,8 @@ void main(){
     float fresnel=.04+.96*pow(1.-n.z,4.);
     col+=vec3(.52,.86,.99)*(fresnel+.72*pow(max(0.,dot(n,normalize(vec3(-.4,.7,.8)))),24.));
   }
+  if(transmission<1.&&texture2D(front,coord).r>texture2D(glassDepth,coord).r)
+    col=mix(texture2D(backdrop,coord).rgb,col,transmission);
   gl_FragColor=vec4(col,1.);
   #include <colorspace_fragment>
 }

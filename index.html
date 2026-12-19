@@ -234,12 +234,18 @@
               <button class="reset" style="margin-left:0" id="l-gallery" aria-haspopup="dialog">용기 28종 보기</button>
               <select id="l-type" aria-label="용기 종류"></select>
               <select id="l-shell" aria-label="용기 벽 표시">
-                <option value="glass">기본 벽</option><option value="solid">불투명 벽</option><option value="cut">세로 단면</option>
+                <option value="glass">투명 유리</option><option value="solid">불투명 벽</option><option value="cut">세로 단면</option>
               </select>
               <select id="l-display" aria-label="액체 표시">
                 <option value="surface">수면</option><option value="particles">입자</option>
                 <option value="speed">속도</option><option value="density">밀도 오차</option><option value="grid">격자</option>
               </select>
+              <div id="l-glass-settings">
+                <label for="l-transparency">투명도</label>
+                <input id="l-transparency" type="range" min="0" max="100" value="85">
+                <output id="l-transparency-out" for="l-transparency">85%</output>
+                <label><input id="l-outline" type="checkbox" checked>외곽선</label>
+              </div>
               <button id="l-camera" class="reset">시점 초기화</button>
             </div>
             <p class="view-error" hidden>액체 화면을 열지 못했습니다.</p>

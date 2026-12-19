@@ -28,11 +28,11 @@ export function startResident(host){
       if(!base)return;
       camera.updateMatrixWorld();
       const meshes=[];
-      // 깊이 전용 불투명 메시의 로컬 좌표는 형상 교체 시 한 번만 보낸다.
+      // 불투명 물체와 유리 깊이용 메시의 로컬 좌표는 형상 교체 시 한 번만 보낸다.
       scene?.traverseVisible(o=>{
-        if(!o.isMesh||o.material.transparent||!o.geometry.attributes.position||meshes.length>=256)return;
+        if(!o.isMesh||(o.material.transparent&&!o.layers.isEnabled(1))||!o.geometry.attributes.position||meshes.length>=256)return;
         const g=o.geometry,key=g.uuid;
-        const desc={key,matrix:o.matrixWorld.elements,clip:o.material.clippingPlanes?.[0]?.constant};
+        const desc={key,glass:o.material.transparent,matrix:o.matrixWorld.elements,clip:o.material.clippingPlanes?.[0]?.constant};
         if(!known.has(key)){
           desc.position=g.attributes.position.array;
           desc.index=g.index?.array;
@@ -41,7 +41,7 @@ export function startResident(host){
         meshes.push(desc);
       });
       frame={type:'camera',view:camera.matrixWorldInverse.elements,proj:camera.projectionMatrix.elements,
-        width:base.width,height:base.height,scale,mode,meshes};
+        width:base.width,height:base.height,scale,mode,meshes,transmission:scene.userData.transmission};
       if(ready)worker.postMessage(frame);
     },
     terminate(){

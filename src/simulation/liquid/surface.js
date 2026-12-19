@@ -15,7 +15,8 @@ void main(){
   gl_PointSize=radius*factor/max(z,.001);
 }`;
 const fs=`
-uniform float nearClip,farClip,radius;
+uniform float nearClip,farClip,radius,transmission;
+uniform sampler2D glassDepth;
 uniform int pass;
 uniform sampler2D depthMap;
 uniform vec2 pixel;
@@ -33,14 +34,16 @@ void main(){
     gl_FragColor=vec4(vec3(max(0.,min(wall,z+span)-f)*.34),1.);
   }else{
     gl_FragColor=vec4(tint*(.58+.38*sqrt(max(q,0.))-.2*p.y),1.);
+    if(transmission<1.&&gl_FragDepth>texture2D(glassDepth,gl_FragCoord.xy*pixel).r)gl_FragColor.a=transmission;
     #include <colorspace_fragment>
   }
 }`;
 export function createSurface(renderer,fail){
   const target=()=>new T.WebGLRenderTarget(1,1,{depthTexture:new T.DepthTexture(1,1)});
   const bg=target(),front=target(),volume=new T.WebGLRenderTarget(1,1,{depthBuffer:false});
+  const glass=target(),wall=new T.MeshDepthMaterial({side:T.DoubleSide,colorWrite:false});
   const uniforms={};
-  for(const [k,v] of Object.entries({backdrop:bg.texture,depthMap:bg.depthTexture,front:front.depthTexture,
+  for(const [k,v] of Object.entries({glassDepth:glass.depthTexture,transmission:1,backdrop:bg.texture,depthMap:bg.depthTexture,front:front.depthTexture,
     volume:volume.texture,pixel:new T.Vector2(),nearClip:.025,farClip:90,radius:1,factor:1,pass:0}))uniforms[k]={value:v};
   const geo=new T.BufferGeometry(),particles=new T.Scene(),quad=new T.Scene();
   const mat=new T.ShaderMaterial({uniforms,vertexShader:vs,fragmentShader:fs});
@@ -94,10 +97,29 @@ export function createSurface(renderer,fail){
     uniforms.factor.value=(water?H:h)*camera.projectionMatrix.elements[5];
     mat.transparent=false;mat.depthTest=mat.depthWrite=true;mat.blending=T.NoBlending;
     uniforms.pass.value=mode==='grid'?3:0;
+    const {transmission}=scene.userData;
+    const attenuate=transmission>0&&transmission<1;
+    uniforms.transmission.value=attenuate?transmission:1;
     try{
+      if(attenuate){
+        // 유리 전용 레이어의 가장 가까운 면만 따로 기록한다.
+        const layers=camera.layers.mask;
+        glass.setSize(w,h);
+        renderer.setRenderTarget(glass);
+        camera.layers.set(1);scene.overrideMaterial=wall;
+        try{renderer.render(scene,camera);}
+        finally{camera.layers.mask=layers;scene.overrideMaterial=null;renderer.setRenderTarget(null);}
+      }
       if(!water){
         renderer.render(scene,camera);
         renderer.autoClear=false;
+        if(attenuate){
+          // 같은 픽셀에 입자 여러 개가 겹쳐도 벽의 투과율은 한 번만 적용한다.
+          uniforms.pixel.value.set(1/w,1/h);
+          mat.colorWrite=false;
+          try{renderer.render(particles,camera);}finally{mat.colorWrite=true;}
+          mat.transparent=true;mat.blending=T.NormalBlending;
+        }
         renderer.render(particles,camera);return;
       }
       bg.setSize(w,h);front.setSize(W,H);volume.setSize(W,H);
@@ -114,6 +136,6 @@ export function createSurface(renderer,fail){
     }finally{renderer.autoClear=true;}
   }
   return {draw,dispose(){
-    for(const obj of [geo,mat,bg,front,volume,plane.geometry,plane.material])obj.dispose();
+    for(const obj of [geo,mat,bg,front,volume,glass,wall,plane.geometry,plane.material])obj.dispose();
   }};
 }

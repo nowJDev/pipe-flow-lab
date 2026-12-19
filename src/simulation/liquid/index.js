@@ -190,7 +190,16 @@ export function createLiquid(panel,publish){
   $('home').onclick=()=>move(selected,homes(types)[selected]);
   $('camera').onclick=view.reset;
   $('grip').onchange=view.render;
-  $('shell').onchange=()=>view.shell($('shell').value);
+  function updateGlass(){
+    const mode=$('shell').value,range=$('transparency'),outline=$('outline');
+    const value=range.valueAsNumber;
+    $('glass-settings').hidden=mode!=='glass';
+    $('transparency-out').textContent=value+'%';
+    range.setAttribute('aria-valuetext',value+'%');
+    view.shell(mode,value,outline.checked);
+  }
+  $('shell').onchange=$('transparency').oninput=$('outline').onchange=updateGlass;
+  updateGlass();
   $('display').onchange=()=>{
     view.display($('display').value);
     if(latest)report(latest);

@@ -19,14 +19,14 @@ function release(group) {
   group.clear();
 }
 
-function shell(b) {
+export function shell(b) {
   if(b.shape){
     const spec=model(b.type),body=new T.Group();
     const {position,index}=extract(spec),g=new T.BufferGeometry();
     g.setAttribute('position',new T.BufferAttribute(position,3));
     g.setIndex(new T.BufferAttribute(index,1));
     g.computeVertexNormals();
-    mesh(body,g,{color:spec.color??0x86d8ee,side:T.DoubleSide,roughness:.2,transparent:true,opacity:.34,depthWrite:false});
+    mesh(body,g,{color:spec.color??0x86d8ee,side:T.DoubleSide,roughness:.2});
     return body;
   }
   const vertices=[],index=[],n=96;
@@ -56,7 +56,7 @@ function shell(b) {
   g.computeVertexNormals();
   const body=new T.Group();
   mesh(body,g,opaque?{color:b.type==='mug'?0xf6ac67:0xffefd7,side:T.DoubleSide}:
-    {color:0xb2e7ff,transparent:true,opacity:.18,depthWrite:false,roughness:.12,side:T.DoubleSide});
+    {color:0xb2e7ff,roughness:.12,side:T.DoubleSide});
   const rim=[];
   for(let i=0;i<n;i++){
     const t=i*2*Math.PI/n,y=lip(b,t),r=radius(b,y,t)+.001;
@@ -69,7 +69,7 @@ function shell(b) {
     mesh(body,new T.TubeGeometry(new T.CatmullRomCurve3(points),48,.005,14),{color:0xf6ac67});
   }
   if(b.type==='wine'){
-    const glass={color:0xbfe5f5,transparent:true,opacity:.56};
+    const glass={color:0xbfe5f5};
     mesh(body,new T.CylinderGeometry(.005,.004,.052,36),glass,0,-.026);
     mesh(body,new T.CylinderGeometry(.029,.031,.004,48),glass,0,-.053);
   }
@@ -78,6 +78,43 @@ function shell(b) {
     mesh(body,new T.BoxGeometry(long?.012:.006,.0007,.0006),{color:0xf5ffff},0,y,radius(b,y,Math.PI/2)+.002);
   }
   return body;
+}
+
+// 시선에 비스듬한 부분만 밝히므로 삼각형 모서리나 선택용 메시를 추가하지 않는다.
+function glassShader(shader){
+  shader.uniforms.outline=this.userData.outline;
+  shader.fragmentShader='uniform float outline;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+    float rim = outline * pow(max(0., 1. - abs(dot(normal, normalize(vViewPosition)))), 3.);
+    outgoingLight = mix(outgoingLight, vec3(.58,.94,1.), rim);
+    diffuseColor.a = mix(diffuseColor.a, 1., rim);
+    #include <opaque_fragment>
+  `);
+}
+
+export function appearance(group,shellMode,transparency,outline,clip){
+  const glass=shellMode==='glass',t=glass?transparency/100:0;
+  for(const o of group.children){
+    const m=o.material,cut=shellMode==='cut';
+    if(!m.userData.outline){
+      m.userData.outline={value:0};
+      m.userData.original=m.color.clone();
+      m.onBeforeCompile=glassShader;
+      // 받침대와 높이가 같은 바닥면의 깊이 간섭만 줄인다.
+      m.polygonOffset=true;m.polygonOffsetUnits=-2;
+    }
+    if(m.transparent!==(t>0)||!!m.clippingPlanes!==cut||m.side!==T.DoubleSide)m.needsUpdate=true;
+    if(glass)m.color.setHex(0xb8e5f5);
+    else m.color.copy(m.userData.original);
+    m.userData.outline.value=glass&&outline?1:0;
+    m.side=T.DoubleSide;
+    m.transparent=t>0;
+    m.depthWrite=!m.transparent;
+    // 앞뒷면과 내벽이 겹쳐도 유리의 농도가 지나치게 진해지지 않게 한다.
+    m.opacity=1-Math.cbrt(t);
+    m.clippingPlanes=cut?[clip]:null;
+    if(t>0&&t<1)o.layers.enable(1);
+    else o.layers.disable(1);
+  }
 }
 
 export function createView(host,actions){
@@ -124,19 +161,9 @@ export function createView(host,actions){
   let inTank=false;
   const ray=new T.Raycaster(), plane=new T.Plane();
   let dragging,selected=0,active=false,sample,mode='particles',surface;
-  let shellMode='glass';
+  let shellMode='glass',transparency=85,outline=true;
+  function style(group){appearance(group,shellMode,transparency,outline,clip);}
   const clip=new T.Plane(new T.Vector3(0,0,-1),0);
-  function appearance(group){
-    group.traverse(o=>{
-      if(!o.isMesh)return;
-      const m=o.material;
-      m.userData.initial??={transparent:m.transparent,opacity:m.opacity,depthWrite:m.depthWrite,side:m.side};
-      Object.assign(m,m.userData.initial);
-      if(shellMode!=='glass')Object.assign(m,{transparent:false,opacity:1,depthWrite:true,side:T.DoubleSide});
-      m.clippingPlanes=shellMode==='cut'?[clip]:null;
-      m.needsUpdate=true;
-    });
-  }
   function render(){
     if(!active) return;
     axes.visible=!!sample&&!sample.multi&&actions.rotate()&&!!sample.cups[selected];
@@ -192,7 +219,7 @@ export function createView(host,actions){
       const shape=c.shape?c.type:c.type+c.profile.at(-1)[1];
       if(cups[i]?.userData.type!==shape){
         if(cups[i]){lab.remove(cups[i]);release(cups[i]);}
-        const g=shell(c);appearance(g);
+        const g=shell(c);style(g);
         g.userData.type=shape;
         lab.add(g);cups[i]=g;
         if(!halos[i]){
@@ -252,7 +279,11 @@ export function createView(host,actions){
   return {reset,renderer,render,updates,
     setSurface(v){surface=v;},
     select(i){selected=i;if(sample)updates(sample);},
-    shell(key){shellMode=key;cups.forEach(appearance);render();},
+    shell(key,value,highlight){
+      shellMode=key;transparency=value;outline=highlight;
+      scene.userData.transmission=key==='glass'?value/100:1;
+      cups.forEach(style);render();
+    },
     display(key){mode=key;render();},
     show(on){active=on;if(on)resize();else{dragging=null;stop();}},
     dispose(){active=false;stop();window.removeEventListener('blur',stop);observer.disconnect();surface?.dispose();release(scene);renderer.dispose();canvas.remove();},
