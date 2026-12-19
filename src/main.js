@@ -274,10 +274,32 @@ function createFlow() {
   const view = createFlowView($('flow-view'), value => { $('flow-reading').textContent = value ?? '표면 클릭'; });
   let jobId = 0, modelId, angle = 270, worker, snapshot, playing = !reducedMotion.matches;
   const play = $('flow-play');
+  const backend = $('backend'), resolution = $('resolution'), finish = $('finish');
+  const labels = { cpu: 'CPU', basic: '기본', medium: '중간', high: '고급' };
+  const cacheKey = 'pipe-flow-lab.performance';
+  let profile, blocked = '';
+  try { profile = JSON.parse(localStorage.getItem(cacheKey)); } catch { /* 메모리만 사용 */ }
+  function cache(value) {
+    profile = value;
+    try {
+      if (value) localStorage.setItem(cacheKey, JSON.stringify(value));
+      else localStorage.removeItem(cacheKey);
+    } catch { /* 저장 차단 시에도 현재 세션에서 재사용 */ }
+  }
+  function options(note) {
+    const cpu = backend.value === 'cpu';
+    $('measure').disabled = cpu;
+    for (const option of resolution.options) {
+      if (['medium', 'high'].includes(option.value)) option.disabled = cpu || Boolean(blocked);
+    }
+    $('device-note').textContent = cpu ? 'CPU는 기본 품질로 계산합니다.' : note || '';
+  }
   function sync() {
     play.textContent = playing ? '유선 일시정지' : '유선 재생';
     play.setAttribute('aria-label', play.textContent);
-    view.setPlaying(playing && visible(panel));
+    const paint = !finish.hidden && finish.value === 'paint';
+    play.disabled = paint;
+    view.setPlaying(playing && visible(panel) && !paint);
     worker?.postMessage({ type: 'setVisible', jobId, visible: visible(panel) });
   }
   function fail(error) {
@@ -286,14 +308,42 @@ function createFlow() {
     snapshot = null;
     view.update(null);
     $('flow-status').textContent = '계산 실패 · ' + error.message;
+    $('engine').textContent = '계산 중단';
     $('coverage').textContent = '—';
+    $('coverage').title = '';
     $('quality').textContent = '입력 조건을 유지했습니다.';
     $('flow-retry').hidden = false;
   }
   function message({ data }) {
     if (data.jobId !== jobId) return;
-    if (data.type === 'error') return fail(data);
+    if (data.type === 'error') {
+      if (!data.recoverable || blocked) return fail(data);
+      cache(null);
+      blocked = 'GPU 작업이 중단되어 CPU 기본으로 다시 계산합니다. 다시 측정으로 GPU를 재시도할 수 있습니다.';
+      return start(angle, true);
+    }
+    if (data.type === 'measuring') {
+      $('flow-status').textContent = '성능 측정 중 · ' + (data.stage === 'cpu' ? 'CPU' : 'WebGPU ' + labels[data.stage]);
+      return;
+    }
+    if (data.type === 'selected') {
+      const { nx, ny, nz } = data;
+      if (data.invalidate) cache(null);
+      else if (data.profile) cache(data.profile);
+      if (data.unavailable) {
+        cache(null);
+        blocked = data.reason + ' 다시 측정으로 GPU를 재시도할 수 있습니다.';
+      }
+      options(blocked || data.reason);
+      $('engine').textContent = (data.backend === 'cpu' ? 'CPU' : 'WebGPU') + ' · ' + labels[data.quality]
+        + ' · ' + [nx, ny, nz].join(' × ') + ' · ' + (nx*ny*nz).toLocaleString('ko-KR') + '셀';
+      $('progress').max = data.maxSteps;
+      $('iterations').textContent = '0 / ' + data.maxSteps;
+      $('flow-status').textContent = '유동 초기화 중';
+      return;
+    }
     if (data.steps < $('progress').value) return;
+    $('elapsed').textContent = (data.elapsedMs / 1000).toFixed(2) + ' s';
     $('progress').max = data.status === 'converged' ? data.steps : data.maxSteps;
     $('progress').value = data.steps;
     $('iterations').textContent = data.status === 'converged'
@@ -310,39 +360,67 @@ function createFlow() {
     $('flow-status').textContent = { initializing: '유동 초기화 중', running: '계산 중', converged: '수렴', limit: '미수렴 미리보기' }[data.status];
     const { coverage, thin, saturated } = data.diagnostics;
     $('coverage').textContent = (100 * coverage).toFixed(1) + '%';
-    $('quality').textContent = (coverage < 0.85 || thin ? '해상도 낮음 · ' : '')
+    $('coverage').title = '전체 ' + data.diagnostics.total + ' · 내부 ' + data.diagnostics.buried
+      + ' · 노출 ' + data.diagnostics.exposed + ' · 유효 ' + data.diagnostics.valid;
+    $('quality').textContent = (modelId === 'plane' ? '얇은 단면 두께 보정 · ' : coverage < 0.85 || thin ? '해상도 낮음 · ' : '')
       + '잔차 ' + data.residual.toExponential(1) + ' · 유량 차이 ' + (100 * data.fluxImbalance).toFixed(2)
       + '% · 색 포화 ' + saturated;
   }
 
-  function start(deg, force = false) {
+  function start(deg, force = false, remeasure = false) {
     const id = $('model').value;
     if (!force && id === modelId && angle === deg) return;
     worker?.postMessage({ type: 'cancel', jobId });
     jobId++;
     angle = deg;
-    modelId = id;
     snapshot = null;
-    view.model(id);
+    if (modelId !== id) {
+      modelId = id;
+      finish.hidden = !['car', 'plane'].includes(id);
+      view.model(id);
+      view.paint(!finish.hidden && finish.value === 'paint');
+    } else view.update(null);
+    options(blocked);
+    sync();
+    $('elapsed').textContent = '';
+    $('engine').textContent = '장치 확인 중';
     $('flow-retry').hidden = true;
     $('flow-status').textContent = '유동 초기화 중';
     $('progress').max = 1800;
     $('progress').value = 0;
-    $('iterations').textContent = '0 / 1800';
-    $('condition').textContent = '· ' + angle + '° 유입';
+    $('iterations').textContent = '';
+    $('condition').textContent = '· Re 30 · ' + angle + '° 유입';
     $('coverage').textContent = '—';
+    $('coverage').title = '';
     $('quality').textContent = '고체 경계와 유동장 계산 중';
     try {
       worker ??= new Worker(new URL('./simulation/flow/flow.worker.js', import.meta.url), { type: 'module' });
       worker.onmessage = message;
       worker.onerror = fail;
-      worker.postMessage({ type: 'start', jobId, modelId, airFromDeg: angle, visible: visible(panel) });
+      worker.postMessage({ type: 'start', jobId, modelId, airFromDeg: angle, visible: visible(panel),
+        requestedBackend: backend.value, requestedQuality: resolution.value, cachedProfile: profile,
+        remeasure, recovery: Boolean(blocked) });
     } catch (error) { fail(error); }
   }
 
   bindCompass(start);
   $('model').onchange = () => start(angle);
-  $('flow-retry').onclick = () => start(angle, true);
+  function retry() {
+    blocked = '';
+    cache(null);
+    start(angle, true, true);
+  }
+  $('flow-retry').onclick = retry;
+  $('measure').onclick = retry;
+  backend.onchange = () => {
+    if (blocked && backend.value === 'webgpu') retry();
+    else start(angle, true);
+  };
+  resolution.onchange = () => start(angle, true);
+  finish.onchange = () => {
+    view.paint(finish.value === 'paint');
+    sync();
+  };
   $('flow-reset').onclick = view.reset;
   play.onclick = () => { playing = !playing; sync(); };
   reducedMotion.onchange = event => { playing = !event.matches; sync(); };

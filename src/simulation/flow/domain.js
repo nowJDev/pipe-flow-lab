@@ -28,13 +28,15 @@ export function domain(key, degrees, D = 8) {
     return inside(...cell) && !solid[index(...cell)];
   };
   const parts = models[key] ?? [];
+  // 날개와 동체가 두 셀 사이로 사라지는 것을 줄이기 위해 두께 방향에만 여유를 준다.
+  const margin = key === 'plane' ? 0.42 / D : 0;
   const counts = parts.map(() => 0);
   for (let z = D; z < 3 * D; z++) {
     for (let y = D; y < 3 * D; y++) {
       for (let x = D; x < 3 * D; x++) {
         const p = world(x, y, z);
         parts.forEach((part, i) => {
-          if (part.contains(...p)) {
+          if (part.contains(...p, margin)) {
             solid[index(x, y, z)] = 1;
             counts[i]++;
           }
@@ -47,5 +49,5 @@ export function domain(key, degrees, D = 8) {
       if (!fluid(local(i / D, 0, 0))) throw Error('파이프 통로의 격자 해상도가 부족합니다.');
     }
   }
-  return { D, nx, ny, nz, size, solid, thin: counts.includes(0), basis, index, inside, fluid, world, local };
+  return { D, nx, ny, nz, size, solid, thin: counts.includes(0) || margin > 0, basis, index, inside, fluid, world, local };
 }

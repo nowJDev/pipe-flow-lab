@@ -472,3 +472,41 @@ progress { width: 90px; accent-color: #56d5bc; }
   input { width: 80px; }
   progress { width: 54px; }
 }
+
+.compute-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  border-top: 1px solid var(--edge);
+  padding: 10px 2px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.compute-options select {
+  margin-left: 5px;
+  padding-block: 4px;
+  min-height: 32px;
+  color: var(--ink);
+  background: #edf4f0;
+  border-color: #b5cdc0;
+}
+#resolution { width: 88px; }
+#device-note { color: var(--quiet); font-weight: 500; }
+#elapsed { font: 0.76rem var(--technical); }
+#engine { color: var(--ink); }
+@media (min-width: 961px) {
+  #flow-view { height: clamp(435px, calc(100dvh - 360px), 950px); }
+}
+@media (max-width: 550px) {
+  #flow-view .wind { top: 100px; }
+  .compute-options { gap: 7px; }
+  .compute-options select { margin-left: 0; padding-inline: 5px; }
+  #resolution { width: 65px; }
+}
+#flow-view:not(.vehicle) .orbit-help { display: none; }
+#flow-view.vehicle canvas {
+  touch-action: none;
+  background: radial-gradient(ellipse at 50% 48%, #324b61 0%, #192e40 50%, #0c1b28 92%);
+}
+.orbit-help { color: #bbd3d8; font-weight: 500; }

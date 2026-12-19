@@ -1,5 +1,6 @@
 // 장면별 카메라와 표면 선택을 관리하고 계산 스냅샷을 Three.js로 그린다.
 import * as THREE from 'three';
+import { details } from './vehicle-details.js';
 import { attachFlyCamera } from './fly-camera.js';
 import { makePath, radius } from './simulation/pipe/geometry.js';
 import { modelGeometry } from './simulation/flow/models.js';
@@ -8,7 +9,7 @@ import { heatColor, palette } from './simulation/palette.js';
 function createView(container, home, onRender) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, 1, 0.06, 160);
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x101e29);
   const canvas = renderer.domElement;
@@ -31,6 +32,7 @@ function createView(container, home, onRender) {
   let atHome = true;
   function render() {
     if (!container.clientWidth) return;
+    renderer.setClearAlpha(home.orbit ? 0 : 1);
     renderer.render(scene, camera);
     onRender?.(camera);
   }
@@ -82,6 +84,29 @@ function createView(container, home, onRender) {
       canvas.addEventListener('pointerleave', () => onHover(null));
     }
   }
+  // 차량과 항공기는 카메라가 모델 중심을 돌도록 한다. 짧은 클릭은 기존 표면 조회에 남긴다.
+  let orbit;
+  canvas.addEventListener('pointerdown', event => {
+    if (!home.orbit || event.button !== 0 || !event.isPrimary) return;
+    orbit = { x: event.clientX, y: event.clientY, id: event.pointerId,
+      origin: new THREE.Spherical().setFromVector3(camera.position) };
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (event.pointerId !== orbit?.id) return;
+    const dx = event.clientX - orbit.x, dy = event.clientY - orbit.y;
+    if (Math.hypot(dx,dy) < 5) return;
+    const { radius, phi, theta } = orbit.origin;
+    const elevation = THREE.MathUtils.clamp(phi-dy*0.008,0.04,Math.PI-0.04);
+    // 길쭉한 모델을 위에서 볼 때도 앞뒤 끝이 화면에 들어오도록 거리를 보정한다.
+    const framing = angle => 1 + 0.72 * Math.abs(Math.cos(angle));
+    const distance = radius * framing(elevation) / framing(phi);
+    camera.position.setFromSphericalCoords(distance, elevation, theta-dx*0.008);
+    camera.lookAt(0,0,0);
+    atHome = false;
+    render();
+  });
+  canvas.addEventListener('lostpointercapture', () => { orbit = null; });
   function dispose() {
     stop();
     observer.disconnect();
@@ -92,7 +117,7 @@ function createView(container, home, onRender) {
     });
     renderer.dispose();
   }
-  return { scene, render, pick, reset, dispose };
+  return { scene, grid, render, pick, reset, dispose };
 }
 
 function pipeGeometry(frames, nphi) {
@@ -217,7 +242,13 @@ export function createPipeView(container, marker, grid, select, hover) {
 }
 
 export function createFlowView(container, read) {
-  const view = createView(container, { width: 15, height: 9.7, position: [0.36, 0.46, 1] });
+  const standard = { width: 15, height: 9.7, position: [0.36, 0.46, 1] };
+  const home = { ...standard };
+  const view = createView(container, home);
+  let trim, painted = false, modelId;
+  const rim = new THREE.DirectionalLight(0xd0e8ff, 2.1);
+  rim.position.set(2, 4, -6);
+  view.scene.add(rim);
   const group = new THREE.Group();
   group.scale.setScalar(4.25);
   view.scene.add(group);
@@ -302,19 +333,45 @@ export function createFlowView(container, read) {
       lines.geometry.setAttribute('position', new THREE.BufferAttribute(p.subarray(0, 3 * offsets.at(-1)), 3));
       lines.geometry.setIndex(indices);
     }
-    lines.visible = Boolean(data);
+    lines.visible = Boolean(data) && !painted;
     report();
     draw();
     setPlaying(playing);
   }
+  function paint(value) {
+    painted = value;
+    lines.visible = Boolean(snapshot) && !value;
+    arrows.visible = !value;
+    mesh.material.vertexColors = !value;
+    mesh.material.color.set(value ? modelId === 'car' ? 0x4387ba : 0xdde7f4 : 0xffffff);
+    mesh.material.metalness = value ? 0.29 : 0.08;
+    mesh.material.roughness = value ? 0.28 : 0.59;
+    mesh.material.needsUpdate = true;
+    rim.visible = value;
+    view.grid.visible = !home.orbit;
+    container.classList.toggle('vehicle', home.orbit);
+    view.render();
+  }
   function model(id) {
     selected = null;
+    modelId = id;
+    home.orbit = id === 'car' || id === 'plane';
+    arrow.scale.setScalar(home.orbit ? 0.43 : 1);
+    if (trim) {
+      group.remove(trim);
+      trim.children.forEach(part => { part.geometry.dispose(); part.material.dispose(); });
+    }
+    trim = details(id);
+    group.add(trim);
+    Object.assign(home, id === 'car' ? { width: 6.1, height: 3.35, position: [-0.76, 0.36, 1] }
+      : id === 'plane' ? { width: 6.25, height: 3.6, position: [-0.84, 0.77, 1] } : standard);
     mesh.geometry.dispose();
     mesh.geometry = modelGeometry(id);
     const count = mesh.geometry.attributes.position.count;
     mesh.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
     update(null);
+    view.reset();
   }
-  return { model, update, setPlaying, reset: view.reset,
+  return { model, paint, update, setPlaying, reset: view.reset,
     dispose() { setPlaying(false); view.dispose(); } };
 }

@@ -1,0 +1,49 @@
+// CPU와 같은 방향표를 펼쳐 각 셀에서 이동·충돌과 인접 입출구 외삽을 수행한다.
+import { directions, weights } from './lbm.js';
+
+export const wgsl = `
+struct Params { inflow:f32, du:f32, omega:f32, nx:u32, size:u32 };
+@group(0) @binding(0) var<storage,read> fin:array<f32>;
+@group(0) @binding(1) var<storage,read_write> fout:array<f32>;
+@group(0) @binding(2) var<storage,read> link:array<u32>;
+@group(0) @binding(3) var<storage,read_write> field:array<vec4f>;
+@group(0) @binding(4) var<uniform> p:Params;
+@group(0) @binding(5) var<storage,read_write> fault:atomic<u32>;
+fn eq(w:f32, c:vec3f, h:vec4f)->f32 {
+ let dot3=3.*dot(h.yzw,c);
+ return w*h.x*(1. + dot3 + .5*dot3*dot3 - 1.5*dot(h.yzw,h.yzw));
+}
+@compute @workgroup_size(128)
+fn main(@builtin(global_invocation_id) id:vec3u) {
+ let k=id.x;
+ let n=p.size;
+ if (k>=n || link[k]==0xffffffffu) {return;}
+ var r=0.;
+ var m=vec3f(0.);
+ ${directions.map((d,i)=>'let f'+i+'=fin[link['+i+'u*n+k]]; r+=f'+i+'; m+=f'+i+'*vec3f('+d+');').join('\n')}
+ if (!(r>0.) || bitcast<u32>(r)>=0x7f800000u) { atomicOr(&fault,1u); return; }
+ let u=m/r;
+ let v=u+vec3f(p.du,0.,0.);
+ if (!(dot(v,v)<=0.25*0.25/3.) || bitcast<u32>(dot(v,v))>=0x7f800000u) {
+   atomicOr(&fault,2u); return;
+ }
+ let h=vec4f(r,v);
+ field[k]=h;
+ let x=k%p.nx;
+ let edge=x==1u || x==p.nx-2u;
+ let b=select(k+1u,k-1u,x==1u);
+ let hb=select(vec4f(1.,v),vec4f(r,p.inflow,0.,0.),x==1u);
+ if (edge){field[b]=hb;}
+ let baseEq=1.-1.5*dot(u,u);
+ let diff=-1.5*p.du*(2.*u.x+p.du);
+ ${directions.map((d,i)=>`{
+ let c=vec3f(${d});
+ let w=${weights[i]};
+ let s=3.*dot(c,u);
+ let ds=3.*c.x*p.du;
+ let e=w*r*(baseEq+s+.5*s*s);
+ let q=f${i}+p.omega*(e-f${i})+w*r*(diff+ds*(1.+s+.5*ds));
+ fout[${i}u*n+k]=q;
+ if(edge){fout[${i}u*n+b]=eq(w,c,hb)+q-eq(w,c,h);}
+ }`).join('\n')}
+}`;

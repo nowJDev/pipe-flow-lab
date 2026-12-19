@@ -15,8 +15,8 @@ function equilibrium(i, rho, x, y, z) {
 }
 
 // 형상과 각도가 고정된 동안 각 방향에서 읽을 분포 인덱스도 같다.
-function planLinks({ size, nx, ny, nz, solid, index }) {
-  const links = new Int32Array(size * 19);
+export function planLinks({ size, nx, ny, nz, solid, index }, gpu = false) {
+  const links = gpu ? new Uint32Array(size * 19).fill(0xffffffff) : new Int32Array(size * 19);
   const cells = [];
   const ends = [];
   const mirror = [0,1,2,3].map(mask => directions.map(([a,b,c]) =>
@@ -27,13 +27,14 @@ function planLinks({ size, nx, ny, nz, solid, index }) {
       for (let x = 1; x < nx - 1; x++) {
         const k = index(x, y, z);
         if (solid[k]) continue;
-        cells.push(k);
+        if (!gpu) cells.push(k);
         for (let i = 0; i < 19; i++) {
           const a = y - cy[i], b = z - cz[i];
           const flipY = a < 0 || a >= ny, flipZ = b < 0 || b >= nz;
           const src = index(x - cx[i], flipY ? y : a, flipZ ? z : b);
           const dir = mirror[Number(flipY) + 2 * Number(flipZ)][i];
-          links[19 * k + i] = solid[src] ? 19 * k + opposite[i] : 19 * src + dir;
+          if (gpu) links[i * size + k] = solid[src] ? opposite[i] * size + k : dir * size + src;
+          else links[19 * k + i] = solid[src] ? 19 * k + opposite[i] : 19 * src + dir;
         }
       }
     }
@@ -46,7 +47,6 @@ export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
   const { links, cells, ends } = planLinks(grid);
   const rho = new Float64Array(size).fill(1);
   const velocity = new Float64Array(3 * size);
-  const previous = new Float64Array(velocity.length);
   let input = new Float32Array(19 * size);
   let output = new Float32Array(input.length);
   const omega = 1 / (0.5 + 3 * U * D / 30);
@@ -115,7 +115,12 @@ export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
     [input, output] = [output, input];
   }
 
-  function check() {
+  return { grid, rho, velocity, links, step, check: createCheck(rho, velocity, ends) };
+}
+
+export function createCheck(rho, velocity, ends) {
+  const previous = new Float64Array(velocity.length);
+  return function check() {
     let change = 0, norm = 0, incoming = 0, outgoing = 0;
     for (let i = 0; i < velocity.length; i++) {
       change += (velocity[i] - previous[i]) ** 2;
@@ -129,6 +134,5 @@ export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
     }
     return { residual: Math.sqrt(change / Math.max(norm, 1e-20)),
       fluxImbalance: Math.abs(incoming - outgoing) / Math.max(Math.abs(incoming), 1e-10) };
-  }
-  return { grid, rho, velocity, links, step, check };
+  };
 }

@@ -96,6 +96,10 @@
                 <option value="car">자동차</option>
                 <option value="plane">비행기</option>
               </select>
+              <select id="finish" aria-label="표시 방식" hidden>
+                <option value="pressure">압력 분포</option>
+                <option value="paint">모델 상세</option>
+              </select>
               <button class="play-button" id="flow-play" type="button"></button>
               <button class="reset" id="flow-reset" type="button" aria-label="설비 시점 초기화">시점 초기화</button>
             </div>
@@ -111,6 +115,8 @@
               <button id="flow-retry" hidden>다시 계산</button>
               <progress id="progress" value="0" max="1800" aria-label="유동 계산 진행도"></progress>
               <span id="iterations"></span>
+              <span id="elapsed"></span>
+              <span class="orbit-help">좌클릭 드래그로 둘러보기</span>
             </div>
           </div>
           <div class="panel-details">
@@ -124,9 +130,25 @@
               <div>유효 표면 <strong id="coverage">—</strong></div>
             </div>
             <div class="diagnostics">
-              <div>CPU · 48 × 32 × 32 · Re 30 <span id="condition"></span></div>
+              <div><strong id="engine"></strong> <span id="condition"></span></div>
               <div id="quality"></div>
             </div>
+          </div>
+          <div class="compute-options">
+            <label>계산 장치
+              <select id="backend" aria-describedby="device-note">
+                <option value="auto">자동</option><option value="cpu">CPU</option><option value="webgpu">WebGPU</option>
+              </select>
+            </label>
+            <label>해석 품질
+              <select id="resolution" aria-describedby="device-note">
+                <option value="auto">자동</option><option value="basic">기본</option>
+                <option value="medium">중간</option><option value="high">고급</option>
+                <option disabled>매우 높음 (검증 중)</option>
+              </select>
+            </label>
+            <button class="reset" id="measure">다시 측정</button>
+            <span id="device-note" role="status"></span>
           </div>
         </section>
       </div>

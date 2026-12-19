@@ -27,8 +27,10 @@ export function surface({ grid, rho }, geometry, pool = {}) {
   const surfaceValid = pool.surfaceValid ?? new Uint8Array(position.count);
   surfaceValid.fill(0);
   Cp.fill(0);
-  let valid = 0, saturated = 0;
+  const { exposed } = geometry.userData;
+  let valid = 0, saturated = 0, buried = 0;
   for (let i = 0; i < position.count; i++) {
+    if (exposed && !exposed[i]) { buried++; continue; }
     const p = grid.local(position.getX(i), position.getY(i), position.getZ(i));
     const n = grid.basis.local(normal.getX(i), normal.getY(i), normal.getZ(i));
     for (const distance of [0.75, 1.25, 2, 2.5]) {
@@ -41,7 +43,10 @@ export function surface({ grid, rho }, geometry, pool = {}) {
       break;
     }
   }
-  return { Cp, surfaceValid, diagnostics: { coverage: valid / position.count, saturated, thin: grid.thin } };
+  const total = position.count;
+  if (total === buried) throw Error('노출된 표면이 없습니다.');
+  return { Cp, surfaceValid, diagnostics: { total, buried, exposed: total-buried, valid,
+    coverage: valid / (total-buried), saturated, thin: grid.thin } };
 }
 
 // 한 스텝이 0.5셀 이내이므로 각 축에서 격자면을 최대 한 번만 지난다.
