@@ -52,3 +52,9 @@ export function domain(key, degrees, D = 8, patch) {
   }
   return { D, offset, angle:degrees, nx, ny, nz, size, solid, thin: counts.includes(0) || margin > 0, basis, index, inside, fluid, world, local };
 }
+
+// 채널은 셀 중심에서 벽까지 반 셀이며 유입 단면의 연속 평균값을 1로 둔다.
+export function inlet(y,ny) {
+  const t=(y+.5)/ny;
+  return 6*t*(1-t);
+}

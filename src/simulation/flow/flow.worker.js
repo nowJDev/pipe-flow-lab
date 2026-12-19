@@ -1,4 +1,7 @@
 // 장치 측정과 계산을 직렬화하고 최신 작업의 외피·유선만 화면으로 보낸다.
+import { runValidation } from '../../../scripts/validate-flow.js';
+import { resolveConditions } from './conditions.js';
+import { loadMonitor } from './loads.js';
 import { planBlocks } from './blocks.js';
 import { multigrid } from './multigrid.js';
 import { domain } from './domain.js';
@@ -143,9 +146,17 @@ async function createGrid(job, D, active=job) {
   return cached.grid;
 }
 
+function configure(job,config,grids) {
+  config.conditions=resolveConditions(job.conditions,grids.map(g=>g.D),job.airFromDeg);
+  const b=grids.at(-1).boundary;
+  if(job.omitted || (b && Object.values(b.hitsById).some(n=>!n)))
+    config.loadError='요청한 형상의 일부 벽 교점이 없습니다. 해상도 또는 부품을 변경하세요.';
+  return config;
+}
+
 async function prepare(job, choice) {
   if (job.requestedGrid==='local' && choice.target!=='cpu') {
-    const config=settings('high');
+
     const tick=async()=>{await yieldTask(); await ready(job);};
     const {modelId:id,airFromDeg:deg,enabledParts}=job;
     const key=geometryKey(id,enabledParts);
@@ -157,8 +168,10 @@ async function prepare(job, choice) {
       await tick();
       buildBoundary(cached.tree,grids.at(-1));
       await tick();
+      const config=configure(job,settings('high'),grids);
       try {
         const sim=await multigrid(gpu,grids,config,tick);
+        if (gpu.exchangeFailure) choice.reason=[choice.reason,gpu.exchangeFailure].filter(Boolean).join(' / ');
         return {sim,config,quality:'high',backend:'webgpu'};
       } catch(error) {
         if (error===cancelled || error instanceof NumericError || error.message.includes('교점')) throw error;
@@ -174,6 +187,7 @@ async function prepare(job, choice) {
     const config = settings(quality);
     if (!gpu.failed && allows(gpu.device.limits, config.D)) {
       const grid = await createGrid(job,config.D);
+      configure(job,config,[grid]);
       try {
         const sim = await gpuLattice(gpu, grid, config);
         return { sim, config, quality, backend: 'webgpu' };
@@ -187,11 +201,14 @@ async function prepare(job, choice) {
     choice.invalidate = true;
   }
   if (choice.target !== 'cpu') choice.unavailable = true;
-  return { sim: lattice(await createGrid(job,8)), config: settings('basic'), quality: 'basic', backend: 'cpu' };
+  const grid=await createGrid(job,8);
+  const config=configure(job,settings('basic'),[grid]);
+  return { sim: lattice(grid,config), config, quality: 'basic', backend: 'cpu' };
 }
 
 async function solve(job) {
   await ready(job);
+  resolveConditions(job.conditions);
   const choice = await select(job);
   await ready(job);
   const { sim, config, quality, backend } = await prepare(job, choice);
@@ -205,7 +222,7 @@ async function solve(job) {
     const enabled = b ? job.enabledParts : undefined;
     const key = geometryKey(job.modelId,enabled);
     const unresolvedParts = job.omitted ?? enabled?.filter(id=>!b.counts[id]) ?? [];
-    const detail = { geometryKey:key, appliedGeometry:b?'detail':'standard', appliedGrid:sim.levels?'local':'uniform',
+    const detail = { appliedConditions:config.conditions,geometryKey:key, fluxVariant:sim.fluxVariant, appliedGeometry:b?'detail':'standard', appliedGrid:sim.levels?'local':'uniform',
       minD:D, maxD:finest.grid.D, activeCells:sim.activeCells ?? sim.grid.size,
       blockCounts:sim.levels?.map(({grid:g})=>({D:g.D,allocated:g.size,active:g.activeCells})), allocatedBytes:sim.allocatedBytes,
       unresolvedParts, unresolvedIds:b && Object.keys(b.hitsById).filter(id=>!b.hitsById[id]),
@@ -213,7 +230,8 @@ async function solve(job) {
       boundaryLinks:b?.q.length, fallbackLinks:b?.fallback, fallbackByPart:b?.fallbackByPart };
     send(job, 'selected', { ...detail, backend, quality, nx, ny, nz, maxSteps, reason, profile, unavailable, invalidate });
     const geometry = modelGeometry(job.modelId,enabled);
-    let elapsedMs = 0, steps = 0, passes = 0, check;
+    const monitor=loadMonitor(config);
+    let elapsedMs = 0, steps = 0, passes = 0, check, loads, firstConvergence;
     let nextCheck = maxSteps % period || period;
     let preview = 6 * D;
     while (steps < maxSteps) {
@@ -224,8 +242,6 @@ async function solve(job) {
         try {
           const result = await sim.advance(steps,to,to===nextCheck,to===preview || to===maxSteps);
           if (result) check = result;
-          if (result && passes>=2 && result.residual<=0.001 && result.fluxImbalance<=0.03
-              && to!==preview && to!==maxSteps) await sim.readField();
         }
         catch (error) {
           if (error instanceof NumericError) throw error;
@@ -245,21 +261,35 @@ async function solve(job) {
         if (!sim.advance) check = sim.check();
         if (!Number.isFinite(check.residual + check.fluxImbalance)) throw new RangeError('유동장 수치 오류');
         passes = steps >= ramp + period && check.residual <= 0.001 && check.fluxImbalance <= 0.03 ? passes+1 : 0;
+        if(passes>=3) firstConvergence??=steps;
+        loads=monitor?.record(steps,sim.takeLoads?.(),passes>=3);
       }
-      const done = passes >= 3 || steps === maxSteps;
-      const status = steps < ramp ? 'initializing' : passes >= 3 ? 'converged' : done ? 'limit' : 'running';
+      const converged=passes>=3 && (!monitor || config.loadError || loads?.state==='stable');
+      const done = converged || steps === maxSteps;
+      const status = steps < ramp ? 'initializing' : converged ? 'converged' : done ? 'limit' : 'running';
+      if(done && sim.advance && steps!==preview && steps!==maxSteps) {
+        try { await sim.readField(); }
+        catch(error) {
+          if(error instanceof NumericError) throw error;
+          gpu.device.destroy();
+          gpu=null;
+          send(job,'error',{code:'gpu',recoverable:true,message:'GPU 결과 읽기 중단'});
+          return;
+        }
+        await ready(job);
+      }
       if (steps === preview || done) {
         preview = (Math.floor(steps / (20*D)) + 1) * 20*D;
         const pool = job.pool.pop();
         const { Cp, surfaceValid, diagnostics } = surface(sim, geometry, pool);
         const { linePositions, lineOffsets } = streamlines(sim, pool);
         elapsedMs += now() - stamp;
-        postMessage({ type: 'flowSnapshot', jobId: job.jobId, status, steps, maxSteps, elapsedMs,
+        postMessage({ type: 'flowSnapshot', jobId: job.jobId, status, steps, maxSteps, elapsedMs, loads, firstConvergence,
           Cp, surfaceValid, linePositions, lineOffsets, geometryKey:key, diagnostics:{...diagnostics,...detail,interfaceFluxError:sim.interfaceFluxError}, ...check },
         [Cp.buffer, surfaceValid.buffer, linePositions.buffer, lineOffsets.buffer]);
       } else if (inspect) {
         elapsedMs += now() - stamp;
-        send(job, 'progress', { stage: status, steps, maxSteps, elapsedMs, ...check });
+        send(job, 'progress', { stage: status, steps, maxSteps, elapsedMs, loads, firstConvergence, ...check });
       }
       if (done) return;
       await yieldTask();
@@ -269,13 +299,28 @@ async function solve(job) {
   }
 }
 
+async function validate(job) {
+  await ready(job);
+  let last=-Infinity;
+  const [result]=await runValidation([job.caseId],job.backend,async info=>{
+    await yieldTask();
+    await ready(job);
+    if(now()-last>=100) {
+      send(job,'validationProgress',info);
+      last=now();
+    }
+  });
+  await ready(job);
+  send(job,'validationResult',result);
+}
+
 self.onmessage = ({ data }) => {
   const { jobId, type } = data;
-  if (type === 'start') {
+  if (type === 'start' || type === 'validate') {
     current?.resume?.();
     const job = current = { ...data, pool: [] };
-    queue = queue.then(() => solve(job)).catch(error => {
-      if (error !== cancelled) send(job, 'error', { code: 'solver', message: error.message, recoverable: false });
+    queue = queue.then(() => type==='validate'?validate(job):solve(job)).catch(error => {
+      if (error !== cancelled) send(job, 'error', { code: error.code ?? 'solver', message: error.message, recoverable: false });
     }).finally(() => { if (current === job) current = null; });
   } else if (current?.jobId === jobId) {
     if (type === 'cancel') {

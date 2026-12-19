@@ -127,7 +127,7 @@ export function buildBoundary(tree,grid) {
     if(solid[k]) return;
     const key=k*19+i;
     if(!cut.has(key) || cut.get(key).q>q)
-      cut.set(key,{q:q<epsilon?0.5:Math.min(1,q),owner:hit.owner,sheet:hit.sheet,near:q<epsilon});
+      cut.set(key,{q:q<epsilon?0:Math.min(1,q),owner:hit.owner,sheet:hit.sheet,near:q<epsilon});
   }
   // 한 줄의 모든 링크가 BVH 탐색 한 번을 공유한다. 첫 x축 순회로 고체 마스크를 만든다.
   for(let i=1;i<19;i+=2) {
@@ -185,7 +185,7 @@ export function buildBoundary(tree,grid) {
 
   const counts=Object.fromEntries(tree.parts.map(p=>[p.group??p.id,0]));
   const offsets=new Uint32Array(size+1), keys=[...cut.keys()].sort((a,b)=>a-b);
-  const dirs=[], distances=[], ids=[], flags=[];
+  const dirs=[], distances=[], original=[], ids=[], flags=[];
   const fallbackByPart={...counts}, hitsById=Object.fromEntries(tree.parts.map(p=>[p.id,0]));
   let fallback=0;
   for(const key of keys) {
@@ -199,6 +199,7 @@ export function buildBoundary(tree,grid) {
     offsets[k+1]++;
     dirs.push(i);
     ids.push(hit.owner);
+    original.push(hit.q);
     distances.push(blocked?0.5:hit.q);
     flags.push(Number(Boolean(hit.sheet))+(blocked?2:0));
     counts[part.group??part.id]++;
@@ -210,7 +211,7 @@ export function buildBoundary(tree,grid) {
     return 0;
   }
   const boundary={offsets,directions:Uint8Array.from(dirs),partIds:Uint32Array.from(ids),
-    flags:Uint8Array.from(flags),q,counts,hitsById,fallbackByPart,distance,fallback,tree,solid};
+    flags:Uint8Array.from(flags),q,qGeom:Float32Array.from(original),counts,hitsById,fallbackByPart,distance,fallback,tree,solid};
   grid.boundary=boundary;
   return boundary;
 }

@@ -165,6 +165,66 @@
             <span id="mesh-note" hidden></span>
             <span id="device-note" role="status"></span>
           </div>
+          <details class="lab" id="loads-panel">
+            <summary>운전 조건과 공력 하중</summary>
+            <div id="conditions">
+              <div class="lab-row">
+                <label>조건 <select id="mode"><option value="demo">예제 · Re 30</option><option value="physical">물리 조건 · 공기</option></select></label>
+                <label id="load-choice"><input id="load-request" type="checkbox"> 계수 계산</label>
+                <span>정지 물체 · 저속 층류 연구용 · 20 ≤ Re ≤ 30, Ma &lt; 0.1</span>
+              </div>
+              <div class="lab-row" id="physical" hidden>
+                <label>D (m) <input id="lengthM" type="number" step="any" value="0.01"></label>
+                <label>풍속 <input id="wind-speed" type="number" step="any" value="0.04"></label>
+                <select id="speed-unit" aria-label="풍속 단위"><option>m/s</option><option>km/h</option></select>
+                <label>기온 (°C) <input id="temperatureC" type="number" step="any" value="20"></label>
+                <label>밀도 (kg/m³) <input id="densityKgM3" type="number" step="any" value="1.2"></label>
+                <label>A (m²) <input id="areaM2" type="number" step="any" value=""></label>
+                <label>L (m) <input id="momentLengthM" type="number" step="any" value=""></label>
+              </div>
+              <div class="lab-row" id="ratios" hidden>
+                <label>A/D² <input id="areaOverD2" type="number" step="any" value=""></label>
+                <label>L/D <input id="momentLengthOverD" type="number" step="any" value=""></label>
+              </div>
+              <div class="lab-row" id="origin" hidden>
+                <span id="reference-help"></span>
+                <label>Ox / D <input id="origin-x" type="number" step="any" value="0"></label>
+                <label>Oy / D <input id="origin-y" type="number" step="any" value="0"></label>
+                <label>Oz / D <input id="origin-z" type="number" step="any" value="0"></label>
+              </div>
+              <div class="lab-row">
+                <button id="apply-conditions">조건 적용</button>
+                <span role="status" id="condition-preview"></span>
+              </div>
+            </div>
+            <div id="load-result" hidden>
+              <div id="load-state"></div>
+              <div id="load-values"></div>
+              <div id="load-reference"></div>
+            </div>
+          </details>
+          <details class="lab" id="validation-panel">
+            <summary>표준 유동 검증</summary>
+            <div class="lab-row">
+              <label>사례 <select id="case-id">
+                <option value="fields">정지장과 균일장</option>
+                <option value="plates">평행 평판 채널</option>
+                <option value="sphere">구체 · 풍향 반전</option>
+                <option value="agreement">CPU와 WebGPU · 하중 대조</option>
+                <option value="dfg">DFG 2D-1 · 원통</option>
+                <option value="car">자동차 · 미러</option>
+                <option value="plane">비행기 · 엔진 지지대</option>
+              </select></label>
+              <label>검증 장치 <select id="case-backend">
+                <option value="webgpu">WebGPU</option><option value="cpu">CPU</option>
+              </select></label>
+              <button id="validate">검증 실행</button>
+              <button id="stop-validation" hidden>검증 중단</button>
+              <span id="case-note"></span>
+            </div>
+            <div role="status" id="validation-state"></div>
+            <div id="validation-results"></div>
+          </details>
         </section>
       </div>
 

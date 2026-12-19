@@ -1,7 +1,7 @@
 // 레벨별 두 번의 하위 스텝을 제출하고 같은 물리 시각의 활성 셀만 집계한다.
 import { gpuLattice, timed } from './webgpu.js';
 import { metrics } from './reduce.js';
-import { couple, exchangePipelines } from './coupling.js';
+import { couple, selectExchange } from './coupling.js';
 import { substeps } from './blocks.js';
 import { allows, estimateBuffers } from './policy.js';
 
@@ -13,7 +13,7 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     // 19개 예외 주소 한 행의 최대 수는 옆면 셀과 물체 교차 링크 수의 합이다.
     const hits=g.boundary?.q.length ?? 0;
     const rows=Math.min(g.size,2*g.nx*(g.ny+g.nz)+hits);
-    const shape={size:g.size,linkBytes:4*(g.size+19*rows+3*hits),masked:true,
+    const shape={loadLinks:config.conditions?.requestLoads&&!config.loadError?hits:0,size:g.size,linkBytes:4*(g.size+19*rows+3*hits),masked:true,
       paramsBytes:config.maxSteps*substeps(g)*Math.max(32,limits.minUniformBufferOffsetAlignment)};
     if(!allows(limits,g.D,shape) || limits.maxStorageBuffersPerShaderStage<6)
       throw Error('국소 격자 버퍼 한도 초과');
@@ -39,17 +39,18 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     if(data) device.queue.writeBuffer(buffer,0,data);
     return buffer;
   }
+  let exchange;
   try {
-    context.exchange ??= await exchangePipelines(device);
+    exchange=await selectExchange(context,config.fluxVariant);
     for(const grid of grids) {
       const factor=substeps(grid);
-      levels.push(await gpuLattice(context,grid,{ramp:factor*config.ramp,maxSteps:factor*config.maxSteps}));
+      levels.push(await gpuLattice(context,grid,{...config,skipLoads:grid!==grids.at(-1),ramp:factor*config.ramp,maxSteps:factor*config.maxSteps}));
       await checkpoint();
     }
     device.pushErrorScope('validation');
     device.pushErrorScope('out-of-memory');
     try {
-      for(let i=1;i<levels.length;i++) interfaces.push(couple(context,levels[i-1],levels[i],allocate));
+      for(let i=1;i<levels.length;i++) interfaces.push(couple({device,exchange},levels[i-1],levels[i],allocate));
     } finally {
       const errors=await Promise.all([device.popErrorScope(),device.popErrorScope()]);
       if(errors.some(Boolean)) throw Error(errors.find(Boolean).message);
@@ -93,7 +94,7 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     }
   }
 
-  const sim={...levels[0],levels,advance,dispose,readField:()=>advance(0,0,false,true),
+  const sim={...levels[0],encodeStep:(pass,step)=>encode(pass,0,step),takeLoads:levels.at(-1).takeLoads,fluxVariant:exchange.variant,levels,advance,dispose,readField:()=>advance(0,0,false,true),
     allocatedBytes:levels.reduce((s,l)=>s+l.allocatedBytes,0)+buffers.reduce((s,b)=>s+b.size,0),
     activeCells:grids.reduce((s,g)=>s+g.activeCells,0)};
   return sim;

@@ -1,9 +1,9 @@
 // 2대 1 격자 사이의 충돌 후 분포를 변환하고 경계면의 질량과 운동량을 교환한다.
-import { U, directions, weights } from './lbm.js';
+import { tau } from './conditions.js';
+import { directions, weights } from './lbm.js';
 
 // f* − feq(u+du) = (1−1/τ) (f−feq(u)). 충돌 전 변환식을 양쪽 BGK 계수로 환산한다.
-const tau = d => .5+3*U*d/30;
-export const ratio = d => (tau(2*d)-1)/(2*(tau(d)-1));
+export const ratio = (d,c) => (tau(2*d,c)-1)/(2*(tau(d,c)-1));
 
 export function rescale(f,scale) {
   const rho=f.reduce((a,b)=>a+b,0);
@@ -16,7 +16,40 @@ export function rescale(f,scale) {
   });
 }
 
-const exchange = `
+export function faceDirections(axis,sign) {
+  if (![0,1,2].includes(axis) || ![-1,1].includes(sign)) throw RangeError('격자면 방향 오류');
+  return directions.flatMap((v,i)=>v[axis]===sign?[i]:[]);
+}
+
+function fluxTerms(variant) {
+  const term=`
+   let reverse=select(j-1,j+1,(j&1)==1);
+   let lateral=dot(stride.xyz,c[j])-dn;
+   let a=k+j*stride.w;
+   let b=k+dn+reverse*stride.w;
+   var go=0.;
+   var back=0.;
+   if(child){
+     go=fine[a]+fine[a-lateral];
+     back=fine[b]+fine[b+lateral];
+   }else{
+     go=old[a]+old[a-lateral];
+     back=old[b]+old[b+lateral];
+   }
+   result+=.5*vec4f(go-back,(go+back)*vec3f(c[j]));
+  `;
+  if(variant==='reference') return `for(var j=1;j<19;j++){
+    if(c[j][axis]!=sign){continue;}
+    ${term}
+  }`;
+  const cases=Array.from({length:6},(_,i)=>{
+    const ids=faceDirections(i>>1,i%2?-1:1);
+    return 'case '+i+': {\n'+ids.map(j=>'{ let j='+j+';'+term+'}').join('\n')+'\n}';
+  });
+  return 'switch(axis*2+select(0,1,sign<0)){\n'+cases.join('\n')+'\ndefault:{}\n}';
+}
+
+const exchange = variant => `
 struct Params {
  parent:vec4i, child:vec4i, origin:vec4i, counts:vec4i, scale:vec4f
 };
@@ -103,23 +136,7 @@ fn flux(k:i32,axis:i32,sign:i32,child:bool)->vec4f{
  let stride=select(p.parent,p.child,child);
  let dn=stride[axis]*sign;
  var result=vec4f(0.);
- for(var j=1;j<19;j++){
-   if(c[j][axis]!=sign){continue;}
-   let reverse=select(j-1,j+1,(j&1)==1);
-   let lateral=dot(stride.xyz,c[j])-dn;
-   let a=k+j*stride.w;
-   let b=k+dn+reverse*stride.w;
-   var go=0.;
-   var back=0.;
-   if(child){
-     go=fine[a]+fine[a-lateral];
-     back=fine[b]+fine[b+lateral];
-   }else{
-     go=old[a]+old[a-lateral];
-     back=old[b]+old[b+lateral];
-   }
-   result+=.5*vec4f(go-back,(go+back)*vec3f(c[j]));
- }
+ ${fluxTerms(variant)}
  return result;
 }
 fn balance(k:i32,second:bool) {
@@ -161,8 +178,20 @@ fn lastFlux(@builtin(global_invocation_id) id:vec3u){
  if(i32(id.x)<p.counts.z){balance(i32(id.x),true);}
 }`;
 
-export async function exchangePipelines(device) {
-  const module=device.createShaderModule({code:exchange});
+export async function exchangePipelines(device,variant='specialized') {
+  // 후보 코드의 오류만 격리한다. 장치 전체의 uncapturederror로 전파하지 않는다.
+  device.pushErrorScope('validation');
+  try {
+    const result=await compileExchange(device,variant);
+    return result;
+  } finally {
+    const validation=await device.popErrorScope();
+    if(validation) throw Error(validation.message);
+  }
+}
+
+async function compileExchange(device,variant) {
+  const module=device.createShaderModule({code:exchange(variant)});
   const types=['read-only-storage','storage','storage','read-only-storage','storage','storage','uniform'];
   const layout=device.createBindGroupLayout({entries:types.map((type,binding)=>({
     binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}
@@ -172,7 +201,22 @@ export async function exchangePipelines(device) {
   const pipelines=await Promise.all(stages.map(entryPoint=>device.createComputePipelineAsync({
     layout:pipelineLayout,compute:{module,entryPoint}
   })));
-  return {layout,pipelines};
+  return {layout,pipelines,variant};
+}
+
+export async function selectExchange(context,variant='specialized',build=exchangePipelines) {
+  const cache=context.exchanges ??= new Map();
+  if(context.exchangeFailure) variant='reference';
+  if(!cache.has(variant)) {
+    try {
+      cache.set(variant,await build(context.device,variant));
+    } catch(error) {
+      if(variant==='reference' || context.failed) throw error;
+      context.exchangeFailure='특화 셰이더 준비 실패 · 기준 경로 적용';
+      return selectExchange(context,'reference',build);
+    }
+  }
+  return cache.get(variant);
 }
 
 export function couple(context,parent,child,allocate) {
@@ -190,7 +234,7 @@ export function couple(context,parent,child,allocate) {
   const staging=allocate(bytes,B.MAP_READ|B.COPY_DST);
   const shape=({nx,ny,size})=>[1,nx,nx*ny,size];
   const data=new Int32Array([...shape(parent.grid),...shape(child.grid),...origin,0,...counts,0,0,0,0,0]);
-  const factor=ratio(parent.grid.D);
+  const factor=ratio(parent.grid.D,parent.conditions);
   new Float32Array(data.buffer).set([factor,1/factor],16);
   const params=allocate(data.byteLength,B.UNIFORM,data);
   const groups=parent.populations.map((old,i)=>child.populations.map(fine=>device.createBindGroup({

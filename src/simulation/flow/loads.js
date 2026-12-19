@@ -1,0 +1,89 @@
+// 실제 반사 분포로 벽 운동량과 모델 기준 모멘트를 적분하고 동기 구간별로 평균한다.
+import { directions, opposite } from './lbm.js';
+
+const cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a];
+export const wallImpulse=(out,back,direction)=>direction.map(v=>(out+back)*v);
+
+// 한 행은 두 분포 주소, 보간 계수, 유동축 방향, 모델축 모멘트 팔이다.
+export function loadPlan(grid,origin,gpu=false) {
+  const {size,nx,ny,boundary:b,solid,basis,world,active}=grid;
+  const addr=(k,i)=>gpu?i*size+k:19*k+i;
+  const rows=[];
+  function link(k,i,q,geom) {
+    if(active && !active[k]) return;
+    const dir=directions[i], [x,y,z]=dir;
+    const back=k-x-nx*(y+(grid.channel?0:ny*z));
+    const point=world(k%nx+geom*x,Math.floor(k/nx)%ny+geom*y,Math.floor(k/(nx*ny))+geom*z);
+    const arm=point.map((v,j)=>v-origin[j]);
+    rows.push(addr(k,i),q<.5?addr(back,i):addr(k,opposite[i]),q<.5?2*q:.5/q,
+      ...dir,...cross(arm,basis.world(...dir)));
+  }
+  for(let k=0;k<size;k++) {
+    if(b) {
+      for(let t=b.offsets[k];t<b.offsets[k+1];t++) link(k,b.directions[t],b.q[t],b.qGeom[t]);
+    } else if(solid[k]) {
+      for(let i=1;i<19;i++) {
+        const [a,y,z]=directions[i], fluid=k-a-nx*(y+ny*z);
+        if(!solid[fluid]) link(fluid,i,.5,.5);
+      }
+    }
+  }
+  const data=gpu?Float32Array.from(rows):Float64Array.from(rows);
+  if(gpu) {
+    const ids=new Uint32Array(data.buffer);
+    for(let t=0;t<rows.length;t+=9) {ids[t]=rows[t]; ids[t+1]=rows[t+1];}
+    return {data};
+  }
+  const sum=new Float64Array(6);
+  function add(input) {
+    for(let t=0;t<data.length;t+=9) {
+      const out=input[data[t]], other=input[data[t+1]];
+      const impulse=out+(other+data[t+2]*(out-other));
+      for(let j=0;j<6;j++) sum[j]+=impulse*data[t+3+j];
+    }
+  }
+  return {data,add,take(){const result=Array.from(sum);sum.fill(0);return result;}};
+}
+
+export function summarizeLoads(values,c) {
+  const [Cd,Cl,Cs,...moment]=values;
+  const Cm=moment.reduce((s,v,i)=>s+v*c.reference.eS[i],0);
+  const result={coefficients:{Cd,Cl,Cs,Cm}};
+  if(c.dynamicPressurePa) {
+    const scale=c.dynamicPressurePa*c.areaM2;
+    result.dimensional={dragN:Cd*scale,liftN:Cl*scale,sideN:Cs*scale,
+      momentNm:moment.map(v=>v*scale*c.momentLengthM),CdA:Cd*c.areaM2,dragPowerW:Cd*scale*c.speedMs};
+  }
+  return result;
+}
+
+export function loadMonitor({conditions:c,D,ramp,period,loadError}) {
+  if(!c?.requestLoads) return;
+  if(loadError) return {record:()=>({state:'unavailable',reason:loadError})};
+  const d=c.levels.at(-1).d, substeps=d/D;
+  const factor=2/(period*substeps*c.uLat**2*d**2*c.reference.areaOverD2);
+  const history=[];
+  let last=0,result={state:'collecting'};
+  function record(end,raw,converged) {
+    if(end<=last) return result;
+    if(end-last!==period || end-period<ramp) history.length=0;
+    const full=end-last===period && end-period>=ramp;
+    last=end;
+    if(!full) return result={state:'collecting'};
+    if(!raw || raw.length!==6 || !raw.every(Number.isFinite)) throw new RangeError('벽 운동량 누락 또는 수치 오류');
+    const values=raw.map((v,j)=>v*factor/(j<3?1:c.reference.momentLengthOverD));
+    history.push(values);
+    if(history.length<3) return result={state:'collecting'};
+    if(history.length>3) history.shift();
+    const mean=values.map((_,i)=>history.reduce((s,v)=>s+v[i],0)/3);
+    const windows=history.map(v=>summarizeLoads(v,c).coefficients);
+    const stable=converged && Object.keys(windows[0]).every(key=>{
+      const a=windows.map(w=>w[key]);
+      return Math.max(...a)-Math.min(...a)<=Math.max(.0001,.01*Math.abs((a[0]+a[1]+a[2])/3));
+    });
+    const samples=stable?3*period:period;
+    return result={state:stable?'stable':'preview',startStep:end-samples,endStep:end,samples,
+      ...summarizeLoads(stable?mean:values,c)};
+  }
+  return {record};
+}

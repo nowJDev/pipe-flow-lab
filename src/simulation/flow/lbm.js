@@ -1,5 +1,8 @@
 // D3Q19 격자의 이동·BGK 충돌과 경계 외삽, 수렴 및 안정성 판정을 수행한다.
-export const U = 0.065;
+import { inlet as channelProfile } from './domain.js';
+import { U, tau } from './conditions.js';
+import { loadPlan } from './loads.js';
+export { U };
 export const rampSteps = 640;
 const axes = [[1,0,0], [0,1,0], [0,0,1], [1,1,0], [1,-1,0], [1,0,1], [1,0,-1], [0,1,1], [0,1,-1]];
 export const directions = [[0,0,0], ...axes.flatMap(v => [v, v.map(a => -a)])];
@@ -22,7 +25,7 @@ export function reflect(q, outgoing, returning, behind) {
 }
 
 // 형상과 각도가 고정된 동안 각 방향에서 읽을 분포 인덱스도 같다.
-export function planLinks({ size, nx, ny, nz, solid, index, boundary }, gpu = false, compact = false) {
+export function planLinks({ size, nx, ny, nz, solid, index, boundary, channel }, gpu = false, compact = false) {
   const links = gpu ? new Uint32Array(compact ? size : size * 19).fill(0xffffffff) : new Int32Array(size * 19);
   const exceptions = [];
   const row = new Uint32Array(19);
@@ -42,13 +45,13 @@ export function planLinks({ size, nx, ny, nz, solid, index, boundary }, gpu = fa
         for (let i = 0; i < 19; i++) {
           const a = y - cy[i], b = z - cz[i];
           const flipY = a < 0 || a >= ny, flipZ = b < 0 || b >= nz;
-          const src = index(x - cx[i], flipY ? y : a, flipZ ? z : b);
-          const dir = mirror[Number(flipY) + 2 * Number(flipZ)][i];
+          const src = channel && flipY ? k : index(x - cx[i], flipY ? y : a, flipZ ? z : b);
+          const dir = channel ? (flipY ? opposite[i] : i) : mirror[Number(flipY) + 2 * Number(flipZ)][i];
           if (boundary && i) {
             const out = opposite[i];
             const q = boundary.distance(k,out);
             if (q) {
-              const back = k + cx[i] + nx*(cy[i] + ny*cz[i]);
+              const back = k + cx[i] + nx*(cy[i] + (channel?0:ny*cz[i]));
               const addr = (cell,j) => gpu ? j*size+cell : cell*19+j;
               const loc = wall.length;
               wall.push(addr(k,out),q<0.5 ? addr(back,out) : addr(k,i),fraction(q));
@@ -103,17 +106,20 @@ export function encodeWalls(packed,offset,wall) {
   }
 }
 
-export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
+export function lattice(grid, config = {}) {
+  const { ramp:duration=config.rampSteps??rampSteps, conditions:c }=config;
+  const speed=config.initialSpeed??c?.uLat??U;
+  const plan=c?.requestLoads && !config.loadError ? loadPlan(grid,c.reference.originD) : null;
   const { size, solid, D } = grid;
   const { links, cells, ends, wall } = planLinks(grid);
   const rho = new Float64Array(size).fill(1);
   const velocity = new Float64Array(3 * size);
   let input = new Float32Array(19 * size);
   let output = new Float32Array(input.length);
-  const omega = 1 / (0.5 + 3 * U * D / 30);
+  const omega = 1 / tau(D,c);
   const f = new Float64Array(19);
   let steps = 0;
-  let inflow = duration ? 0 : U;
+  let inflow = duration ? 0 : speed;
   const uniform = directions.map((_, i) => equilibrium(i, 1, inflow, 0, 0));
   for (let k = 0; k < size; k++) {
     if (solid[k]) continue;
@@ -128,7 +134,15 @@ export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
       const a = k + (inlet ? 1 : -1);
       const x = velocity[3*a], y = velocity[3*a+1], z = velocity[3*a+2];
       rho[k] = inlet ? rho[a] : 1;
-      const bx = velocity[3*k] = inlet ? inflow : x;
+      let bx = velocity[3*k] = inlet ? inflow : x;
+      if(grid.channel) {
+        if(inlet) bx=velocity[3*k]=inflow*channelProfile(j/2,grid.ny);
+        else {
+          const dx=x-velocity[3*(a-1)];
+          rho[k]=1+(1/omega-.5)*dx;
+          bx=velocity[3*k]=x+dx;
+        }
+      }
       const by = velocity[3*k+1] = inlet ? 0 : y;
       const bz = velocity[3*k+2] = inlet ? 0 : z;
       for (let i = 0; i < 19; i++) {
@@ -138,7 +152,9 @@ export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
   }
 
   function step() {
-    const target = steps < duration ? U * (1 - Math.cos(Math.PI * ++steps / duration)) / 2 : U;
+    if(steps>=duration) plan?.add(input);
+    const target = steps < duration ? speed * (1 - Math.cos(Math.PI * (steps+1) / duration)) / 2 : speed;
+    steps++;
     const du = target - inflow;
     inflow = target;
     for (let n = 0; n < cells.length; n++) {
@@ -182,7 +198,7 @@ export function lattice(grid, { rampSteps: duration = rampSteps } = {}) {
     [input, output] = [output, input];
   }
 
-  return { grid, rho, velocity, links, step, check: createCheck(rho, velocity, ends) };
+  return { grid, rho, velocity, links, step, takeLoads:plan?.take, check: createCheck(rho, velocity, ends) };
 }
 
 export function createCheck(rho, velocity, ends) {

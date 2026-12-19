@@ -1,16 +1,17 @@
 // CPU 기준 격자와 WebGPU 후보의 실행 한도 및 측정 결과를 비교한다.
-export const version = 2;
+export const version = 3;
 export const levels = { basic: 8, medium: 12, high: 16, veryHigh: 24 };
 export const settings = quality => {
   const D = levels[quality];
   return { D, period: 4*D, ramp: 80*D, maxSteps: 225*D };
 };
 
-export function estimateBuffers({size:n, linkBytes, paramsBytes, masked}) {
+export function estimateBuffers({size:n, linkBytes, paramsBytes, masked, loadLinks=0}) {
+  const totals=32*Math.ceil(loadLinks/128);
   const sizes = { input:76*n, output:76*n, links:linkBytes, field:16*n, previous:16*n, mask:masked?4*n:0,
-    partial:16*Math.ceil(n/128), stats:16, fault:4, staging:16*n+20, params:paramsBytes };
-  return {sizes, total:Object.values(sizes).reduce((sum,v)=>sum+v,0), inspect:20,
-    hostArrays:92*n+linkBytes+paramsBytes};
+    partial:16*Math.ceil(n/128), stats:16, fault:4, wall:36*loadLinks,totals,staging:16*n+20+totals, params:paramsBytes };
+  return {sizes, total:Object.values(sizes).reduce((sum,v)=>sum+v,0), inspect:20+totals,
+    hostArrays:36*loadLinks+92*n+linkBytes+paramsBytes};
 }
 
 export function allows(limits, D, layout) {
@@ -20,7 +21,7 @@ export function allows(limits, D, layout) {
       && (name==='staging'||name==='params'||bytes<=limits.maxStorageBufferBindingSize))
     && limits.maxStorageBuffersPerShaderStage >= 5
     && limits.maxComputeInvocationsPerWorkgroup >= 128 && limits.maxComputeWorkgroupSizeX >= 128
-    && Math.ceil(n / 128) <= limits.maxComputeWorkgroupsPerDimension;
+    && Math.ceil(Math.max(n,layout?.loadLinks??0) / 128) <= limits.maxComputeWorkgroupsPerDimension;
 }
 
 export function validProfile(p, limits, now = Date.now()) {

@@ -2,7 +2,7 @@
 import { directions, weights } from './lbm.js';
 
 export const wgsl = `
-struct Params { inflow:f32, du:f32, omega:f32, nx:u32, size:u32, ny:u32, localGrid:u32 };
+struct Params { inflow:f32, du:f32, omega:f32, nx:u32, size:u32, ny:u32, localGrid:u32, channel:u32 };
 @group(0) @binding(0) var<storage,read> fin:array<f32>;
 @group(0) @binding(1) var<storage,read_write> fout:array<f32>;
 @group(0) @binding(2) var<storage,read> link:array<u32>;
@@ -40,8 +40,14 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
  let x=k%p.nx;
  let edge=p.localGrid==0u && (x==1u || x==p.nx-2u);
  let b=select(k+1u,k-1u,x==1u);
- let hb=select(vec4f(1.,v),vec4f(r,p.inflow,0.,0.),x==1u);
- if (edge){field[b]=hb;}
+ var hb=select(vec4f(1.,v),vec4f(r,p.inflow,0.,0.),x==1u);
+ if (edge){
+   if(p.channel==1u && x==1u){
+     let y=(f32(k/p.nx)+.5)/f32(p.ny);
+     hb.y=p.inflow*6.*y*(1.-y);
+   }
+   field[b]=hb;
+ }
  let baseEq=1.-1.5*dot(u,u);
  let diff=-1.5*p.du*(2.*u.x+p.du);
  ${directions.map((d,i)=>`{
@@ -53,5 +59,22 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
  let q=f${i}+p.omega*(e-f${i})+w*r*(diff+ds*(1.+s+.5*ds));
  fout[${i}u*n+k]=q;
  if(edge){fout[${i}u*n+b]=eq(w,c,hb)+q-eq(w,c,h);}
+ }`).join('\n')}
+}
+
+// 내부 두 단면의 쓰기가 끝난 다음 자연 유출 경계를 복원한다.
+@compute @workgroup_size(128)
+fn outlet(@builtin(global_invocation_id) id:vec3u) {
+ if(id.x>=p.ny){return;}
+ let k=(id.x+1u)*p.nx-2u;
+ let h=field[k];
+ let dx=h.y-field[k-1u].y;
+ let hb=vec4f(1.+(1./p.omega-.5)*dx,h.y+dx,h.zw);
+ field[k+1u]=hb;
+ ${directions.map((d,i)=>`{
+   let c=vec3f(${d});
+   let w=${weights[i]};
+   let a=${i}u*p.size+k;
+   fout[a+1u]=eq(w,c,hb)+fout[a]-eq(w,c,h);
  }`).join('\n')}
 }`;

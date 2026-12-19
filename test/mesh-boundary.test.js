@@ -51,6 +51,9 @@ test('셀 중심의 닫힌 벽과 양면 판의 교점과 표면 거리 부호�
   const plate=new PlaneGeometry(1,1).rotateY(Math.PI/2).translate(-.0625,0,0);
   const wall=buildBoundary(meshIndex([{id:'plate',kind:'sheet',geometry:plate}]),grid);
   assert.equal(wall.distance(k,2),.5);
+  const t=wall.directions.indexOf(2,wall.offsets[k]);
+  assert.ok(t<wall.offsets[k+1]);
+  assert.equal(wall.qGeom[t],0);
   assert.equal(wall.distance(k-1,1),1);
   assert.ok(wall.fallback>0);
 });

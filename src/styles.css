@@ -514,3 +514,26 @@ progress { width: 90px; accent-color: #56d5bc; }
 #parts label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
 #parts input { width: 15px; height: 15px; margin: 0; accent-color: #137468; }
 #mesh-note { color: #246459; font-weight: 600; }
+
+.lab { border-top: 1px solid var(--edge); font-size: .79rem; padding: 0 2px; line-height: 1.6; }
+.lab summary { cursor: pointer; color: #175c52; font-weight: 750; padding-block: 11px; }
+.lab-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-bottom: 10px; }
+.lab label { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; }
+.lab input, .lab select { color: var(--ink); background: white; border: 1px solid #b5cdc0; padding: 5px 7px; min-height: 32px; border-radius: 6px; }
+.lab input { width: 100px; font-family: var(--technical); }
+.lab input[type=checkbox] { width: 16px; min-height: 16px; margin: 0; accent-color: #137468; }
+.lab button { padding: 7px 14px; color: white; background: #14675b; border: 0; border-radius: 6px; }
+.lab span, #load-reference { color: var(--quiet); }
+.lab [data-error="true"] { color: #a1341d; }
+#load-result { background: #eaf2ed; padding: 10px 14px; margin-bottom: 12px; border-radius: 8px; overflow-wrap: anywhere; }
+#load-state { font-weight: 750; }
+#load-values { font: .8rem/1.9 var(--technical); white-space: pre-line; }
+#validation-state { color: #175c52; font-weight: 700; }
+#validation-state[data-error=true], .lab td[data-error=true] { color: #a1341d; }
+#validation-results { overflow-x: auto; padding-bottom: 10px; }
+.lab table { width: 100%; border-collapse: collapse; margin-top: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lab td, .lab th { border-bottom: 1px solid var(--edge); text-align: right; padding: 5px 8px; }
+.lab td:first-child, .lab th:first-child { text-align: left; }
+.lab th { background: #eaf2ed; }
+.lab p { margin: 8px 0 0; }
+#stop-validation { background: #803a26; }

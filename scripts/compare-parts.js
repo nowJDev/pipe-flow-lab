@@ -7,6 +7,8 @@ import { surface, interpolate } from '../src/simulation/flow/sample.js';
 import { settings } from '../src/simulation/flow/policy.js';
 import { connect, gpuLattice } from '../src/simulation/flow/webgpu.js';
 import { multigrid } from '../src/simulation/flow/multigrid.js';
+import { resolveConditions } from '../src/simulation/flow/conditions.js';
+import { loadMonitor } from '../src/simulation/flow/loads.js';
 import { U } from '../src/simulation/flow/lbm.js';
 
 function compare(a,b) {
@@ -37,43 +39,59 @@ function downstream(levels,center,dist) {
   return result;
 }
 
-async function run(gpu,id,angle,maxD,parts,centers) {
+async function run(gpu,id,angle,maxD,parts,centers,tick) {
   const config=settings('high');
   const grids=planBlocks(domain(null,angle,16),buildParts(id),maxD);
   const b=buildBoundary(meshIndex(buildParts(id,parts)),grids.at(-1));
-  if(parts.some(p=>!b.counts[p])) throw Error('부품 경계 누락');
+  const missing=Object.keys(b.hitsById).filter(key=>!b.hitsById[key]);
+  if(missing.length || parts.some(p=>!b.counts[p]))
+    return {reason:'교점 누락 · '+(missing.length?missing:parts).join(', ')};
+  config.conditions=resolveConditions({requestLoads:true,areaOverD2:1,momentLengthOverD:1},grids.map(g=>g.D),angle);
+  const monitor=loadMonitor(config);
   const sim=maxD===16 ? await gpuLattice(gpu,grids[0],config) : await multigrid(gpu,grids,config);
   try {
-    let passes=0, first;
+    let passes=0, first,loads;
     for(let n=0;n<2128;n+=16) {
+      await tick({depth:maxD,parts,steps:n});
       const inspect=n%64===0;
       const r=await sim.advance(n,n+16,inspect,n+16===2128);
       if(!inspect) continue;
       passes=n+16>=1344 && r.residual<=.001 && r.fluxImbalance<=.03 ? passes+1 : 0;
+      loads=monitor.record(n+16,sim.takeLoads(),passes>=3);
       if(passes>=3) first??=n+16;
     }
     const {Cp,surfaceValid}=surface(sim,modelGeometry(id,parts));
-    return {first,links:b.counts,cp:Cp.map((v,i)=>surfaceValid[i]?v:NaN),
+    return {first,loads,links:b.counts,cp:Cp.map((v,i)=>surfaceValid[i]?v:NaN),
       wake:centers.flatMap(c=>[.1,.25].map(d=>downstream(sim.levels??[sim],c,d)))};
   } finally { sim.dispose(); }
 }
 
-export async function compareParts(id,angle,depths=[16,32,64,128]) {
+export async function compareParts(id,angle,depths=[16,32,64,128],tick=async()=>{}) {
   const gpu=await connect();
   try {
-    const accessory=id==='car'?'mirror':'pylon';
     const centers=[-1,1].map(side=>id==='car'?[-.125,.078,side*.245]:[-.075,-.043,side*.16]);
-    const rows=[];
-    let previous;
-    for(const depth of depths) {
-      const a=await run(gpu,id,angle,depth,[accessory],centers);
-      const b=await run(gpu,id,angle,depth,[],centers);
-      const row={id,angle,depth,first:[a.first,b.first],links:a.links[accessory],
-        pressure:compare(a.cp,b.cp),wake:a.wake.map((v,i)=>compare(v,b.wake[i])),
-        resolution:previous && compare(a.cp,previous.cp)};
-      rows.push(row);
-      previous=a;
-    }
-    return rows;
+    return await compareDepths(id,angle,depths,(depth,parts)=>run(gpu,id,angle,depth,parts,centers,tick));
   } finally { gpu.device.destroy(); }
+}
+
+export async function compareDepths(id,angle,depths,solve) {
+  const accessory=id==='car'?'mirror':'pylon';
+  const rows=[];
+  let previous;
+  for(const depth of depths) {
+    const a=await solve(depth,[accessory]);
+    const b=a.reason?null:await solve(depth,[]);
+    if(a.reason||b.reason) {
+      rows.push({id,angle,depth,stable:false,reason:a.reason??b.reason});
+      previous=null;
+      continue;
+    }
+    const stable=[a,b].every(v=>v.loads.state==='stable');
+    const delta=Object.fromEntries(['Cd','Cl','Cm'].map(k=>[k,a.loads.coefficients[k]-b.loads.coefficients[k]]));
+    rows.push({stable,delta,id,angle,depth,first:[a.first,b.first],links:a.links[accessory],
+      pressure:compare(a.cp,b.cp),wake:a.wake.map((v,i)=>compare(v,b.wake[i])),
+      resolution:previous && compare(a.cp,previous.cp)});
+    previous=a;
+  }
+  return rows;
 }

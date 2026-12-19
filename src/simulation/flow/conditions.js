@@ -1,0 +1,57 @@
+// 건조 공기의 물성과 격자별 완화 시간, 하중 기준량을 검증한다.
+import { wind } from './domain.js';
+
+export const U=.065;
+export const tau=(d,c)=>.5+3*(c?.uLat??U)*d/(c?.reD??30);
+export const toMs=(value,unit)=>unit==='km/h'?Number(value)/3.6:Number(value);
+
+function invalid(message,partial) {
+  throw Object.assign(new RangeError(message),{code:partial?'unsupported':'conditions',partial});
+}
+
+function number(value,label,positive=true) {
+  if((typeof value!=='number' && !(typeof value==='string' && value.trim()))
+    || !Number.isFinite(+value) || (positive && +value<=0))
+    invalid(label+'에 '+(positive?'양수':'숫자')+'를 입력하세요.');
+  return +value;
+}
+
+export function resolveConditions(input={},levels=[8],angle=270) {
+  const {mode='demo',originD=[0,0,0]}=input;
+  if(!['demo','physical'].includes(mode)) invalid('지원하지 않는 조건입니다.');
+  const basis=wind(angle);
+  const reference={eD:basis.world(1,0,0),eL:[0,1,0],eS:basis.world(0,0,1)};
+  const c={mode,reD:30,uLat:U,reference,requestLoads:mode==='physical'||!!input.requestLoads};
+  if(c.requestLoads) {
+    if(!Array.isArray(originD)||originD.length!==3) invalid('기준점은 세 좌표입니다.');
+    reference.originD=originD.map((v,i)=>number(v,'기준점 '+'xyz'[i],false));
+    if(mode==='physical') {
+      const lengthM=number(input.lengthM,'길이 D'), speedMs=number(input.speedMs,'풍속');
+      const temperatureC=number(input.temperatureC,'기온',false), T=temperatureC+273.15;
+      if(T<=0) invalid('기온은 −273.15°C보다 높아야 합니다.');
+      const densityKgM3=number(input.densityKgM3,'밀도');
+      const mu=1.716e-5*(T/273)**1.5*384/(T+111), nu=mu/densityKgM3;
+      const reD=speedMs*lengthM/nu, mach=speedMs/Math.sqrt(1.4*287.05*T);
+      const dynamicPressurePa=densityKgM3*speedMs**2/2;
+      Object.assign(c,{lengthM,speedMs,temperatureC,densityKgM3,mu,nu,reD,mach,dynamicPressurePa});
+      if(![nu,reD,mach,dynamicPressurePa].every(v=>Number.isFinite(v)&&v>0)) invalid('물성 환산 범위를 벗어났습니다.');
+      if(reD<20-1e-12 || reD>30+1e-12 || mach>=.1)
+        invalid('지원 범위는 20 ≤ Re ≤ 30, Ma < 0.1입니다.',c);
+      const areaM2=number(input.areaM2,'면적 A'), momentLengthM=number(input.momentLengthM,'기준 길이 L');
+      Object.assign(c,{areaM2,momentLengthM,reL:speedMs*momentLengthM/nu});
+      Object.assign(reference,{lengthM,areaM2,momentLengthM,areaOverD2:areaM2/lengthM**2,momentLengthOverD:momentLengthM/lengthM});
+    } else {
+      reference.areaOverD2=number(input.areaOverD2,'A/D²');
+      reference.momentLengthOverD=number(input.momentLengthOverD,'L/D');
+    }
+    number(reference.areaOverD2*reference.momentLengthOverD,'기준량');
+  }
+  c.levels=levels.map(d=>{
+    const t=tau(d,c);
+    if(!Number.isFinite(t)||t<=.5) invalid('격자 완화 시간이 유효하지 않습니다.',c);
+    if(levels.length>1 && Math.abs(t-1)<=.01+1e-12)
+      invalid(d+'셀 격자의 교환 비율이 불안정합니다. 균일 격자를 사용하세요.',c);
+    return {d,uLat:U,tau:t,omega:1/t,dtS:c.speedMs?U*c.lengthM/d/c.speedMs:undefined};
+  });
+  return c;
+}

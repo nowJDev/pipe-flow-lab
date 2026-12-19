@@ -2,6 +2,9 @@
 import { planLinks, createCheck, weights, U, directions } from './lbm.js';
 import { metrics, reducers, reduction } from './reduce.js';
 import { allows, estimateBuffers } from './policy.js';
+import { loadPlan } from './loads.js';
+import { gpuLoads } from './load-gpu.js';
+import { tau } from './conditions.js';
 import { wgsl } from './shader.js';
 
 // 드라이버가 응답하지 않아도 CPU 요청이 대기열에 남지 않도록 한다.
@@ -19,11 +22,12 @@ export async function timed(promise, ms, release) {
 
 export class NumericError extends Error {}
 
-export async function connect() {
+export async function connect({timestamps=false}={}) {
   if (!self.isSecureContext || !navigator.gpu) throw Error('이 환경에서 WebGPU를 사용할 수 없습니다.');
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter || !allows(adapter.limits, 8)) throw Error('기본 격자를 지원하는 GPU가 없습니다.');
-  const device = await adapter.requestDevice();
+  const optional=timestamps && adapter.features.has('timestamp-query');
+  const device = await adapter.requestDevice(optional?{requiredFeatures:['timestamp-query']}:{});
   const context = { device };
   device.lost.then(() => { context.failed = 'GPU 연결이 끊어졌습니다.'; });
   device.onuncapturederror = () => { context.failed = 'GPU 명령을 처리할 수 없습니다.'; };
@@ -49,20 +53,22 @@ export async function connect() {
   }
 }
 
-function uniforms({ D, size, nx, ny, ghosts }, { maxSteps, ramp }, stride) {
+function uniforms({ D, size, nx, ny, ghosts, channel }, { maxSteps, ramp, conditions, initialSpeed }, stride) {
   const values = new Float32Array(maxSteps * stride);
   const uint = new Uint32Array(values.buffer);
-  let last = ramp ? 0 : U;
+  const speed=initialSpeed??conditions?.uLat??U;
+  let last = ramp ? 0 : speed;
   for (let i = 0; i < maxSteps; i++) {
     const offset = stride * i;
-    const target = U * (1 - Math.cos(Math.PI * Math.min((i + 1) / ramp, 1))) / 2;
+    const target = speed * (1 - Math.cos(Math.PI * Math.min((i + 1) / ramp, 1))) / 2;
     values[offset] = target;
     values[offset+1] = target - last;
-    values[offset+2] = 1 / (0.5 + 3 * U * D / 30);
+    values[offset+2] = 1 / tau(D,conditions);
     uint[offset+3] = nx;
     uint[offset+4] = size;
     uint[offset+5] = ny;
     uint[offset+6] = ghosts ? 1 : 0;
+    uint[offset+7] = channel ? 1 : 0;
     last = target;
   }
   return values;
@@ -85,31 +91,41 @@ export async function gpuLattice(context, grid, config) {
   if (grid.hidden) for(let k=0;k<n;k++) if(grid.hidden[k]) links[k]=0xffffffff;
   if (grid.ghosts) for(const k of grid.ghosts) links[k]=0xffffffff;
   const initial = new Float32Array(19*n);
+  const {conditions}=config;
+  const speed=config.initialSpeed??conditions?.uLat??U;
   weights.forEach((weight,i)=>{
-    const t=3*directions[i][0]*U;
-    const f=config.ramp ? weight : weight*(1+t+.5*t*t-1.5*U*U);
+    const t=3*directions[i][0]*speed;
+    const f=config.ramp ? weight : weight*(1+t+.5*t*t-1.5*speed*speed);
     initial.fill(f,i*n,(i+1)*n);
   });
   const stride = Math.max(32, device.limits.minUniformBufferOffsetAlignment);
   const params = uniforms(grid, config, stride / 4);
-  const spec = {size:n,linkBytes:links.byteLength,paramsBytes:params.byteLength,masked:Boolean(grid.active)};
+  const data=conditions?.requestLoads && !config.loadError && !config.skipLoads
+    ? loadPlan(grid,conditions.reference.originD,true).data : null;
+  if(data && !data.length) throw Error('벽 교점 누락');
+  const spec = {loadLinks:data?data.length/9:0,size:n,linkBytes:links.byteLength,paramsBytes:params.byteLength,masked:Boolean(grid.active)};
   if (!allows(device.limits,D,spec)) throw Error('경계 자료가 GPU 한도를 초과합니다.');
-  const {total:allocatedBytes} = estimateBuffers(spec);
+  const {total:allocatedBytes,inspect:header} = estimateBuffers(spec);
   const rho = new Float32Array(n).fill(1);
   const velocity = new Float32Array(3*n);
-  let field, staging, fault, groups, reduce, populations;
+  let field, staging, fault, groups, reduce, populations, loads;
   try {
     device.pushErrorScope('validation');
     device.pushErrorScope('out-of-memory');
     try {
+      if(grid.channel) context.outlet??=await device.createComputePipelineAsync({
+        layout:device.createPipelineLayout({bindGroupLayouts:[layout]}),
+        compute:{module:device.createShaderModule({code:wgsl}),entryPoint:'outlet'},
+      });
       const a = allocate(initial.byteLength, B.STORAGE, initial);
       const b = allocate(initial.byteLength, B.STORAGE);
       const ids = allocate(links.byteLength, B.STORAGE, links);
       field = allocate(n*16, B.STORAGE | B.COPY_SRC);
       fault = allocate(4, B.STORAGE | B.COPY_SRC);
-      staging = allocate(n*16+20, B.COPY_DST | B.MAP_READ);
+      staging = allocate(n*16+header, B.COPY_DST | B.MAP_READ);
       const constants = allocate(params.byteLength, B.UNIFORM, params);
       populations = [a,b];
+      if(data) loads=await gpuLoads(context,allocate,populations,data);
       reduce = reduction(context,allocate,n,field,constants,grid.active);
       groups = [[a, b], [b, a]].map(pair => device.createBindGroup({
         layout, entries: [...pair, ids, field, constants, fault].map((buffer, binding) =>
@@ -126,27 +142,35 @@ export async function gpuLattice(context, grid, config) {
   }
 
   function encodeStep(pass,step) {
+    if(step>=config.ramp) loads?.encode(pass,step);
     pass.setPipeline(pipeline);
     pass.setBindGroup(0,groups[step%2],[step*stride]);
     pass.dispatchWorkgroups(Math.ceil(n/128));
+    if(grid.channel) {
+      pass.setPipeline(context.outlet);
+      pass.setBindGroup(0,groups[step%2],[step*stride]);
+      pass.dispatchWorkgroups(Math.ceil(grid.ny/128));
+    }
   }
 
   function copy(encoder,inspect,display) {
     encoder.copyBufferToBuffer(fault,0,staging,0,4);
     if (inspect) encoder.copyBufferToBuffer(reduce.stats,0,staging,4,16);
-    if (display) encoder.copyBufferToBuffer(field,0,staging,20,n*16);
+    if (inspect) loads?.copy(encoder,staging);
+    if (display) encoder.copyBufferToBuffer(field,0,staging,header,n*16);
   }
 
   async function read(inspect,display) {
-    const length = display ? n*16+20 : 20;
+    const length = display ? n*16+header : header;
     await timed(staging.mapAsync(GPUMapMode.READ,0,length),3000);
     try {
       if (context.failed) throw Error(context.failed);
       const raw = staging.getMappedRange(0,length);
       const flag = new Uint32Array(raw,0,1)[0];
       if (flag) throw new NumericError(flag & 1 ? '격자 밀도 오류' : '국소 마하수 한계 0.25 초과');
+      if (inspect) loads?.read(raw);
       if (display) {
-        const values = new Float32Array(raw,20);
+        const values = new Float32Array(raw,header);
         for (let k=0;k<n;k++) {
           rho[k]=values[4*k];
           velocity[3*k]=values[4*k+1];
@@ -173,7 +197,7 @@ export async function gpuLattice(context, grid, config) {
     if (sums) return metrics(sums);
   }
 
-  return { grid, rho, velocity, check:createCheck(rho,velocity,ends), advance, dispose,
+  return { grid, rho, velocity, conditions, takeLoads:loads?.take, check:createCheck(rho,velocity,ends), advance, dispose,
     allocatedBytes, encodeStep, copy, read, reduce, populations, field,
     readField:()=>advance(0,0,false,true) };
 }

@@ -1,5 +1,7 @@
 // 장면 입력과 Worker 작업 세대를 관리하고 탭별 시점과 계산 상태를 보존한다.
 import './styles.css';
+import { validationPanel } from './validation-panel.js';
+import { engineering, fmt } from './engineering.js';
 import { createFlowView, createPipeView } from './scenes.js';
 import { metrics, sample, fullDuration } from './simulation/pipe/solver.js';
 import { choices, geometryKey } from './simulation/flow/models.js';
@@ -278,6 +280,32 @@ function createFlow() {
   const backend = $('backend'), resolution = $('resolution'), finish = $('finish');
   const labels = { cpu: 'CPU', basic: '기본', medium: '중간', high: '고급', veryHigh: '매우 높음' };
   const geometry = $('geometry'), parts = $('parts'), meshNote = $('mesh-note');
+  let resumeFlow=false;
+  const validation=validationPanel((caseId,engine)=>{
+    resumeFlow=!['converged','limit'].includes(snapshot?.status);
+    worker?.postMessage({type:'cancel',jobId});
+    jobId++;
+    if(resumeFlow) $('flow-status').textContent='검증 중 · 일반 해석 대기';
+    submit({type:'validate',caseId,backend:engine,jobId,visible:visible(panel)});
+  },()=>finishValidation({status:'cancelled'}));
+
+  function finishValidation(result) {
+    worker?.postMessage({type:'cancel',jobId});
+    jobId++;
+    validation.display(result);
+    if(resumeFlow) start(angle,true);
+  }
+
+  function submit(data) {
+    try {
+      worker ??= new Worker(new URL('./simulation/flow/flow.worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage=message;
+      worker.onerror=fail;
+      worker.postMessage(data);
+    } catch(error) {fail(error);}
+  }
+
+  const loads=engineering(()=>start(angle,true));
   let rendered, vertices;
   function show(enabled) {
     const key = geometryKey(modelId,enabled);
@@ -307,6 +335,7 @@ function createFlow() {
       const info = Object.entries(data.hitsById).map(([id,n])=>id+' '+n);
       if (data.allocatedBytes) info.unshift('GPU '+(data.allocatedBytes/2**20).toFixed(1)+' MiB');
       if (data.blockCounts) for (const g of data.blockCounts) info.push(g.D+'셀 활성 '+g.active+' / '+g.allocated);
+      if(data.fluxVariant) info.unshift('격자면 '+data.fluxVariant);
       meshNote.title = info.join(' · ');
     } else text.push('기존 외피');
     if (!data.counts && data.unresolvedParts.length) text.push('격자 해상도 부족으로 제외한 부품 '+data.unresolvedParts.map(p=>labels[p]).join(', '));
@@ -344,6 +373,8 @@ function createFlow() {
   function fail(error) {
     worker?.terminate();
     worker = null;
+    if(validation.running) return finishValidation({status:'fail',reason:error.message});
+    loads.clear();
     snapshot = null;
     view.update(null);
     $('flow-status').textContent = '계산 실패 · ' + error.message;
@@ -351,10 +382,16 @@ function createFlow() {
     $('coverage').textContent = '—';
     $('coverage').title = '';
     $('quality').textContent = '입력 조건을 유지했습니다.';
-    $('flow-retry').hidden = false;
+    $('flow-retry').hidden = ['conditions','unsupported'].includes(error.code);
   }
   function message({ data }) {
     if (data.jobId !== jobId) return;
+    if(validation.running) {
+      if(data.type==='validationProgress') validation.progress(data);
+      if(data.type==='validationResult') finishValidation(data);
+      if(data.type==='error') finishValidation({status:'fail',reason:data.message});
+      return;
+    }
     if (data.type === 'error') {
       if (!data.recoverable || blocked) return fail(data);
       cache(null);
@@ -367,6 +404,8 @@ function createFlow() {
     }
     if (data.type === 'selected') {
       describe(data);
+      loads.selected(data.appliedConditions);
+      $('condition').textContent='· Re '+fmt(data.appliedConditions.reD)+' · '+angle+'° 유입';
       const { nx, ny, nz } = data;
       if (data.invalidate) cache(null);
       else if (data.profile) cache(data.profile);
@@ -385,6 +424,7 @@ function createFlow() {
     if (data.type === 'flowSnapshot' && (data.geometryKey!==rendered || data.Cp.length!==vertices
         || data.surfaceValid.length!==vertices || data.lineOffsets.at(-1)*3>data.linePositions.length)) return;
     if (data.steps < $('progress').value) return;
+    loads.render(data);
     $('elapsed').textContent = (data.elapsedMs / 1000).toFixed(2) + ' s';
     $('progress').max = data.status === 'converged' ? data.steps : data.maxSteps;
     $('progress').value = data.steps;
@@ -412,11 +452,14 @@ function createFlow() {
   function start(deg, force = false, remeasure = false) {
     const id = $('model').value;
     if (!force && id === modelId && angle === deg) return;
+    if(validation.running) validation.display({status:'cancelled',reason:'일반 해석 조건 변경'});
     worker?.postMessage({ type: 'cancel', jobId });
     jobId++;
     angle = deg;
     snapshot = null;
+    loads.clear();
     if (modelId !== id) {
+      loads.reset(id);
       modelId = id;
       finish.hidden = !['car', 'plane'].includes(id);
       $('geometry-label').hidden = finish.hidden;
@@ -447,20 +490,15 @@ function createFlow() {
     $('progress').max = 1800;
     $('progress').value = 0;
     $('iterations').textContent = '';
-    $('condition').textContent = '· Re 30 · ' + angle + '° 유입';
+    $('condition').textContent = '· ' + angle + '° 유입';
     $('coverage').textContent = '—';
     $('coverage').title = '';
     $('quality').textContent = '고체 경계와 유동장 계산 중';
-    try {
-      worker ??= new Worker(new URL('./simulation/flow/flow.worker.js', import.meta.url), { type: 'module' });
-      worker.onmessage = message;
-      worker.onerror = fail;
-      worker.postMessage({ type: 'start', jobId, modelId, airFromDeg: angle, visible: visible(panel),
+    submit({ type: 'start', jobId, conditions:loads.input, modelId, airFromDeg: angle, visible: visible(panel),
         requestedGeometry:detail?'detail':'standard', enabledParts:selectedParts(),
         requestedBackend: backend.value, requestedGrid:local?'local':'uniform',
         maxD:local?Number($('grid').value):undefined, requestedQuality:local?'high':resolution.value, cachedProfile: profile,
         remeasure, recovery: Boolean(blocked) });
-    } catch (error) { fail(error); }
   }
 
   bindCompass(start);
