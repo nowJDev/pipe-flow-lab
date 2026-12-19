@@ -24,6 +24,41 @@ function exposure(tree) {
   };
 }
 
+// 공유 변을 따라 연결된 부드러운 면만 사용한다. 판의 반대쪽과 부품 경계는 독립적이다.
+export function estimateCurvature(samples) {
+  const edges=new Map(), faces=new Map();
+  for(const p of samples) {
+    const key=p.partId+':'+p.side+':'+p.localTriangle;
+    let f=faces.get(key);
+    if(!f) {
+      f={center:[0,0,0],area:0,normal:p.normal,neighbors:new Set(),rows:[]};
+      faces.set(key,f);
+      for(let i=0;i<3;i++) {
+        const a=p.indices[i],b=p.indices[(i+1)%3];
+        const edge=[p.partId,p.side,Math.min(a,b),Math.max(a,b)].join(':');
+        const other=edges.get(edge);
+        if(other) { f.neighbors.add(other); other.neighbors.add(f); }
+        else edges.set(edge,f);
+      }
+    }
+    f.rows.push(p);
+    f.area+=p.areaD2;
+    for(let i=0;i<3;i++) f.center[i]+=p.areaD2*p.pointD[i];
+  }
+  for(const f of faces.values()) f.center=f.center.map(x=>x/f.area);
+  for(const f of faces.values()) {
+    let sum=0,n=0;
+    for(const g of f.neighbors) {
+      const dot=f.normal.reduce((s,v,i)=>s+v*g.normal[i],0);
+      const distance=Math.hypot(...f.center.map((v,i)=>v-g.center[i]));
+      if(dot<Math.SQRT1_2||distance<1e-8) continue;
+      sum+=Math.acos(Math.min(1,dot))/distance;
+      n++;
+    }
+    for(const p of f.rows) p.curvature=n?sum/n:0;
+  }
+}
+
 export function surfaceSamples(geometry,tree,partitionTree=tree) {
   const {position,normal}=geometry.attributes;
   const ranges=geometry.userData.ranges ?? [{id:'mesh',start:0,first:0,count:(geometry.index?.count??position.count)/3}];

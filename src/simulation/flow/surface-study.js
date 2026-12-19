@@ -1,9 +1,11 @@
 // 동일 시각·면·거리의 표본만 대응시키고 면적 가중 압력 통계를 반환한다.
 import { U } from './lbm.js';
 import { interpolate } from './sample.js';
-import { surfaceSamples, projectSurface } from './surface-samples.js';
+import { localFallback } from './mesh-boundary.js';
+import { estimateCurvature, surfaceSamples, projectSurface } from './surface-samples.js';
 import { wallStencil } from './wall-pressure.js';
-import { gpuPressure } from './wall-pressure-gpu.js';
+import { gpuQR } from './wall-qr.js';
+import { pressureSession } from './wall-pressure-gpu.js';
 
 const counter=()=>({count:0,valid:0,validAreaD2:0,areaD2:0,commonAreaD2:0,commonExposedAreaD2:0,
   commonCount:0,invalidByReason:{},orderCounts:{},diffs:[]});
@@ -32,11 +34,37 @@ function matching(a,b) {
     a.pointD.every((v,k)=>v===b.pointD[k] && a.normal[k]===b.normal[k]);
 }
 
+function indexSamples(samples) {
+  const index=new Map(samples.map((p,i)=>[p.id,i]));
+  if(index.size!==samples.length) throw Error('중복 표면 표본 ID');
+  return index;
+}
+
+function observation(record,i) {
+  const row=record.rows[0],valid=!!row.valid[i];
+  const value=k=>Number.isFinite(row[k]?.[i])?row[k][i]:null;
+  return {d:row.localD?.[i]??record.d,valid,cp:valid?row.values[i]:null,reason:row.reasons[i]??null,
+    order:value('order'),gain:value('gain'),condition:value('condition'),fallbackRate:value('fallbackRate'),
+    radiusOverD:value('radiusOverD')};
+}
+
+export function pairWallSamples(previous,record) {
+  const index=indexSamples(previous?.samples??[]);
+  return record.samples.map((p,i)=>{
+    const {partId,id,side,areaD2}=p,j=index.get(id);
+    const coarse=j!==undefined&&matching(p,previous.samples[j])?observation(previous,j):null;
+    const fine=observation(record,i);
+    const deltaCp=coarse?.valid&&fine.valid?fine.cp-coarse.cp:null;
+    return {partId,id,side,areaD2,coarse,fine,deltaCp};
+  });
+}
+
 export function compareSurfaces(previous,record,{paired=false}={}) {
   const {samples,rows,mode,sampleVersion,steps}=record;
   const aligned=previous && previous.mode===mode && previous.steps===steps &&
     previous.angle===record.angle && previous.sampleVersion===sampleVersion;
-  const index=new Map(aligned ? previous.samples.map((p,i)=>[p.id,i]):[]);
+  indexSamples(samples);
+  const index=indexSamples(aligned?previous.samples:[]);
   const ids=samples.map(p=>{
     const i=index.get(p.id);
     return i!==undefined && matching(p,previous.samples[i]) ? i : -1;
@@ -71,7 +99,10 @@ export function compareSurfaces(previous,record,{paired=false}={}) {
       }
     }
     finish(stats);
-    for(const s of Object.values(byPart)) finish(s);
+    for(const s of Object.values(byPart)) {
+      finish(s);
+      s.contribution=stats.mae>0?s.commonAreaD2*s.mae/(stats.commonAreaD2*stats.mae):null;
+    }
     if(paired) {
       stats.currentOnlyAreaD2=stats.areaD2-stats.commonExposedAreaD2;
       stats.previousOnlyAreaD2=previous.samples.reduce((sum,p)=>sum+p.areaD2,0)-stats.commonExposedAreaD2;
@@ -82,9 +113,10 @@ export function compareSurfaces(previous,record,{paired=false}={}) {
     const required=Object.keys(byPart).filter(id=>(!paired || previous.byPart[id]) && byPart[id].coverage<.9);
     let reason=null;
     if(!previous) reason='비교할 이전 격자 없음';
+    else if(record.stable===false||previous.stable===false) reason='동일 시각 하중 미확정';
     else if(!aligned) reason='표본 버전·방법·시각·풍향 불일치';
     else if(!paired && previous.d>=record.d) reason='더 미세한 격자 비교 필요';
-    else if(!paired && previous.samples.length!==samples.length) reason='표면 표본 계획 불일치';
+    else if(!paired && (previous.samples.length!==samples.length||ids.some(i=>i<0))) reason='표면 표본 계획 불일치';
     else if(!before) reason='공통 거리 없음';
     else if(!stats.commonCount) reason='공통 유효 표본 없음';
     else if(required.length) reason='부품 공통 면적 90% 미달 · '+required.join(', ');
@@ -123,77 +155,246 @@ function offset(levels,tree,p,r,row,i) {
   row.valid[i]=1;
 }
 
-// 벽 링크는 최세밀 격자에만 있다. 블록 경계에서 누락된 벽을 상위 격자로 채우지 않는다.
-async function reconstruct(sim,levels,samples,row,{gpu,checkpoint}) {
-  const level=levels.at(-1), {rho}=level;
-  const budget=768*2**20-(sim.allocatedBytes??0);
-  const n=samples.length, output=new Float32Array(n);
-  const info={used:false,maxCpError:null,allocatedBytes:0,reason:null};
-  if(!gpu?.device || !level.field) info.reason='GPU 밀도장 없음';
-  row.order=new Uint8Array(n);
-  for(let start=0;start<n;start+=1024) {
-    if(checkpoint) await checkpoint();
-    const end=Math.min(start+1024,n);
-    const offsets=new Uint32Array(end-start+1), cells=[], weights=[];
-    for(let i=start;i<end;i++) {
-      offsets[i-start]=cells.length;
-      const p=samples[i];
-      row.owner[i]=levels.length-1;
-      const st=wallStencil(level,p);
-      if(!st) {
-        row.reasons[i]=level.grid.boundary?.hitsById?.[p.partId]===0?'no-wall':'rank';
-        continue;
-      }
-      let sum=0;
-      for(let k=0;k<st.indices.length;k++) sum+=(rho[st.indices[k]]-1)*st.weights[k];
-      if(!Number.isFinite(sum)) {row.reasons[i]='nonfinite'; continue;}
-      row.values[i]=2*sum/(3*U**2);
-      row.valid[i]=1;
-      row.order[i]=st.order;
-      if(!info.reason) {
-        cells.push(...st.addresses);
-        weights.push(...st.weights);
-      }
+// 격자 인스턴스가 수명을 소유한다. 주소·경계·표본 버전이 바뀌면 재사용하지 않는다.
+const caches=new WeakMap();
+function weightsCache(level,geometry,study,epoch,version){
+  const key=JSON.stringify([epoch,version,study.support,study.radiusOverD,study.normalized,
+    study.frame,study.regularization,study.wallBackend,study.audit]);
+  const old=caches.get(level);
+  if(old?.key===key&&old.geometry===geometry&&old.boundary===level.grid.boundary&&old.map===level.packed?.map)
+    return old;
+  const cache={key,geometry,map:level.packed?.map,boundary:level.grid.boundary,rows:new Map(),bytes:0};
+  caches.set(level,cache);
+  return cache;
+}
+
+export function sameStencil(a,b){
+  if(!a||!b) return !a&&!b;
+  return a.order===b.order&&['indices','addresses'].every(key=>
+    a[key].length===b[key].length&&a[key].every((v,i)=>v===b[key][i]));
+}
+
+export function reductionInput(previous,samples,row,values){
+  const index=indexSamples(previous.samples),before=previous.rows[0];
+  const data=new Float32Array(samples.length*2);
+  samples.forEach((p,i)=>{
+    const j=index.get(p.id);
+    if(row.valid[i]&&j!==undefined&&before.valid[j]&&matching(p,previous.samples[j])){
+      data[2*i]=p.areaD2;
+      data[2*i+1]=values[i]-before.values[j];
     }
-    if(!cells.length) continue;
-    offsets[end-start]=cells.length;
-    try {
-      const batch={offsets,cells:Uint32Array.from(cells),weights:Float32Array.from(weights)};
-      const {values,allocatedBytes}=await gpuPressure(gpu,level,batch,budget);
-      info.allocatedBytes=Math.max(info.allocatedBytes,allocatedBytes);
-      output.set(values,start);
-      for(let i=start;i<end;i++) if(row.valid[i]) {
-        const error=Math.abs(output[i]-row.values[i]);
-        if(!Number.isFinite(error)) throw Error('GPU 벽면 압력 수치 오류');
-        info.maxCpError=Math.max(info.maxCpError??0,error);
-      }
-    } catch(error) { info.reason=error.message; }
+  });
+  return data;
+}
+
+async function reconstruct(sim,levels,samples,row,options,geometry,version) {
+  const {gpu,checkpoint,study={}}=options;
+  const n=samples.length,output=new Float32Array(n);
+  const info={used:false,maxCpError:null,allocatedBytes:0,reason:null,cacheHits:0,cacheBytes:0,
+    searchChecked:0,searchMismatch:0,audit:study.audit??'full',checked:0,searchMs:0,weightsMs:0,qrRows:0,qrRejected:0,qrBytes:0,qrMs:0};
+  const byOwner=new Map(),assigned=new Map();
+  for(const level of levels) if(level.grid.ownsWalls)
+    for(const part of level.grid.boundary.tree.parts) assigned.set(part.id,level);
+  row.localD=new Uint16Array(n);
+  row.order=new Uint8Array(n);
+  for(const key of ['gain','condition','fallbackRate','radiusOverD']) row[key]=new Float32Array(n).fill(NaN);
+  for(let i=0;i<n;i++) {
+    const l=assigned.get(samples[i].partId)??levels.at(-1);
+    if(!byOwner.has(l)) byOwner.set(l,[]);
+    byOwner.get(l).push(i);
+    row.owner[i]=levels.indexOf(l);
+    row.localD[i]=l.grid.D;
   }
-  if(!info.reason) {
+  if(study.wallBackend==='cpu') info.reason='CPU 기준 경로';
+  else if(!gpu?.device||[...byOwner.keys()].some(l=>!l.field)) info.reason='GPU 밀도장 없음';
+  const session=info.reason?null:pressureSession(gpu,768*2**20-(sim.allocatedBytes??0));
+  const pending=[],parts=new Set();
+  let serial=0;
+  try {
+    for(const [level,ids] of byOwner){
+      const {grid,rho}=level;
+      const cache=options.study&&weightsCache(level,geometry,study,options.planEpoch,version);
+      for(let start=0;start<ids.length;start+=1024){
+        if(checkpoint) await checkpoint();
+        const batchIds=ids.slice(start,start+1024);
+        const offsets=new Uint32Array(batchIds.length+1),cells=[],weights=[],qr=[];
+        let neighbors;
+        if(!info.reason&&study.wallBackend==='gpu'&&batchIds.some(i=>!cache.rows.has(samples[i].id))){
+          const t=performance.now();
+          try {
+            neighbors=await session.neighbors(grid,batchIds.map(i=>samples[i]),
+              study.support==='physical'?study.radiusOverD*grid.D:3.2);
+          } catch(error) {info.reason=error.message;}
+          info.searchMs+=performance.now()-t;
+        }
+        const t=performance.now();
+        for(const [j,i] of batchIds.entries()){
+          offsets[j]=cells.length;
+          const p=samples[i];
+          let st=cache?.rows.get(p.id);
+          if(st) info.cacheHits++;
+          else {
+            st=wallStencil(level,p,study,neighbors?.(j));
+            if(neighbors){
+              const reference=wallStencil(level,p,study);
+              info.searchChecked++;
+              if(!sameStencil(reference,st)){
+                info.searchMismatch++;
+                info.reason='GPU 후보와 CPU 전수 이웃 불일치';
+                st=reference;
+              }
+            }
+            if(!st) {
+              row.reasons[i]=grid.boundary?.hitsById?.[p.partId]===0?'no-wall':'rank';
+              continue;
+            }
+            if(st.points&&st.order===2&&st.condition<500&&st.gain<10)
+              qr.push({points:st.points,order:2,st,j});
+            delete st.points;
+            const bytes=st.indices.length*16+256;
+            if(cache&&cache.bytes+bytes<16*2**20) {
+              st.indices=Uint32Array.from(st.indices);
+              st.addresses=Uint32Array.from(st.addresses);
+              cache.rows.set(p.id,st);
+              cache.bytes+=bytes;
+            }
+          }
+          let sum=0;
+          for(let k=0;k<st.indices.length;k++) sum+=(level.deltaRho?.[st.indices[k]]??(rho[st.indices[k]]-1))*st.weights[k];
+          if(!Number.isFinite(sum)) {row.reasons[i]='nonfinite';continue;}
+          row.values[i]=2*sum/(3*U**2);
+          row.valid[i]=1;
+          row.order[i]=st.order;
+          row.gain[i]=st.gain;
+          row.condition[i]=st.condition;
+          row.radiusOverD[i]=st.radiusOverD;
+          row.fallbackRate[i]=localFallback(grid.boundary,st.indices,p.partId)??NaN;
+          if(!info.reason){cells.push(...st.addresses);weights.push(...st.weights);}
+        }
+        info.weightsMs+=performance.now()-t;
+        if(!cells.length||info.reason) continue;
+        offsets[batchIds.length]=cells.length;
+        if(qr.length) {
+          const startQR=performance.now();
+          try {
+            const fit=await gpuQR(gpu,qr,768*2**20-(sim.allocatedBytes??0)-session.bytes);
+            info.qrBytes=Math.max(info.qrBytes,fit.allocatedBytes);
+            for(const [k,{st,j}] of qr.entries()){
+              const w=fit.weights[k];
+              if(!w||w.some((v,u)=>Math.abs(v-st.weights[u])>1e-4)){
+                info.qrRejected++;
+                continue;
+              }
+              let sum=0;
+              for(let u=0;u<w.length;u++) sum+=w[u]*(level.deltaRho?.[st.indices[u]]??(rho[st.indices[u]]-1));
+              if(Math.abs(2*sum/(3*U**2)-row.values[batchIds[j]])>5e-5){info.qrRejected++;continue;}
+              info.qrRows++;
+              for(let u=0;u<w.length;u++) weights[offsets[j]+u]=w[u];
+            }
+          } catch(error){info.qrReason=error.message;info.qrRejected+=qr.length;}
+          info.qrMs+=performance.now()-startQR;
+        }
+        const slot=serial++%2;
+        await pending[slot];
+        const batch={offsets,cells:Uint32Array.from(cells),weights:Float32Array.from(weights)};
+        pending[slot]=session.apply(level,batch,slot).then(values=>{
+          for(const [j,i] of batchIds.entries()) if(row.valid[i]){
+            const v=output[i]=values[j];
+            if(!Number.isFinite(v)) throw Error('GPU 벽면 압력 수치 오류');
+          }
+        }).catch(error=>{info.reason=error.message;});
+      }
+      info.cacheBytes+=cache?.bytes??0;
+    }
+  } finally {
+    await Promise.all(pending);
+    if(session&&!info.reason&&options.previous&&n){
+      try {
+        info.partial=await session.reduce(reductionInput(options.previous,samples,row,output));
+      } catch(error){info.reason=error.message;}
+    }
+    if(session) Object.assign(info,session.dispose());
+    info.allocatedBytes+=info.qrBytes;
+  }
+  if(!info.reason){
+    let lo=-1,hi=-1;
+    for(let i=0;i<n;i++) if(row.valid[i]){
+      if(lo===-1||output[i]<output[lo]) lo=i;
+      if(hi===-1||output[i]>output[hi]) hi=i;
+    }
+    for(let i=0;i<n;i++) if(row.valid[i]){
+      const id=samples[i].partId;
+      if(info.audit==='sample'&&parts.has(id)&&i%64&&i!==lo&&i!==hi) continue;
+      parts.add(id);
+      info.checked++;
+      info.maxCpError=Math.max(info.maxCpError??0,Math.abs(output[i]-row.values[i]));
+    }
     if(info.maxCpError===null) info.reason='유효 벽면 표본 없음';
     else if(info.maxCpError>1e-4) info.reason='GPU 압력 대조 오차 초과';
-    else { row.values=output; info.used=true; }
+    else {row.values=output;info.used=true;}
   }
   return info;
 }
 
+export function projectDifferences(geometry,samples,pairs) {
+  const mask=pairs.map(p=>p.deltaCp!==null);
+  const signed=projectSurface(geometry,samples,pairs.map(p=>p.deltaCp),mask);
+  signed.absolute=projectSurface(geometry,samples,pairs.map(p=>Math.abs(p.deltaCp)),mask).Cp;
+  return signed;
+}
+
 export async function surfaceStudy(sim,geometry,options={}) {
   const {surfaceMode:mode,distancesOverD,steps,previous,checkpoint}=options;
-  const levels=sim.levels??[sim], tree=levels.at(-1).grid.boundary?.tree;
+  const levels=sim.levels??[sim], tree=options.tree??levels.at(-1).grid.boundary?.tree;
   if(mode!=='wall' && (mode!=='offset' || !Array.isArray(distancesOverD) || !distancesOverD.length ||
     distancesOverD.some(r=>!(r>0 && Number.isFinite(r))))) throw RangeError('표면 거리 설정 오류');
   const plan=surfaceSamples(geometry,tree,options.partitionTree), {samples}=plan, n=samples.length;
+  if(options.study?.frame==='curvature') estimateCurvature(samples);
   const rows=(mode==='wall'?[0]:distancesOverD).map(distanceOverD=>({distanceOverD,values:new Float64Array(n),
     valid:new Uint8Array(n),owner:new Int16Array(n).fill(-1),reasons:new Array(n)}));
   let gpu;
-  if(mode==='wall') gpu=await reconstruct(sim,levels,samples,rows[0],options);
+  if(mode==='wall') gpu=await reconstruct(sim,levels,samples,rows[0],options,geometry,plan.sampleVersion);
   else for(let i=0;i<n;i++) {
     if(checkpoint && i%1024===0) await checkpoint();
     for(const row of rows) row.reasons[i]=offset(levels,tree,samples[i],row.distanceOverD,row,i);
   }
   const {D:d,angle}=levels.at(-1).grid;
-  const record={...plan,rows,steps,mode,d,angle};
+  const record={...plan,rows,steps,mode,d,angle,stable:options.stable};
   const summary=compareSurfaces(previous,record);
-  if(gpu) summary.gpu=gpu;
-  return {record,summary,...projectSurface(geometry,samples,rows[0].values,rows[0].valid)};
+  if(gpu) {
+    const part=gpu.partial;
+    if(gpu.used&&part&&summary.commonCount){
+      const area=summary.commonAreaD2;
+      part.matches=part.count===summary.commonCount&&Math.abs(part.area-area)<=1e-5*area&&
+        Math.abs(part.absolute/part.area-summary.mae)<=1e-5*Math.max(1,summary.mae)&&
+        Math.abs(part.signed/part.area-summary.bias)<=1e-5*Math.max(1,summary.mae);
+      if(!part.matches) gpu.reductionReason='GPU 부분합 불일치 · CPU 전수 합계 사용';
+    }
+    summary.gpu=gpu;
+    const areas=new Map();
+    for(const [i,p] of samples.entries()){
+      const d=rows[0].localD[i];
+      if(!areas.has(d)) areas.set(d,{d,area:0,valid:0});
+      const r=areas.get(d);
+      r.area+=p.areaD2;
+      if(rows[0].valid[i]) r.valid+=p.areaD2;
+    }
+    summary.levelAreas=[...areas.values()].sort((a,b)=>a.d-b.d);
+    summary.quality={};
+    for(const key of ['gain','condition','fallbackRate','radiusOverD']){
+      const values=rows[0][key].filter(Number.isFinite).sort();
+      summary.quality[key]={count:values.length,peak:values.at(-1)??null,p95:values[Math.ceil(values.length*.95)-1]??null};
+    }
+  }
+  const result={record,summary,...projectSurface(geometry,samples,rows[0].values,rows[0].valid)};
+  if(mode==='wall'&&options.study){
+    if(options.study.exportPairs) summary.samples=samples.map(({id,partId,side,areaD2},i)=>
+      ({id,partId,side,areaD2,...observation(record,i)}));
+    if(previous && summary.commonCount && previous.stable && record.stable){
+      const pairs=pairWallSamples(previous,record);
+      result.delta=projectDifferences(geometry,samples,pairs);
+      if(options.study.exportPairs) summary.pairs=pairs;
+    }
+  }
+  return result;
 }

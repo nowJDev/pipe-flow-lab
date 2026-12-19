@@ -109,6 +109,17 @@ function crossings(tree,ray) {
   return result;
 }
 
+export function reflectionReason({nx,ny,nz,active,solid},k,[a,b,c],q,occluded) {
+  if(q<epsilon) return 'near';
+  if(q>=.5) return null;
+  const x=k%nx-a,y=Math.floor(k/nx)%ny-b,z=Math.floor(k/(nx*ny))-c;
+  if(x<0||x>=nx||y<0||y>=ny||z<0||z>=nz) return 'outside';
+  const back=x+nx*(y+ny*z);
+  if(solid[back]) return 'solid';
+  if(active&&!active[back]) return 'inactive';
+  return occluded?'occluded':null;
+}
+
 export function buildBoundary(tree,grid) {
   const {nx,ny,nz,size,D,solid,world,index,basis,inside}=grid;
   const lo=[nx,ny,nz], hi=[0,0,0], dims=[nx,ny,nz];
@@ -187,14 +198,15 @@ export function buildBoundary(tree,grid) {
   const offsets=new Uint32Array(size+1), keys=[...cut.keys()].sort((a,b)=>a-b);
   const dirs=[], distances=[], original=[], ids=[], flags=[];
   const fallbackByPart={...counts}, hitsById=Object.fromEntries(tree.parts.map(p=>[p.id,0]));
+  const fallbackById={...hitsById}, fallbackReasons={};
   let fallback=0;
   for(const key of keys) {
     const k=Math.floor(key/19), i=key%19;
     if(solid[k]) continue;
     const hit=cut.get(key), part=tree.parts[hit.owner];
-    const [a,b,c]=directions[i], back=k-a-nx*(b+ny*c);
-    const blocked=hit.near || (hit.q<0.5 && (solid[back] || cut.has(19*k+opposite[i])));
-    if(blocked) { fallback++; fallbackByPart[part.group??part.id]++; }
+    const blocked=reflectionReason(grid,k,directions[i],hit.q,cut.has(19*k+opposite[i]));
+    if(blocked) fallbackReasons[blocked]=(fallbackReasons[blocked]??0)+1;
+    if(blocked) { fallback++; fallbackById[part.id]++; fallbackByPart[part.group??part.id]++; }
     hitsById[part.id]++;
     offsets[k+1]++;
     dirs.push(i);
@@ -211,9 +223,22 @@ export function buildBoundary(tree,grid) {
     return 0;
   }
   const boundary={offsets,directions:Uint8Array.from(dirs),partIds:Uint32Array.from(ids),
-    flags:Uint8Array.from(flags),q,qGeom:Float32Array.from(original),counts,hitsById,fallbackByPart,distance,fallback,tree,solid};
+    flags:Uint8Array.from(flags),q,qGeom:Float32Array.from(original),counts,hitsById,fallbackById,fallbackReasons,fallbackByPart,distance,fallback,tree,solid};
   grid.boundary=boundary;
   return boundary;
+}
+
+// 한 표본의 복원에 쓰인 셀에서 같은 부품이 소유한 링크만 센다.
+export function localFallback(boundary,cells,partId) {
+  if(!boundary?.offsets) return null;
+  const {tree,offsets,flags,partIds}=boundary;
+  let count=0, blocked=0;
+  for(const k of new Set(cells)) for(let j=offsets[k];j<offsets[k+1];j++) {
+    if(tree.parts[partIds[j]].id!==partId) continue;
+    count++;
+    if(flags[j]&2) blocked++;
+  }
+  return count?blocked/count:null;
 }
 
 // 세분화 후보 셀은 거리와 삼각형-상자 교차를 함께 검사한다.

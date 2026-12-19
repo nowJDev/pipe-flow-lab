@@ -43,8 +43,9 @@ export function metrics([delta,norm,input,output]) {
     fluxImbalance:Math.abs(input-output)/Math.max(Math.abs(input),1e-10)};
 }
 
-export async function reducers(device) {
-  const module = device.createShaderModule({code:reduceCode});
+export async function reducers(device,deltaField=false) {
+  const code=deltaField?reduceCode.replaceAll('f.x*u.x','(1.+f.x)*u.x'):reduceCode;
+  const module = device.createShaderModule({code});
   return Promise.all(['first','last'].map(entryPoint=>
     device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})));
 }

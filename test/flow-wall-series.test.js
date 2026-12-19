@@ -1,0 +1,52 @@
+// 세 레벨의 공통 면적과 세 반복의 겹침을 구분한다.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {wallSeries} from '../src/simulation/flow/wall-series.js';
+const create=()=>Array.from({length:3},()=>[64,128,256].map((d,i)=>({
+  d,stable:true,conditionKey:'car45-v1',timeD:8.645,Cd:1,Cl:0,
+  samples:[{id:1,side:1,areaD2:1,partId:'car0',valid:true,d,cp:[0,.02,.025][i]},
+    {id:2,side:1,areaD2:.01,partId:'car0',valid:true,d:64,cp:0}]
+})));
+test('세 반복의 추세와 시각, 하중, 실제 소유 해상도, 첫 실패를 보존한다',()=>{
+  const trials=create();
+  trials[1][1].samples.reverse();
+  const r=wallSeries(trials);
+  assert.equal(r.trend,'decreasing');
+  assert.equal(r.status,'pass');
+  assert.equal(r.comparisons[0][0].status,'fail');
+  assert.equal(r.comparisons[0][1].status,'pass');
+  assert.equal(r.comparisons[0][1].loadStatus,'pass');
+  assert.equal(r.comparisons[0][0].unchanged.mae,0);
+  assert.equal(r.comparisons[0][0].refined.mae,.02);
+  trials[0][2].samples[0].cp=.04;
+  assert.equal(wallSeries(trials).trend,'overlap');
+  trials[0][1].stable=false;
+  assert.equal(wallSeries(trials).status,'incomparable');
+});
+test('한 레벨 누락과 계획·시각·조건 차이를 통과시키지 않는다',()=>{
+  const trials=create();
+  trials[0].pop();
+  const r=wallSeries(trials);
+  assert.equal(r.status,'incomparable');
+  assert.equal(r.comparisons[0][0].status,'fail');
+  for(const change of [{timeD:9},{conditionKey:'car270'},{samples:[]},{samples:null}]) {
+    const t=create();
+    Object.assign(t[2][2],change);
+    assert.equal(wallSeries(t).status,'incomparable');
+  }
+});
+test('세 레벨 공통 마스크가 부족하면 쌍별 판정만 허용한다',()=>{
+  const t=create();
+  for(const run of t)for(const row of run){
+    row.samples=Array.from({length:100},(_,i)=>({...row.samples[0],id:i,valid:true,areaD2:1}));
+  }
+  for(let i=0;i<4;i++){
+    t[0][0].samples[i].valid=false;
+    t[0][2].samples[4+i].valid=false;
+  }
+  const result=wallSeries(t);
+  assert.equal(result.status,'incomparable');
+  assert.equal(result.comparisons[0][0].status,'fail');
+  assert.equal(result.comparisons[0][1].status,'pass');
+  assert.equal(result.common.coverage,.92);
+});

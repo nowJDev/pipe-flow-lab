@@ -321,7 +321,7 @@ export function createFlowView(container, read) {
     snapshot = data;
     const colors = mesh.geometry.attributes.color;
     for (let i = 0; i < colors.count; i++) {
-      if (data?.surfaceValid[i]) heatColor((data.Cp[i] + 2) / 4, color);
+      if (data?.surfaceValid[i]) heatColor((data.Cp[i]- (data.mapMin??-2))/((data.mapMax??2)-(data.mapMin??-2)),color);
       else color.set(0x77929e);
       colors.setXYZ(i, color.r, color.g, color.b);
     }
@@ -389,6 +389,6 @@ export function createFlowView(container, read) {
     if (changed) view.reset();
     return count;
   }
-  return { model, paint, update, setPlaying, reset: view.reset,
+  return { model, paint, update, setPlaying, ranges:()=>mesh.geometry.userData.ranges, reset: view.reset,
     dispose() { setPlaying(false); view.dispose(); } };
 }

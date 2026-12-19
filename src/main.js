@@ -2,6 +2,7 @@
 import './styles.css';
 import { nextTab } from './simulation/liquid/vessels.js';
 import { createGuide } from './guide/index.js';
+import { wallPanel } from './wall-panel.js';
 import { gridSummary, surfaceName } from './dfg-controls.js';
 import { validationPanel } from './validation-panel.js';
 import { engineering, fmt } from './engineering.js';
@@ -321,8 +322,8 @@ function bindCompass(commit) {
 function createFlow() {
   const panel = $('flow-panel');
   const view = createFlowView($('flow-view'), (value, cp = null) => {
-    $('flow-reading').textContent = value==null?'표면 클릭':value+' · '+surfaceName(snapshot?.diagnostics?.surfaceStudy)+' · '+angle+'° 유입';
-    report('pick', { cp, jobId: snapshot?.jobId ?? jobId });
+    $('flow-reading').textContent = value==null?'표면 클릭':value+' · '+(wall.mapLabel??surfaceName(snapshot?.diagnostics?.surfaceStudy))+' · '+angle+'° 유입';
+    report('pick', { cp:wall.mapLabel?null:cp, jobId: snapshot?.jobId ?? jobId });
   });
   let jobId = 0, modelId, angle = 270, worker, snapshot, playing = !reducedMotion.matches;
   function report(kind, data) {
@@ -333,6 +334,7 @@ function createFlow() {
   const labels = { cpu: 'CPU', basic: '기본', medium: '중간', high: '고급', veryHigh: '매우 높음' };
   const geometry = $('geometry'), parts = $('parts'), meshNote = $('mesh-note');
   let resumeFlow=false,planEpoch=0;
+  const wall=wallPanel(view,()=>start(angle,true));
   const validation=validationPanel((caseId,engine,options)=>{
     resumeFlow=!['converged','limit'].includes(snapshot?.status);
     if (resumeFlow) report('cancel', { cp:null, loads:null, appliedConditions:null });
@@ -409,6 +411,7 @@ function createFlow() {
     const local = !parts.hidden && $('grid').value!=='uniform';
     $('flow-population-label').hidden=local;
     $('surface-label').hidden=parts.hidden;
+    $('wall-study').hidden=parts.hidden||$('surface-mode').value!=='wall'||cpu||Boolean(blocked);
     $('surface-distance-label').hidden=parts.hidden||$('surface-mode').value!=='offset';
     $('block-label').hidden=!local||cpu||Boolean(blocked)||$('grid').value==='256';
     $('grid').disabled = cpu || Boolean(blocked);
@@ -436,6 +439,7 @@ function createFlow() {
     loads.clear();
     showEvidence(null);
     snapshot = null;
+    wall.update(null);
     view.update(null);
     $('flow-status').textContent = '계산 실패 · ' + error.message;
     $('engine').textContent = '계산 중단';
@@ -455,7 +459,7 @@ function createFlow() {
     if (data.type === 'error') {
       if (!data.recoverable || blocked) return fail(data);
       cache(null);
-      blocked = 'GPU 작업이 중단되어 CPU 기본으로 다시 계산합니다. 다시 측정으로 GPU를 재시도할 수 있습니다.';
+      blocked = data.message+' · CPU 기본으로 다시 계산합니다. 다시 측정으로 GPU를 재시도할 수 있습니다.';
       return start(angle, true, false, blocked);
     }
     if (data.type === 'measuring') {
@@ -464,10 +468,21 @@ function createFlow() {
       return;
     }
     if ((data.planEpoch??0)<planEpoch) return;
+    if(data.type==='studyRejected'&&snapshot){
+      snapshot.status='limit';
+      snapshot.diagnostics.rows=data.rows;
+      snapshot.diagnostics.rejection=data.reason;
+      $('flow-status').textContent='비교 불가 · 이전 격자 유지';
+      $('wall-note').textContent=data.reason;
+      report('studyRejected',{stage:'limit',rejection:data.reason});
+      showEvidence(snapshot.diagnostics);
+      return;
+    }
     if (data.type === 'selected') {
       if((data.planEpoch??0)>planEpoch) {
         planEpoch=data.planEpoch;
         snapshot=null;
+        wall.update(null);
         $('progress').value=0;
         $('coverage').textContent='—';
         $('elapsed').textContent='';
@@ -511,7 +526,7 @@ function createFlow() {
     if (data.type !== 'flowSnapshot') return;
     const previous = snapshot;
     snapshot = data;
-    view.update(data);
+    wall.update(data);
     if (previous) {
       const { Cp, surfaceValid, lineOffsets, linePositions } = previous;
       const arrays = { Cp, surfaceValid, lineOffsets, linePositions };
@@ -538,9 +553,9 @@ function createFlow() {
 
   $('save-flow').onclick=()=>{
     if(!snapshot)return;
-    const {Cp,surfaceValid,lineOffsets,linePositions,...data}=snapshot;
+    const {Cp,surfaceValid,lineOffsets,linePositions,delta,...data}=snapshot;
     const link=document.createElement('a');
-    link.href=URL.createObjectURL(new Blob([JSON.stringify({schemaVersion:'3.0',modelId,angle,...data},null,2)],{type:'application/json'}));
+    link.href=URL.createObjectURL(new Blob([JSON.stringify({schemaVersion:data.diagnostics.requested?.study?'4.0':'3.0',modelId,angle,...data},null,2)],{type:'application/json'}));
     link.download='flow-'+modelId+'-'+angle+'.json';
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),1000);
@@ -557,6 +572,7 @@ function createFlow() {
     showEvidence(null);
     report('start', { modelId:id, angle, requestedBackend:backend.value, recovery });
     snapshot = null;
+    wall.update(null);
     loads.clear();
     if (modelId !== id) {
       loads.reset(id);
@@ -597,15 +613,16 @@ function createFlow() {
     const surfaceMode=detail?$('surface-mode').value:'vertex';
     const distance=Number($('surface-distance').value);
     const block=local&&$('grid').value!=='256'?$('block-mode').value:'box';
-    submit({ type: 'start', jobId, schemaVersion:'3.0',surfaceMode,
+    const study=local&&!blocked&&backend.value!=='cpu'&&surfaceMode==='wall'&&$('grid').value==='adaptive'?wall.config?.study:undefined;
+    submit({ type: 'start', jobId, schemaVersion:study?'4.0':'3.0',surfaceMode,study,reduceFlux:!!study,
         distancesOverD:surfaceMode==='offset'?[...new Set([distance,.75/64,1/64,1.25/64])]:undefined,
         blockMode:block==='box'?'box':'tiles',dispatch:block==='indirect'?'indirect':'direct',
-        population:local?'raw':$('flow-population').value,conditions:loads.input, modelId, airFromDeg: angle, visible: visible(panel),
+        population:study?wall.config.population:local?'raw':$('flow-population').value,conditions:loads.input, modelId, airFromDeg: angle, visible: visible(panel),
         requestedGeometry:detail?'detail':'standard', enabledParts:selectedParts(),
         requestedBackend: backend.value, requestedGrid:local?'local':'uniform',
         gridPolicy:local&&$('grid').value==='adaptive'?'adaptive':'fixed',
         sparse:local&&$('sparse').checked,
-        maxD:local?($('grid').value==='adaptive'?128:Number($('grid').value)):undefined, requestedQuality:local?'high':resolution.value, cachedProfile: profile,
+        maxD:study?study.levels.at(-1):local?($('grid').value==='adaptive'?128:Number($('grid').value)):undefined, requestedQuality:local?'high':resolution.value, cachedProfile: profile,
         remeasure, recovery: Boolean(blocked) });
   }
 
@@ -622,8 +639,11 @@ function createFlow() {
     if (blocked && backend.value === 'webgpu') retry();
     else start(angle, true);
   };
-  $('flow-population').onchange = $('surface-mode').onchange = $('surface-distance').onchange = $('block-mode').onchange =
-  $('sparse').onchange = $('grid').onchange = parts.onchange = geometry.onchange = resolution.onchange = () => start(angle, true);
+  $('grid').onchange=$('surface-mode').onchange=$('block-mode').onchange=$('sparse').onchange=()=>{
+    wall.reset();
+    start(angle,true);
+  };
+  $('flow-population').onchange = $('surface-distance').onchange = parts.onchange = geometry.onchange = resolution.onchange = () => start(angle, true);
   finish.onchange = () => {
     view.paint(finish.value === 'paint');
     sync();

@@ -3,7 +3,8 @@ import { runValidation } from '../../../scripts/validate-flow.js';
 import { resolveConditions } from './conditions.js';
 import { loadMonitor } from './loads.js';
 import { surfaceStudy } from './surface-study.js';
-import { pressureRefinement, runOptions, inspectShape, flowRefinement, compareResolution, sampleResolution, schedule, comparisonStep } from './adaptive.js';
+import { pressureRefinement, stepBatch, runOptions, inspectShape, flowRefinement, compareResolution, sampleResolution, schedule, comparisonStep } from './adaptive.js';
+import { planOwnedBlocks, studyRefinement, errorFocus } from './tile-study.js';
 import { planBlocks } from './blocks.js';
 import { multigrid } from './multigrid.js';
 import { domain } from './domain.js';
@@ -155,9 +156,15 @@ const wantsLoads=job=>job.conditions?.mode==='physical'||Boolean(job.conditions?
 function configure(job,config,grids) {
   const input=job.comparing && !wantsLoads(job)?{areaOverD2:1,momentLengthOverD:1,requestLoads:true}:job.conditions;
   config.solver={population:job.population,forceMode:job.population==='shifted'?'centered':'legacy'};
+  if(job.study&&grids.length>1) {
+    config.schemaVersion='4.0';
+    config.solver.collision=job.study.collision;
+    config.solver.lambda=job.study.lambda;
+    if(job.study.collision==='mrt') config.solver.rates={bulk:1.2,third:1.2,fourth:1.2};
+  }
   config.workgroupSize=job.workgroupSize;
-  config.conditions=resolveConditions(input,grids.map(g=>g.D),job.airFromDeg);
-  const b=grids.at(-1).boundary;
+  config.conditions=resolveConditions(config.schemaVersion?{...input,solver:config.solver,schemaVersion:config.schemaVersion}:input,grids.map(g=>g.D),job.airFromDeg);
+  const b=(grids.findLast(g=>g.ownsWalls)??grids.at(-1)).boundary;
   if(job.omitted || (b && Object.values(b.hitsById).some(n=>!n)))
     config.loadError='요청한 형상의 일부 벽 교점이 없습니다. 해상도 또는 부품을 변경하세요.';
   return config;
@@ -174,30 +181,37 @@ async function prepare(job, choice) {
       if(job.comparing && maxD<job.nextD) continue;
       await tick();
       try {
-        const grids=planBlocks(domain(null,deg,16),envelope,maxD,{focus:job.pressureFocus?[job.focus,job.pressureFocus]:job.focus,blockMode:job.blockMode,planEpoch:job.planEpoch});
+        const wakeD=maxD===128?job.study?.wakeD:0;
+        const nested=job.study&&job.blockMode==='tiles'&&(wakeD||maxD===256);
+        const grids=nested?planOwnedBlocks(domain(null,deg,16),cached.tree.parts,
+          Object.fromEntries(cached.tree.parts.map(p=>[p.id,maxD])),{wakeD:wakeD||undefined,planEpoch:job.planEpoch}):
+          planBlocks(domain(null,deg,16),envelope,maxD,{focus:job.pressureFocus?[job.focus,job.pressureFocus]:job.focus,blockMode:job.blockMode,planEpoch:job.planEpoch});
+        const wallGrid=grids.findLast(g=>g.ownsWalls)??grids.at(-1);
         await tick();
-        buildBoundary(cached.tree,grids.at(-1));
+        if(!nested) buildBoundary(cached.tree,wallGrid);
         await tick();
         if(job.pressureFocus?.d===maxD){
           const {d,candidates,skipped}=job.pressureFocus;
-          const tiles=grids.at(-1).extraTiles??[];
+          const tiles=wallGrid.extraTiles??[];
           job.pressureSummary={d,candidates,skipped,tiles,selected:tiles.length};
         }
-        const shape=inspectShape(grids.at(-1));
+        const shape=inspectShape(wallGrid);
         job.history.push(shape);
-        if(job.comparing && maxD<job.maxD && (shape.missing.length || shape.low.length)) {
+        if(!job.study && job.comparing && maxD<job.maxD && (shape.missing.length || shape.low.length)) {
           job.planEpoch++;
           continue;
         }
         const config=configure(job,settings('high'),grids);
+        if(job.study&&config.loadError) throw Error(config.loadError);
         config.sparse=Boolean(job.sparse);
         const {jobId,planEpoch,blockMode,dispatch,doubleRead,reduceFlux,layout}=job;
         Object.assign(config,{jobId,planEpoch,blockMode,dispatch,doubleRead,reduceFlux,layout});
+        if(job.study&&(job.comparing||job.benchmarkSteps)) config.maxSteps=job.benchmarkSteps??comparisonStep;
         let sim;
         try {
           sim=maxD===16 ? await gpuLattice(gpu,grids[0],config) : await multigrid(gpu,grids,config,tick);
         } catch(error) {
-          if(!config.sparse || gpu.failed || maxD===16 || error===cancelled || error instanceof NumericError) throw error;
+          if(job.study || !config.sparse || gpu.failed || maxD===16 || error===cancelled || error instanceof NumericError) throw error;
           config.sparse=false;
           choice.reason=[choice.reason,'희소 격자 준비 실패 · 조밀 경로 적용'].filter(Boolean).join(' / ');
           sim=await multigrid(gpu,grids,config,tick);
@@ -205,7 +219,15 @@ async function prepare(job, choice) {
         if (gpu.exchangeFailure) choice.reason=[choice.reason,'특화 셰이더 준비 실패 · 기준 경로 적용'].filter(Boolean).join(' / ');
         return {sim,config,quality:'high',backend:'webgpu'};
       } catch(error) {
-        if (error===cancelled || error instanceof NumericError || error.message.includes('교점')) throw error;
+        if (error===cancelled || error instanceof NumericError || (!job.study&&error.message.includes('교점'))) throw error;
+        if(job.study) {
+          if(job.previousStudy&&!gpu.failed){
+            job.rows.push({d:maxD,wallStatus:'incomparable',reason:error.message});
+            send(job,'studyRejected',{rows:job.rows,reason:maxD+'셀 비교 불가 · '+error.message});
+            return null;
+          }
+          throw error;
+        }
         choice.reason=[choice.reason,'국소 '+maxD+'셀 준비 실패 · '+error.message].filter(Boolean).join(' / ');
         choice.invalidate=true;
         choice.profile=undefined;
@@ -272,12 +294,19 @@ async function solve(job) {
   Object.assign(job,job.requested);
   resolveConditions(job.conditions);
   const choice = await select(job);
+  if(job.study&&choice.target==='cpu'){
+    if(job.benchmarkSteps) throw Error('비교 불가 · WebGPU 고정 시험 장치 미지원');
+    choice.reason=(choice.reason||'WebGPU 미지원')+' · 벽면 연구 중단, CPU 기본 미리보기';
+    job.study=undefined;
+    job.population='raw';
+    job.surfaceMode='vertex';
+  }
   await ready(job);
   job.planEpoch=0;
   job.history=[];
   if(job.requestedGrid==='local' && choice.target!=='cpu') {
-    job.candidates=schedule(job.gridPolicy,job.maxD);
-    job.comparing=job.gridPolicy==='adaptive';
+    job.candidates=job.study?.levels??schedule(job.gridPolicy,job.maxD);
+    job.comparing=job.gridPolicy==='adaptive'||job.study?.levels.length>1;
     job.nextD=16;
   }
   while(await solvePlan(job,choice)) {
@@ -290,7 +319,9 @@ async function solve(job) {
 
 async function solvePlan(job,choice) {
   const planStart=now();
-  const { sim, config, quality, backend } = await prepare(job, choice);
+  const prepared=await prepare(job,choice);
+  if(!prepared) return;
+  const {sim,config,quality,backend}=prepared;
   try {
     await ready(job);
     const { nx, ny, nz } = sim.grid;
@@ -300,16 +331,18 @@ async function solvePlan(job,choice) {
     const showLoads=wantsLoads(job);
     const appliedConditions=showLoads?config.conditions:{...config.conditions,requestLoads:false};
     const { reason, profile, unavailable, invalidate } = choice;
-    const finest=sim.levels?.at(-1) ?? sim;
+    const wallIndex=sim.levels?.findLastIndex(l=>l.grid.ownsWalls)??-1;
+    const wallSim=wallIndex<0?sim:{...sim,levels:sim.levels.slice(0,wallIndex+1)};
+    const finest=wallSim.levels?.at(-1)??sim;
     const b = finest.grid.boundary;
     const enabled = b ? job.enabledParts : undefined;
     const key = geometryKey(job.modelId,enabled);
     const unresolvedParts = job.omitted ?? enabled?.filter(id=>!b.counts[id]) ?? [];
-    const applied={...job.requested,backend,quality,grid:sim.levels?'local':'uniform',
+    const applied={...job.requested,study:job.study,population:job.population,backend,quality,grid:sim.levels?'local':'uniform',
       geometry:b?'detail':'standard',enabledParts:enabled,maxD:finest.grid.D,blockMode:sim.levels?job.blockMode:'box',
       layout:sim.levels?job.layout:'direction',dispatch:sim.levels?job.dispatch:'direct',surfaceMode:b?job.surfaceMode:'vertex',sparse:Boolean(sim.sparse),
-      reduceFlux:Boolean(sim.levels&&config.reduceFlux),doubleRead:Boolean(sim.levels&&config.doubleRead),forceMode:config.solver.forceMode};
-    const detail = { planEpoch:job.planEpoch,requested:{...job.requested,maxD:job.maxD,backend:job.requestedBackend,
+      reduceFlux:Boolean(sim.levels&&config.reduceFlux),doubleRead:Boolean(sim.levels&&config.doubleRead),collision:config.solver.collision??'bgk',forceMode:config.solver.forceMode};
+    const detail = { wakeD:wallIndex<0?undefined:sim.levels.at(-1).grid.D, planEpoch:job.planEpoch,requested:{...job.requested,maxD:job.maxD,backend:job.requestedBackend,
         quality:job.requestedQuality,grid:job.requestedGrid,gridPolicy:job.gridPolicy,sparse:job.sparse,
         geometry:job.requestedGeometry,enabledParts:job.enabledParts},applied,reason,blockStats:sim.blockStats,
       allocation:{gpuBytes:sim.allocatedBytes,hostPlanBytes:sim.grid.hostPlanBytes},sparse:Boolean(sim.sparse), denseBytes:sim.denseBytes??sim.allocatedBytes,
@@ -319,7 +352,7 @@ async function solvePlan(job,choice) {
       blockCounts:sim.levels?.map(({grid:g,packedSize})=>({D:g.D,allocated:packedSize??g.size,active:g.activeCells})), allocatedBytes:sim.allocatedBytes,
       unresolvedParts, unresolvedIds:b && Object.keys(b.hitsById).filter(id=>!b.hitsById[id]),
       counts:b?.counts, hitsById:b?.hitsById,
-      boundaryLinks:b?.q.length, fallbackLinks:b?.fallback, fallbackByPart:b?.fallbackByPart };
+      boundaryLinks:b?.q.length, fallbackLinks:b?.fallback, fallbackById:b?.fallbackById,fallbackReasons:b?.fallbackReasons,fallbackByPart:b?.fallbackByPart };
     send(job, 'selected', { ...detail, backend, quality, nx, ny, nz, maxSteps, reason, profile, unavailable, invalidate });
     const geometry = modelGeometry(job.modelId,enabled);
     const setupMs=now()-planStart;
@@ -330,7 +363,7 @@ async function solvePlan(job,choice) {
     while (steps < maxSteps) {
       await ready(job);
       const t = now();
-      const chunk=config.doubleRead?32:16;
+      const chunk=stepBatch(sim.levels?.at(-1).grid.D??D,config.doubleRead);
       const to = sim.advance ? Math.min(nextCheck, preview, sim.levels ? steps+chunk : Infinity) : steps + 1;
       if (sim.advance) {
         try {
@@ -346,7 +379,7 @@ async function solvePlan(job,choice) {
           if (error instanceof NumericError) throw error;
           gpu.device.destroy();
           gpu = null;
-          send(job, 'error', { code: 'gpu', recoverable: true, message: 'GPU 작업 중단' });
+          send(job, 'error', { code: 'gpu', recoverable: true, message: 'GPU 작업 중단 · '+steps+'스텝 · '+error.message });
           return;
         }
       } else sim.step();
@@ -378,7 +411,7 @@ async function solvePlan(job,choice) {
         await ready(job);
       }
       if (steps === preview || done) {
-        if(compare && (job.sparse||job.blockMode==='tiles') && !job.focus && sim.levels && steps>=ramp && !done) {
+        if(compare && wallIndex<0 && (job.sparse||job.blockMode==='tiles') && !job.focus && sim.levels && steps>=ramp && !done) {
           job.focus=flowRefinement(finest);
           detail.flowRefinement=job.focus;
           if(job.focus.selected) {
@@ -388,26 +421,46 @@ async function solvePlan(job,choice) {
         }
         preview = (Math.floor(steps / (20*D)) + 1) * 20*D;
         const pool = job.pool.pop();
-        let { Cp, surfaceValid, diagnostics } = surface(sim, geometry, pool);
+        let { Cp, surfaceValid, diagnostics } = surface(wallSim, geometry, pool);
         const { linePositions, lineOffsets } = streamlines(sim, pool);
         elapsedMs += now() - stamp;
-        let refine=false;
+        let refine=false,delta;
+        const priorSample=job.previous;
         if(done && compare) {
           const sample=sampleResolution(sim,Cp,surfaceValid,loads,steps);
+          sample.d=finest.grid.D;
           detail.accuracy=compareResolution(job.previous,sample);
           job.previous=sample;
           job.nextD=sample.d*2;
-          refine=!detail.accuracy.pass && sample.d<job.maxD;
+          refine=(!!job.study||!detail.accuracy.pass) && sample.d<job.maxD;
           if(refine) status='running';
         }
         if(done&&applied.surfaceMode!=='vertex'){
           const checkpoint=async()=>{await yieldTask();await ready(job);};
-          const study=await surfaceStudy(sim,geometry,{...applied,steps,previous:job.previousStudy,
+          const postStart=now();
+          const study=await surfaceStudy(wallSim,geometry,{...applied,planEpoch:job.planEpoch,steps,stable:converged,previous:job.previousStudy,
             gpu:backend==='webgpu'?gpu:null,checkpoint});
           await checkpoint();
+          detail.surfaceMs=now()-postStart;
+          delta=study.delta;
           const previousStable=job.previousStudy?.stable;
-          if(compare&&previousStable&&converged&&job.blockMode==='tiles'&&finest.grid.D<job.maxD){
-            job.pressureFocus=pressureRefinement(finest.grid,job.previousStudy,study.record);
+          if(job.study?.planD>128&&job.previousStudy?.d===64&&finest.grid.D===128){
+            detail.refinementPlan=studyRefinement(finest.grid,job.previousStudy,study.record,
+              {maxD:job.study.planD,limits:gpu.device.limits});
+          }
+          if(compare&&previousStable&&converged&&job.blockMode==='tiles'){
+            if(job.study?.refinement==='error'&&!job.replanned&&wallIndex<0){
+              job.replanned=true;
+              const focus=errorFocus(finest.grid,job.previousStudy,study.record,32,finest.grid.D);
+              if(focus.selected){
+                job.pressureFocus=focus;
+                job.previous=priorSample;
+                job.nextD=finest.grid.D;
+                return true;
+              }
+            } else if(!job.study&&finest.grid.D<job.maxD){
+              job.pressureFocus=pressureRefinement(finest.grid,job.previousStudy,study.record);
+            }
           }
           job.previousStudy={...study.record,stable:converged};
           const summary=detail.surfaceStudy=study.summary;
@@ -431,12 +484,27 @@ async function solvePlan(job,choice) {
           diagnostics.coverage=summary.validCoverage;
           diagnostics.saturated=Cp.reduce((n,v,i)=>n+Number(surfaceValid[i]&&Math.abs(v)>2),0);
         }
+        if(done&&job.study){
+          job.rows??=[];
+          const s=detail.surfaceStudy,a=detail.accuracy;
+          job.rows.push({d:finest.grid.D,steps,timeD:steps*config.conditions.uLat/D,stable:converged,...loads?.coefficients,
+            window:loads&&{start:loads.startStep,end:loads.endStep,samples:loads.samples,state:loads.state},
+            levelAreas:s?.levelAreas,hitsById:b.hitsById,fallbackById:b.fallbackById,invalidByReason:s?.invalidByReason,
+            sampleVersion:s?.sampleVersion,byPart:s?.byPart,bias:s?.bias,p95:s?.p95,vertexPass:a?.pass,
+            residual:check.residual,fluxImbalance:check.fluxImbalance,interfaceBalance:sim.interfaceBalance,
+            timing:{...sim.performanceStats,surfaceMs:detail.surfaceMs},coverage:s?.coverage,mae:s?.mae,
+            wallStatus:s?.status,reason:s?.reason,vertexMAE:a?.cpMAE,deltaCd:a?.deltaCd,deltaCl:a?.deltaCl,
+            loadStatus:a?.deltaCd==null?'incomparable':Math.abs(a.deltaCd)<=Math.max(.001,.01*Math.abs(loads.coefficients.Cd))&&
+              Math.abs(a.deltaCl)<=.0005?'pass':'fail'});
+          detail.rows=job.rows;
+          detail.interfaceBalance=sim.interfaceBalance;
+        }
         job.firstMs??=now()-job.started;
         detail.timing={...sim.performanceStats,firstMs:job.firstMs,totalMs:now()-job.started,
           planSetupMs:setupMs,interrupted:!!job.interrupted};
         postMessage({ type: 'flowSnapshot', jobId: job.jobId, planEpoch:job.planEpoch,
           status, steps, maxSteps, elapsedMs, loads:showLoads?loads:undefined, firstConvergence,
-          Cp, surfaceValid, linePositions, lineOffsets, geometryKey:key, diagnostics:{...diagnostics,...detail,interfaceFluxError:sim.interfaceFluxError}, ...check },
+          Cp, surfaceValid, delta, linePositions, lineOffsets, geometryKey:key, diagnostics:{...diagnostics,...detail,interfaceFluxError:sim.interfaceFluxError}, ...check },
         [Cp.buffer, surfaceValid.buffer, linePositions.buffer, lineOffsets.buffer]);
         if(refine) return true;
       } else if (inspect) {

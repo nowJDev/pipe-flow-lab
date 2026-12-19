@@ -37,7 +37,7 @@ function cylinder({D:d,nx,ny,size,solid},solver) {
 
 export function buildD2Case(d,options={}) {
   const solver={lattice:'d2q9',collision:'bgk',storage:'mixed',accumulation:'plain',inletRule:'legacy',wallRule:'bfl',uLat:.04,...options};
-  if(![10,20,40,80,160].includes(d)||![.02,.04].includes(solver.uLat))throw Error('D2Q9 격자 또는 속도 불일치');
+  if(![10,20,40,80,160].includes(d)||![.01,.02,.04].includes(solver.uLat))throw Error('D2Q9 격자 또는 속도 불일치');
   for(const [key,allowed] of Object.entries({
     lattice:['d2q9'],collision:['bgk','trt'],storage:['mixed','f64','f64q32'],accumulation:['plain','kahan'],
     inletRule:['legacy','face'],wallRule:['bfl','half','quadratic','conservative']

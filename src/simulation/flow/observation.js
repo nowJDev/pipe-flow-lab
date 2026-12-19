@@ -1,6 +1,11 @@
 // 원통 벽 양쪽의 밀도와 독립 출구 잔차를 읽고 같은 물리 시간의 표본을 집계한다.
 export function schedule(d,u,stopT){
-  const count=t=>Math.round(t*d/u);
+  const count=t=>{
+    const steps=Math.round(t*d/u);
+    if(!Number.isSafeInteger(steps)||steps<1||Math.abs(steps*u/d-t)>1e-9)
+      throw Error('격자 속도로 공통 물리 시각을 정확히 표현할 수 없습니다.');
+    return steps;
+  };
   return {ramp:count(3.2),period:count(.16),minSteps:count(47.2),maxSteps:count(stopT??223.2)};
 }
 

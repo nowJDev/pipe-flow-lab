@@ -5,18 +5,38 @@ function dot(a,b) {
   return value;
 }
 
-function fit(points,order) {
-  const n=points.length, one=points[0].length===1;
+function triangularCondition(r) {
+  let norm=0,inverse=0;
+  const x=new Float64Array(r.length);
+  for(let j=0;j<r.length;j++) {
+    let sum=0,inv=0;
+    for(let i=j;i>=0;i--) {
+      sum+=Math.abs(r[i][j]);
+      let b=Number(i===j);
+      for(let k=i+1;k<=j;k++) b-=r[i][k]*x[k];
+      x[i]=b/r[i][i];
+      inv+=Math.abs(x[i]);
+    }
+    norm=Math.max(norm,sum);
+    inverse=Math.max(inverse,inv);
+  }
+  return norm*inverse;
+}
+
+function fit(points,order,lambda) {
+  const count=points.length,one=points[0].length===1;
+  const extra=order===2&&lambda>0?(one?1:6):0,n=count+extra;
   const m=one?order+1:order===2?10:4;
-  if(n<m) return null;
+  if(count<m) return null;
   const q=Array.from({length:m},()=>new Float64Array(n));
   const root=new Float64Array(n);
-  for(let i=0;i<n;i++) {
+  for(let i=0;i<count;i++) {
     const p=points[i], [x,y,z]=p;
     const b=one?[1,x,x*x]:[1,x,y,z,x*x,y*y,z*z,x*y,y*z,z*x];
     root[i]=1/Math.sqrt(1+dot(p,p));
     for(let j=0;j<m;j++) q[j][i]=b[j]*root[i];
   }
+  for(let i=0;i<extra;i++) q[m-extra+i][count+i]=Math.sqrt(lambda);
   const norm=q.map(c=>Math.sqrt(dot(c,c)));
   if(norm.some(v=>!(v>0))) return null;
   const perm=q.map((_,j)=>j);
@@ -43,43 +63,60 @@ function fit(points,order) {
     }
   }
   // Rᵀz = Pᵀe₀ / ||A₀||. 절편 하나에만 필요한 선형 결합을 저장한다.
-  const z=new Float64Array(m), weights=new Float64Array(n);
+  const z=new Float64Array(m), weights=new Float64Array(count);
   for(let k=0;k<m;k++) {
     let rhs=perm[k]===0?1/norm[0]:0;
     for(let j=0;j<k;j++) rhs-=r[j][k]*z[j];
     z[k]=rhs/r[k][k];
-    for(let i=0;i<n;i++) weights[i]+=z[k]*q[k][i]*root[i];
+    for(let i=0;i<count;i++) weights[i]+=z[k]*q[k][i]*root[i];
   }
-  return {order,weights,diagonalRatio:low/high};
+  const gain=weights.reduce((sum,w)=>sum+Math.abs(w),0);
+  const condition=triangularCondition(r);
+  return Number.isFinite(condition+gain)?{order,weights,diagonalRatio:low/high,condition,gain}:null;
 }
 
-export function wallWeights(points) {
+export function wallWeights(points,lambda=0) {
   if(!points.length) return null;
-  return fit(points,2)??fit(points,1);
+  const full=fit(points,2,0);
+  if(full) return lambda?fit(points,2,lambda):full;
+  return fit(points,1,0);
 }
 
-export function wallStencil({grid:g,packed},sample) {
+export function wallStencil({grid:g,packed},sample,options={},candidates) {
   const {normal,pointD,partId}=sample;
   if(g.boundary?.hitsById?.[partId]===0) return null;
   const n=g.basis.local(...normal);
-  const tangent=Math.abs(n[0])>.8?[n[1],-n[0],0]:[0,n[2],-n[1]];
+  const min=Math.min(...n.map(Math.abs));
+  const tangent=Math.abs(n[0])===min?[0,n[2],-n[1]]:
+    Math.abs(n[1])===min?[-n[2],0,n[0]]:[n[1],-n[0],0];
   const length=Math.hypot(...tangent), [a,b,c]=tangent.map(v=>v/length);
   const other=[n[1]*c-n[2]*b,n[2]*a-n[0]*c,n[0]*b-n[1]*a];
   const origin=g.local(...pointD), [ix,iy,iz]=origin.map(Math.round);
   const points=[],indices=[],addresses=[];
-  for(let k=iz-3;k<=iz+3;k++) for(let j=iy-3;j<=iy+3;j++) for(let i=ix-3;i<=ix+3;i++) {
+  const physical=options.support==='physical';
+  const radius=physical?options.radiusOverD*g.D:3.2;
+  if(!(radius>0&&radius<=8)) throw RangeError('복원 반경은 8셀 이내로 설정하세요.');
+  const reach=Math.floor(radius+.5),width=2*reach+1;
+  const scale=physical||options.normalized?radius:1;
+  const stretch=options.frame==='curvature'?1+(sample.curvature??0)*radius/g.D:1;
+  for(let t0=0;t0<(candidates?.length??width**3);t0++) {
+    const u=candidates?candidates[t0]:t0;
+    const i=ix-reach+u%width,j=iy-reach+Math.floor(u/width)%width,k=iz-reach+Math.floor(u/(width*width));
     if(!g.inside(i,j,k)) continue;
     const t=g.index(i,j,k);
     if(g.solid[t] || g.hidden?.[t] || (g.active && !g.active[t])) continue;
     const x=i-origin[0],y=j-origin[1],z=k-origin[2];
     const distance=n[0]*x+n[1]*y+n[2]*z;
-    if(distance<=1e-7 || x*x+y*y+z*z>3.2**2) continue;
+    if(distance<=1e-7 || x*x+y*y+z*z>radius**2) continue;
+    const t1=a*x+b*y+c*z,t2=other[0]*x+other[1]*y+other[2]*z;
+    if(stretch>1 && (t1*t1+t2*t2)*stretch**2+distance**2>radius**2) continue;
     const address=packed?.map[t]??t;
     if(address<0 || g.boundary?.tree.blocked(pointD,g.world(i,j,k))) continue;
-    points.push([a*x+b*y+c*z,other[0]*x+other[1]*y+other[2]*z,distance]);
+    points.push([t1/scale,t2/scale,distance/scale]);
     indices.push(t);
     addresses.push(address);
   }
-  const result=wallWeights(points);
-  return result && {...result,indices,addresses};
+  const result=wallWeights(points,options.regularization);
+  return result && {...result,indices,addresses,radiusOverD:radius/g.D,
+    points:options.wallBackend==='gpu'&&!options.regularization?points:undefined};
 }

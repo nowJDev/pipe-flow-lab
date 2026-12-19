@@ -38,9 +38,12 @@ export function gridConvergence(f,m,c,r=2,{local=false,matched=true,spread=0}={}
 export const criteriaVersion='2.0',schemaVersion='2.0';
 const limits={legacy:[.05,.002,.05,.5],precision:[.01,.0005,.01,.1],target:[.005,.0002,.005,.05]};
 
+const validTime=t=>Number.isFinite(t)&&t>=47.2&&t<=223.2&&Math.abs(t/.16-Math.round(t/.16))<=1e-8;
+const validSpeed=(u,format,profile)=>[.02,.04].includes(u)||u===.01&&format==='4.0'&&profile!=='legacy';
+
 export function dfgRequest(options={},backend) {
   const {profile='legacy',gridList=[10,20,40],stopT,repeats=1}=options;
-  const format=options.schemaVersion??schemaVersion, extended=format==='3.0';
+  const format=options.schemaVersion??schemaVersion, extended=format==='3.0'||format==='4.0';
   if(!extended&&format!==schemaVersion||
      options.caseVersion!==undefined&&options.caseVersion!==caseVersion)throw Error('지원하지 않는 결과 형식 또는 기준 사례 버전');
   if(![1,3].includes(repeats)||options.criteriaVersion!==undefined&&options.criteriaVersion!==criteriaVersion)throw Error('판정 버전 또는 반복 횟수 불일치');
@@ -62,10 +65,9 @@ export function dfgRequest(options={},backend) {
      !['mixed','f64','f64q32'].includes(storage)||!['plain','kahan'].includes(accumulation)||
      (backend==='cpu'?accumulation!=='plain':storage!=='mixed')||
      (!['bfl','half','quadratic'].includes(wallRule)&&!(extended&&wallRule==='conservative'))||!['legacy','face'].includes(inletRule)||
-     !['linear','transverse','quadratic','both'].includes(probeRule)||![.02,.04].includes(uLat))
+     !['linear','transverse','quadratic','both'].includes(probeRule)||!validSpeed(uLat,format,profile))
     throw Error('해석기와 장치 조건 불일치');
-  if(stopT!==undefined && (!Number.isFinite(stopT)||stopT<47.2||stopT>223.2||
-      Math.abs(stopT/.16-Math.round(stopT/.16))>1e-8)) throw Error('공통 시각은 47.2~223.2의 0.16 배수여야 합니다.');
+  if(stopT!==undefined&&!validTime(stopT)) throw Error('공통 시각은 47.2~223.2의 0.16 배수여야 합니다.');
   for(const d of gridList)collisionRates(solver,.5+3*uLat*d/20);
   return {schemaVersion:format,profile,repeats,gridList:[...gridList],solver,criteriaVersion,stopT:stopT??(profile==='legacy'?undefined:160)};
 }
@@ -93,7 +95,7 @@ export function regradeDfg(row,reference,profile){
   const {d,applied,steps,timeD,window,sampling}=row;
   const skip=reason=>({status:'incomparable',reason,reasons:[reason],metrics:[]});
   if(![10,20,40,80,160].includes(d)||!['target','precision'].includes(profile)||profile==='target'&&d<40||
-     !Number.isFinite(applied?.stopT)||![.02,.04].includes(applied.uLat)||!Number.isFinite(row.outletResidual))
+     !validTime(applied?.stopT)||!validSpeed(applied.uLat,applied.schemaVersion,profile)||!Number.isFinite(row.outletResidual))
     return skip('등급 또는 고정 시각 자료 부족');
   const {period,maxSteps,minSteps}=schedule(d,applied.uLat,applied.stopT);
   if(maxSteps!==steps||steps<minSteps||Math.abs(timeD-applied.stopT)>1e-9||!Number.isFinite(timeD)||
@@ -126,7 +128,7 @@ function keyFor(r){
 }
 function consistent(r){
   const {d,steps,timeD,applied:a,conditions:c,sampling}=r;
-  if(!a||!r.converged||!Number.isFinite(timeD)||a.local||a.blockMode==='tiles')return false;
+  if(!a||!validSpeed(a.uLat,a.schemaVersion,a.profile)||!r.converged||!Number.isFinite(timeD)||a.local||a.blockMode==='tiles')return false;
   if(a.stopT!=null&&Math.abs(timeD-a.stopT)>1e-9||steps!=null&&Math.abs(steps*a.uLat/d-timeD)>1e-9)return false;
   if(sampling){
     const expected=schedule(d,a.uLat,a.stopT);

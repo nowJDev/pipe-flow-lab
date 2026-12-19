@@ -5,13 +5,67 @@ const key=(d,x,y,z)=>[d,x,y,z].join(',');
 const coord=v=>Math.floor(v/8);
 const compare=(a,b)=>a[2]-b[2]||a[1]-b[1]||a[0]-b[0];
 
+// 타일 내부는 연속된 512개 슬롯이고 두 층 고스트는 2³ 단위로 한 번만 배정한다.
+export function tileDirectory(tiles) {
+  const sorted=tiles.map(t=>t.coord).sort(compare),pages=new Map();
+  for(const [i,coord] of sorted.entries()) {
+    if(coord.length!==3||coord.some(v=>!Number.isSafeInteger(v)||Math.abs(v)>1e6)) throw RangeError('타일 좌표 오류');
+    const id=key(0,...coord);
+    if(pages.has(id)) throw RangeError('타일 중복');
+    pages.set(id,512*i);
+  }
+  let slots=512*tiles.length,bytes=16*tiles.length;
+  for(const [x,y,z] of sorted) {
+    for(let k=4*z-1;k<4*z+5;k++) for(let j=4*y-1;j<4*y+5;j++) for(let i=4*x-1;i<4*x+5;i++) {
+      const id=key(0,coord(2*i),coord(2*j),coord(2*k));
+      let halo=pages.get(id);
+      if(typeof halo==='number') continue;
+      if(!halo) {
+        halo=new Int32Array(64).fill(-1);
+        pages.set(id,halo);
+        bytes+=16+halo.byteLength;
+      }
+      const offset=(i&3)+4*(j&3)+16*(k&3);
+      if(halo[offset]===-1) {
+        halo[offset]=slots;
+        slots+=8;
+      }
+    }
+  }
+  if(slots*19>=0x80000000) throw RangeError('타일 분포 주소 한도 초과');
+  function lookup(x,y,z) {
+    const base=pages.get(key(0,coord(x),coord(y),coord(z)));
+    if(base===undefined) return -1;
+    if(typeof base==='number') return base+(x&7)+8*(y&7)+64*(z&7);
+    const start=base[(x>>1&3)+4*(y>>1&3)+16*(z>>1&3)];
+    return start===-1?-1:start+(x&1)+2*(y&1)+4*(z&1);
+  }
+  return {lookup,slots,bytes,interior:tiles.length*512};
+}
+
 // 삼각형이 닿는 yz 열마다 부품별 입구와 출구 사이를 채운다.
 // 얇은 벽과 반사 이웃, 표면 압력 재구성에는 최소 다섯 셀을 남긴다.
-function walls(root,d,parts,add) {
+function clip(poly,axis,edge,sign) {
+  const result=[];
+  for(let i=0;i<poly.length;i++) {
+    const a=poly[i], b=poly[(i+1)%poly.length];
+    const insideA=(a[axis]-edge)*sign>=0;
+    if(insideA) result.push(a);
+    if(insideA!==((b[axis]-edge)*sign>=0)) {
+      const t=(edge-a[axis])/(b[axis]-a[axis]);
+      result.push(a.map((v,j)=>v+(b[j]-v)*t));
+    }
+  }
+  return result;
+}
+
+function walls(root,d,parts,add,exact=false) {
   if(!parts.length) {
     const r=coord(d/8+5);
     for(let z=-r-1;z<=r;z++) for(let y=-r-1;y<=r;y++) for(let x=-r-1;x<=r;x++) add(x,y,z);
   }
+  // 가장 가까운 셀 중심은 타일 경계에서 반 셀 안쪽이다. 오차 한계에 걸친 중심도 포함한다.
+  const pad=exact?5-.5+1e-7:5;
   for(const {geometry} of parts) {
     const rows=new Map(),p=geometry.attributes.position;
     const points=Array.from({length:p.count},(_,i)=>
@@ -19,22 +73,32 @@ function walls(root,d,parts,add) {
     const ids=geometry.index?.array;
     for(let i=0;i<(ids?.length??points.length);i+=3) {
       const [a,b,c]=[0,1,2].map(j=>points[ids?ids[i+j]:i+j]);
-      const lo=a.map((v,k)=>coord(Math.min(v,b[k],c[k])-5));
-      const hi=a.map((v,k)=>coord(Math.max(v,b[k],c[k])+5));
+      const lo=a.map((v,k)=>coord(Math.min(v,b[k],c[k])-pad));
+      const hi=a.map((v,k)=>coord(Math.max(v,b[k],c[k])+pad));
       if(!lo.every((v,k)=>v>=-d/4&&hi[k]<=d/4)) throw Error('격자 경계 여유 부족');
       for(let z=lo[2];z<=hi[2];z++) for(let y=lo[1];y<=hi[1];y++) {
+        let start=lo[0],end=hi[0];
+        if(exact) {
+          // 완충 폭을 유지한 채 y,z 열에 속하는 삼각형 부분만 x축에 투영한다.
+          let poly=clip(clip([a,b,c],1,y*8-pad,1),1,y*8+8+pad,-1);
+          poly=clip(clip(poly,2,z*8-pad,1),2,z*8+8+pad,-1);
+          if(!poly.length) continue;
+          const xs=poly.map(v=>v[0]);
+          start=coord(Math.min(...xs)-pad);
+          end=coord(Math.max(...xs)+pad);
+        }
         const id=y+','+z;
-        if(!rows.has(id)) rows.set(id,{y,z,start:lo[0],end:hi[0]});
+        if(!rows.has(id)) rows.set(id,{y,z,start,end});
         const row=rows.get(id);
-        row.start=Math.min(row.start,lo[0]);
-        row.end=Math.max(row.end,hi[0]);
+        row.start=Math.min(row.start,start);
+        row.end=Math.max(row.end,end);
       }
     }
     for(const {y,z,start,end} of rows.values()) for(let x=start;x<=end;x++) add(x,y,z);
   }
 }
 
-function candidates(root,parts,maxD,focus) {
+export function tileCandidates(root,parts,maxD,focus,ownerD,preview=false) {
   const levels=[];
   for(let d=maxD;d>16;d/=2) {
     const map=new Map();
@@ -42,12 +106,16 @@ function candidates(root,parts,maxD,focus) {
       const id=key(d,x,y,z);
       if(!map.has(id)) map.set(id,{key:id,coord:[x,y,z],children:[],neighbors:[]});
     }
-    if(d===maxD) walls(root,d,parts,add);
-    else for(const child of levels[0].tiles) {
+    const owned=ownerD?parts.filter(p=>ownerD[p.id]===d):parts;
+    if(ownerD?owned.length:d===maxD) walls(root,d,owned,add,Boolean(ownerD));
+    const mandatory=new Set(map.keys());
+    if(d!==maxD) for(const child of levels[0].tiles) {
       // 자식 양쪽에 부모 네 셀 이상의 예측·제한 여유를 둔다.
       const [x,y,z]=child.coord.map(v=>Math.floor((v-1)/2));
       for(let k=z;k<=z+1;k++) for(let j=y;j<=y+1;j++) for(let i=x;i<=x+1;i++) add(i,j,k);
       child.parent=key(d,...child.coord.map(v=>Math.floor(v/2)));
+      // 다섯 셀 벽 완충 영역과 자식 교환층이 겹치면 고체를 통한 보간을 허용하지 않는다.
+      if(!preview&&ownerD&&mandatory.has(child.parent)) throw Error('벽과 격자 전이층 중첩');
       map.get(child.parent).children.push(child.key);
     }
     const extraTiles=[];
@@ -134,14 +202,33 @@ function patch(parent,{d,a,b,tiles,extraTiles},planEpoch) {
     faces:ordered,covered:Uint32Array.from(covered)});
 }
 
-export function planTiles(root,parts,maxD,{focus,budget,planEpoch=0}) {
-  const levels=candidates(root,parts,maxD,focus);
-  // CPU의 교점·표시용 논리 좌표는 직육면체다. 압축 후 슬롯 수로 과소평가하지 않는다.
-  const hostPlanBytes=92*levels.reduce((sum,{a,b})=>sum+b.reduce((n,v,i)=>n*(v-a[i]+4),1),root.size);
-  if(hostPlanBytes>budget) throw Error('국소 격자 호스트 메모리 예산 초과');
+export function planTiles(root,parts,maxD,{focus,budget,planEpoch=0,ownerD}) {
+  if(root.D!==16||![16,32,64,128,256,512].includes(maxD)||maxD>128&&!ownerD)
+    throw RangeError('다중 타일 소유 계획 누락');
+  const levels=tileCandidates(root,parts,maxD,focus,ownerD);
+  // 기하 전처리용 사전 검사. 실제 호스트 및 GPU 할당은 multigrid에서 다시 제한한다.
+  const hostPlanBytes=levels.reduce((sum,level)=>{
+    const {a,b,tiles}=level;
+    const logical=b.reduce((n,v,i)=>n*(v-a[i]+4),1);
+    // 소유 계획은 고체·활성·숨김·덮임·예외·고스트 마스크와 교점·주소·링크 오프셋을 보존한다.
+    // 두 층 고스트가 인접한 여러 타일에 속할 때 공유되는 주소를 한 번만 센다.
+    const mapBytes=logical*(6+3*Uint32Array.BYTES_PER_ELEMENT);
+    const directory=ownerD?tileDirectory(tiles):null;
+    if(directory) level.slots=directory.slots;
+    const host=directory?Math.min(92*logical,mapBytes+directory.bytes+92*directory.slots):92*logical;
+    return sum+host;
+  },92*root.size);
+  if(hostPlanBytes>budget) throw Error('국소 격자 호스트 메모리 예산 초과 · 필요 '+hostPlanBytes+' B');
   Object.assign(root,{active:new Uint8Array(root.size).fill(1),hidden:new Uint8Array(root.size),
     activeCells:root.size,hostPlanBytes,planEpoch});
   const result=[root];
-  for(const level of levels) result.push(patch(result.at(-1),level,planEpoch));
+  for(const level of levels) {
+    const g=patch(result.at(-1),level,planEpoch);
+    if(ownerD) {
+      g.plannedSlots=level.slots;
+      if(g.plannedSlots!==g.ghosts.length+g.activeCells) throw Error('공유 고스트 주소 불일치');
+    }
+    result.push(g);
+  }
   return result;
 }

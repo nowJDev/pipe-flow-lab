@@ -1,0 +1,307 @@
+{
+  "source": "scripts/check-nested.js",
+  "browser": "Chrome WebGPU",
+  "condition": "Re 30, Ulat 0.065, 4 outer steps, no ramp. Allocation and finite-field checks only.",
+  "owners": [
+    {
+      "model": "car",
+      "angle": 45,
+      "parts": 15,
+      "minClosure": 15,
+      "maxClosure": 15
+    },
+    {
+      "model": "car",
+      "angle": 270,
+      "parts": 15,
+      "minClosure": 15,
+      "maxClosure": 15
+    },
+    {
+      "model": "plane",
+      "angle": 45,
+      "parts": 18,
+      "minClosure": 18,
+      "maxClosure": 18
+    },
+    {
+      "model": "plane",
+      "angle": 270,
+      "parts": 18,
+      "minClosure": 18,
+      "maxClosure": 18
+    }
+  ],
+  "wall": [
+    {
+      "model": "car",
+      "angle": 45,
+      "wallD": 256,
+      "maxSteps": 2128,
+      "hostPlanBytes": 579104880,
+      "links": 596284,
+      "bytes": 789671668,
+      "hostBytes": 791229672,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "steps": 4,
+      "min": 0.9203229546546936,
+      "max": 1.0870132446289062,
+      "dragPerStep": 0.017624301236137896
+    },
+    {
+      "model": "car",
+      "angle": 270,
+      "wallD": 256,
+      "maxSteps": 2128,
+      "hostPlanBytes": 495499328,
+      "links": 585360,
+      "bytes": 687387260,
+      "hostBytes": 628778744,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "steps": 4,
+      "min": 0.9168586730957031,
+      "max": 1.058716893196106,
+      "dragPerStep": 0.014737105375298043
+    },
+    {
+      "model": "plane",
+      "angle": 45,
+      "wallD": 256,
+      "maxSteps": 2128,
+      "hostPlanBytes": 393369152,
+      "links": 276594,
+      "bytes": 629437344,
+      "hostBytes": 663335912,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "steps": 4,
+      "min": 0.9409642815589905,
+      "max": 1.0695559978485107,
+      "dragPerStep": 0.008797244495667655
+    },
+    {
+      "model": "plane",
+      "angle": 270,
+      "wallD": 256,
+      "maxSteps": 2128,
+      "hostPlanBytes": 417264800,
+      "links": 276582,
+      "bytes": 617505820,
+      "hostBytes": 708090132,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "steps": 4,
+      "min": 0.9552136659622192,
+      "max": 1.0425825119018555,
+      "dragPerStep": 0.007160121790841245
+    }
+  ],
+  "nested": [
+    {
+      "maxD": 256,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "walls": [
+        {
+          "d": 128,
+          "count": 27584,
+          "min": 0.9733712673187256,
+          "max": 1.0417096614837646,
+          "links": 464
+        },
+        {
+          "d": 256,
+          "count": 24064,
+          "min": 0.9657605290412903,
+          "max": 1.037263035774231,
+          "links": 1824
+        }
+      ],
+      "loads": [
+        740.5117797851562,
+        -0.000008702278137207031,
+        -0.00004914402961730957,
+        5.21540641784668e-8,
+        -0.00005310773849487305,
+        0.00002212822437286377
+      ],
+      "bytes": 126215904
+    },
+    {
+      "maxD": 512,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "walls": [
+        {
+          "d": 128,
+          "count": 27584,
+          "min": 0.9733712673187256,
+          "max": 1.0417096614837646,
+          "links": 464
+        },
+        {
+          "d": 512,
+          "count": 28928,
+          "min": 0.9569506645202637,
+          "max": 1.043630599975586,
+          "links": 7172
+        }
+      ],
+      "loads": [
+        5942.7008934021,
+        -0.00007510185241699219,
+        0.0005937740206718445,
+        -0.000019051134587969825,
+        -0.0004267469048500061,
+        -8.456408977508545e-7
+      ],
+      "bytes": 135936656
+    }
+  ],
+  "wake": [
+    {
+      "model": "car",
+      "angle": 45,
+      "wakeD": 256,
+      "wallD": 128,
+      "links": 149224,
+      "count": 4096,
+      "meanUx": 0.06499992793214915,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "dragPerStep": 0.01753576918687827,
+      "bytes": 314084308
+    },
+    {
+      "model": "car",
+      "angle": 45,
+      "wakeD": 512,
+      "wallD": 128,
+      "links": 149224,
+      "count": 4096,
+      "meanUx": 0.06500004256486136,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "dragPerStep": 0.01753576918687827,
+      "bytes": 315870508
+    },
+    {
+      "model": "car",
+      "angle": 270,
+      "wakeD": 256,
+      "wallD": 128,
+      "links": 146506,
+      "count": 4096,
+      "meanUx": 0.0647954647683946,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "dragPerStep": 0.01469351809170405,
+      "bytes": 280271656
+    },
+    {
+      "model": "car",
+      "angle": 270,
+      "wakeD": 512,
+      "wallD": 128,
+      "links": 146506,
+      "count": 4096,
+      "meanUx": 0.0649264750918519,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "dragPerStep": 0.01469351809170405,
+      "bytes": 282057856
+    },
+    {
+      "model": "plane",
+      "angle": 45,
+      "wakeD": 256,
+      "wallD": 128,
+      "links": 68900,
+      "count": 4096,
+      "meanUx": 0.06500007438080502,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "dragPerStep": 0.00880657681071284,
+      "bytes": 254027784
+    },
+    {
+      "model": "plane",
+      "angle": 45,
+      "wakeD": 512,
+      "wallD": 128,
+      "links": 68900,
+      "count": 4096,
+      "meanUx": 0.06500003434121027,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "dragPerStep": 0.00880657681071284,
+      "bytes": 257271740
+    },
+    {
+      "model": "plane",
+      "angle": 270,
+      "wakeD": 256,
+      "wallD": 128,
+      "links": 69202,
+      "count": 4096,
+      "meanUx": 0.06499588359838526,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "dragPerStep": 0.007201795380751719,
+      "bytes": 252281796
+    },
+    {
+      "model": "plane",
+      "angle": 270,
+      "wakeD": 512,
+      "wallD": 128,
+      "links": 69202,
+      "count": 4096,
+      "meanUx": 0.06499879906004935,
+      "steps": 4,
+      "metrics": {
+        "residual": 1,
+        "fluxImbalance": 2.2924887865776616e-7
+      },
+      "dragPerStep": 0.007201795380751719,
+      "bytes": 254067996
+    }
+  ]
+}

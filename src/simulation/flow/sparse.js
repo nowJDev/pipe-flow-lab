@@ -121,15 +121,17 @@ export function logicalView(level) {
   const p=level.grid.packed;
   if(!p) return level;
   const grid=p.logical,rho=new Float32Array(grid.size).fill(1),velocity=new Float32Array(grid.size*3);
+  const deltaRho=level.deltaRho?new Float32Array(grid.size):undefined;
   const read=async(inspect,display,staging)=>{
     const result=await level.read(inspect,display,staging);
     if(display) for(let k=0;k<grid.size;k++) {
       const i=p.map[k];
       if(i<0) continue;
       rho[k]=level.rho[i];
+      if(deltaRho) deltaRho[k]=level.deltaRho[i];
       for(let j=0;j<3;j++) velocity[3*k+j]=level.velocity[3*i+j];
     }
     return result;
   };
-  return {...level,grid,rho,velocity,read,packed:p,packedSize:level.grid.size};
+  return {...level,grid,rho,deltaRho,velocity,read,packed:p,packedSize:level.grid.size};
 }

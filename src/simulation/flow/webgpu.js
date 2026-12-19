@@ -23,12 +23,26 @@ export async function timed(promise, ms, release) {
 
 export class NumericError extends Error {}
 
+// 단일 버퍼 상한만 장치 범위 안에서 요청한다. 실패한 어댑터를 재사용하지 않는다.
+export async function flowDevice(gpu,timestamps=false) {
+  for(const extended of [true,false]) {
+    const adapter=await gpu.requestAdapter();
+    if(!adapter||!allows(adapter.limits,8)) throw Error('기본 격자를 지원하는 GPU가 없습니다.');
+    const options=timestamps&&adapter.features.has('timestamp-query')?{requiredFeatures:['timestamp-query']}:{};
+    const maxBufferSize=Math.min(256*2**20,adapter.limits.maxBufferSize);
+    const maxStorageBufferBindingSize=Math.min(maxBufferSize,adapter.limits.maxStorageBufferBindingSize);
+    if(!extended||maxStorageBufferBindingSize<=128*2**20) return adapter.requestDevice(options);
+    try {
+      return await adapter.requestDevice({...options,requiredLimits:{maxBufferSize,maxStorageBufferBindingSize}});
+    } catch {
+      // 선택 한도가 거절되면 다음 어댑터에 기본 조건으로 한 번만 요청한다.
+    }
+  }
+}
+
 export async function connect({timestamps=false}={}) {
   if (!self.isSecureContext || !navigator.gpu) throw Error('이 환경에서 WebGPU를 사용할 수 없습니다.');
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter || !allows(adapter.limits, 8)) throw Error('기본 격자를 지원하는 GPU가 없습니다.');
-  const optional=timestamps && adapter.features.has('timestamp-query');
-  const device = await adapter.requestDevice(optional?{requiredFeatures:['timestamp-query']}:{});
+  const device = await flowDevice(navigator.gpu,timestamps);
   const context = { device };
   device.lost.then(() => { context.failed = 'GPU 연결이 끊어졌습니다.'; });
   device.onuncapturederror = () => { context.failed = 'GPU 명령을 처리할 수 없습니다.'; };
@@ -81,16 +95,17 @@ export async function gpuLattice(context, grid, config) {
   const { size: n, D } = grid;
   if (!allows(device.limits, D, {size:n,linkBytes:4*n,paramsBytes:32})) throw Error('격자가 GPU 한도를 초과합니다.');
   const rates=collisionRates(config.solver,tau(D,config.conditions));
-  if(grid.ghosts && rates.collision!=='bgk') throw Error('국소 격자는 BGK 충돌만 지원합니다.');
+  if(grid.ghosts && !config.localTransfer && rates.collision!=='bgk') throw Error('국소 격자는 BGK 충돌만 지원합니다.');
   const {population='raw',forceMode='legacy',wallRule='bfl'}=config.solver??{};
   const {workgroupSize=128}=config;
   if(![64,128,256].includes(workgroupSize) || workgroupSize>device.limits.maxComputeInvocationsPerWorkgroup ||
     workgroupSize>device.limits.maxComputeWorkgroupSizeX || Math.ceil(n/workgroupSize)>device.limits.maxComputeWorkgroupsPerDimension)
     throw Error('GPU 작업 그룹 한도 초과');
   const shifted=population==='shifted';
-  if(grid.ghosts && shifted)throw Error('국소 격자 교환은 원래 분포만 지원합니다.');
+  const deltaField=shifted && config.localTransfer===true;
+  if(grid.ghosts && shifted && !deltaField)throw Error('국소 격자 교환은 원래 분포만 지원합니다.');
   const block=Boolean(grid.packed?.block);
-  const variant={workgroupSize,population,forceMode,wallRule,block};
+  const variant={workgroupSize,population,forceMode,wallRule,block,deltaField};
   const extended=grid.solver?.wallRule==='quadratic';
   const face=config.solver?.inletRule==='face';
   const loadStride=extended?11:9;
@@ -143,6 +158,7 @@ export async function gpuLattice(context, grid, config) {
   const budget=estimateBuffers(spec);
   const header=budget.inspect+(massSpec?.bytes??0),allocatedBytes=budget.total+(massSpec?.total??0);
   if(massSpec && (allocatedBytes>768*2**20 || n*16+header>device.limits.maxBufferSize))throw Error('D3Q19 수지 버퍼 한도 초과');
+  const deltaRho=deltaField?new Float32Array(n):undefined;
   const rho = new Float32Array(n).fill(1);
   const velocity = new Float32Array(3*n);
   if(!config.ramp)for(let k=0;k<n;k++)if(links[k]!==0xffffffff||(!grid.packed&&!grid.solid?.[k]))velocity[3*k]=speed;
@@ -172,7 +188,8 @@ export async function gpuLattice(context, grid, config) {
       populations = [a,b];
       if(massSpec)mass=await massSpec.create(device,allocate,populations,ids,initial);
       if(data) loads=await gpuLoads(context,allocate,populations,data,accumulation,loadStride,variant,plan.reference);
-      reduce = reduction(context,allocate,n,field,constants,grid.active);
+      if(deltaField && !context.deltaReduce) context.deltaReduce=await reducers(device,true);
+      reduce = reduction(deltaField?{device,reduce:context.deltaReduce}:context,allocate,n,field,constants,grid.active);
       groups = [[a, b], [b, a]].map(pair => device.createBindGroup({
         layout, entries: [...pair, ids, field, constants, fault].map((buffer, binding) =>
           ({ binding, resource: binding === 4 ? { buffer, size: 32 } : { buffer } })),
@@ -216,6 +233,7 @@ export async function gpuLattice(context, grid, config) {
       if (context.failed) throw Error(context.failed);
       const raw = staging.getMappedRange(0,length);
       const flag = new Uint32Array(raw,0,1)[0];
+      if (flag&8)throw new NumericError('계면 보정 후 음수 또는 비유한 분포');
       if (flag&4)throw new NumericError('보존형 반사 후 음수 또는 비유한 분포');
       if (flag) throw new NumericError(flag & 1 ? '격자 밀도 오류' : '국소 마하수 한계 0.25 초과');
       if (inspect) mass?.read(raw,budget.inspect);
@@ -223,7 +241,8 @@ export async function gpuLattice(context, grid, config) {
       if (display) {
         const values = new Float32Array(raw,header);
         for (let k=0;k<n;k++) {
-          rho[k]=values[4*k];
+          if(deltaField) deltaRho[k]=values[4*k];
+          rho[k]=deltaField?1+values[4*k]:values[4*k];
           velocity[3*k]=values[4*k+1];
           velocity[3*k+1]=values[4*k+2];
           velocity[3*k+2]=values[4*k+3];
@@ -248,7 +267,7 @@ export async function gpuLattice(context, grid, config) {
     if (sums) return metrics(sums);
   }
 
-  return { grid, rho, velocity, conditions, takeLoads:loads?.take, check:createCheck(rho,velocity,ends), advance, dispose,
-    allocatedBytes, massBalance:mass?.massBalance, stagingBytes:n*16+header, header, encodeStep, copy, read, reduce, populations, field,
+  return { grid, rho, deltaRho, velocity, conditions, takeLoads:loads?.take, check:createCheck(rho,velocity,ends), advance, dispose,
+    allocatedBytes, massBalance:mass?.massBalance, stagingBytes:n*16+header, header, encodeStep, copy, read, reduce, populations, field, fault,
     readField:()=>advance(0,0,false,true) };
 }

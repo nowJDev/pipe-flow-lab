@@ -122,7 +122,7 @@
           </div>
           <div class="panel-details">
             <div class="legend" aria-label="설비 표면 압력계수 색상 범례">
-              <div class="legend-title">표면 압력계수 <span>Cp</span></div>
+              <div class="legend-title" id="flow-legend">표면 압력계수 <span>Cp</span></div>
               <div class="legend-scale"></div>
               <div class="legend-ticks"><span>−2</span><span>−1</span><span>0</span><span>1</span><span>2</span></div>
             </div>
@@ -182,6 +182,35 @@
             <span id="mesh-note" hidden></span>
             <span id="device-note" role="status"></span>
           </div>
+          <details class="lab" id="wall-study" hidden>
+            <summary>벽면 정밀 연구 · 격자 비교와 오차 지도</summary>
+            <div class="lab-row">
+              <label>해석 <select id="wall-levels">
+                <option value="">기존 설정</option><option value="64">32 → 64셀</option>
+                <option value="128">64 → 128셀</option><option value="256">64 → 128 → 256셀</option>
+                <option value="wake256">벽 128 · 후류 256셀</option><option value="wake512">벽 128 · 후류 512셀</option>
+              </select></label>
+              <label>복원 반경 <select id="wall-support"><option value="0">3.2셀</option><option value=".025">0.025 D</option><option value=".05">0.05 D</option></select></label>
+              <label>충돌식 <select id="wall-collision">
+                <option value="bgk">BGK</option><option value="trt">TRT 3/16</option><option value="quarter">TRT 1/4</option><option value="mrt">MRT</option>
+              </select></label>
+              <label>표면 계산 <select id="wall-backend"><option value="gpu">WebGPU 이웃·복원</option><option value="hybrid">CPU 이웃 + GPU 합산</option><option value="cpu">CPU 기준</option></select></label>
+              <label><input id="wall-shift" type="checkbox">이동 분포</label>
+              <label><input id="wall-frame" type="checkbox">곡률 보정</label>
+              <label><input id="wall-regular" type="checkbox">2차항 정규화</label>
+              <label><input id="wall-refine" type="checkbox">오차 기반 정련</label>
+              <label><input id="wall-export" type="checkbox">전체 표본 저장</label>
+            </div>
+            <div class="lab-row"><button id="wall-run" type="button">조건 적용 및 계산</button>
+              <span id="wall-note">상세 형상에서 WebGPU와 희소 타일을 사용합니다. 256셀 이상은 장치 한도에 따라 제한됩니다.</span>
+            </div>
+          </details>
+          <div id="wall-map" class="lab" hidden>
+            <div class="lab-row">
+              <label>지도 <select id="wall-map-mode"><option value="cp">벽면 Cp</option><option value="signed">부호 차이 ΔCp</option><option value="absolute">절대 차이 |ΔCp|</option></select></label>
+              <label>부품 <select id="wall-part"></select></label><span id="wall-detail"></span>
+            </div>
+          </div>
           <div id="grid-evidence" hidden></div>
           <button id="save-flow" class="reset" type="button" hidden>유동 진단 저장 (JSON)</button>
           <details class="lab" id="loads-panel">
@@ -231,6 +260,8 @@
                 <option value="sphere">구체 · 풍향 반전</option>
                 <option value="agreement">CPU와 WebGPU · 하중 대조</option>
                 <option value="dfg">DFG 2D-1 · 원통</option>
+                <option value="ahmed25">Ahmed 차체 · 25°</option>
+                <option value="naca0012">NACA 0012 · 익형 단면</option>
                 <option value="car">자동차 · 미러</option>
                 <option value="plane">비행기 · 엔진 지지대</option>
               </select></label>
@@ -267,7 +298,7 @@
                   <label>반사 <select id="dfg-wall"><option value="bfl">선형 BFL</option><option value="quadratic">2차 보간</option><option value="conservative">보존형 실험</option><option value="half">절반 거리</option></select></label>
                   <label>입구 <select id="dfg-inlet"><option value="legacy">복사층</option><option value="face">경계면</option></select></label>
                   <label>탐침 <select id="dfg-probe"><option value="linear">선형</option><option value="transverse">횡방향 보정</option><option value="quadratic">2차 외삽</option><option value="both">2차와 횡방향</option></select></label>
-                  <label>격자 속도 <select id="dfg-speed"><option>0.04</option><option>0.02</option></select></label>
+                  <label>격자 속도 <select id="dfg-speed"><option>0.04</option><option>0.02</option><option>0.01</option></select></label>
                   <label>종료 <select id="dfg-time"><option value="auto">최초 안정</option><option value="160">공통 시각 160</option><option value="223.2">공통 시각 223.2</option></select></label>
                   <label>반복 <select id="dfg-repeat"><option value="1">1회</option><option value="3">3회</option></select></label>
                 </div>

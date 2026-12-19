@@ -25,6 +25,16 @@ export function collisionRates(solver={},t) {
   return {collision,shear,odd};
 }
 
+// 충돌 후 역전달에는 한 번의 충돌에서 소실된 모드를 복원할 수 없다.
+export function localRates(solver,t) {
+  const rates=collisionRates(solver,t);
+  for(const [mode,rate] of Object.entries(rates)) {
+    if(mode!=='collision' && Math.abs(1/rate-1)<=.01+1e-12)
+      invalid(mode+' 모드의 격자 교환 비율이 불안정합니다.');
+  }
+  return rates;
+}
+
 function invalid(message,partial) {
   throw Object.assign(new RangeError(message),{code:partial?'unsupported':'conditions',partial});
 }
@@ -66,14 +76,15 @@ export function resolveConditions(input={},levels=[8],angle=270) {
     }
     number(reference.areaOverD2*reference.momentLengthOverD,'기준량');
   }
-  if(levels.length>1 && input.solver?.population==='shifted')invalid('국소 격자 교환은 원래 분포만 지원합니다.');
-  if(levels.length>1 && (input.solver?.collision??'bgk')!=='bgk')
+  if(levels.length>1 && input.schemaVersion!=='4.0' && input.solver?.population==='shifted')invalid('국소 격자 교환은 원래 분포만 지원합니다.');
+  if(levels.length>1 && input.schemaVersion!=='4.0' && (input.solver?.collision??'bgk')!=='bgk')
     invalid('국소 격자는 BGK 충돌만 지원합니다.');
   c.levels=levels.map(d=>{
     const t=tau(d,c);
     if(!Number.isFinite(t)||t<=.5) invalid('격자 완화 시간이 유효하지 않습니다.',c);
     if(levels.length>1 && Math.abs(t-1)<=.01+1e-12)
       invalid(d+'셀 격자의 교환 비율이 불안정합니다. 균일 격자를 사용하세요.',c);
+    if(levels.length>1 && input.schemaVersion==='4.0') localRates(input.solver,t);
     return {d,uLat:U,tau:t,omega:1/t,dtS:c.speedMs?U*c.lengthM/d/c.speedMs:undefined};
   });
   return c;

@@ -9,6 +9,7 @@ import { loadMonitor } from '../src/simulation/flow/loads.js';
 import { lattice, U } from '../src/simulation/flow/lbm.js';
 import { settings } from '../src/simulation/flow/policy.js';
 import { connect, gpuLattice, NumericError } from '../src/simulation/flow/webgpu.js';
+import { buildReference, checkReference, isReference } from '../src/simulation/flow/reference-cases.js';
 import { compareParts } from './compare-parts.js';
 
 const now=()=>performance.now();
@@ -21,7 +22,7 @@ async function steady(gpu,{grid,config},tick,request,init=create) {
   const fixed=request?.stopT!==undefined;
   if(request)Object.assign(config,schedule(grid.D,u,request.stopT));
   let steps=0;
-  if(request?.schemaVersion==='3.0')config.trackMass=true;
+  if(['3.0','4.0'].includes(request?.schemaVersion))config.trackMass=true;
   if(request)config.checkpoint=()=>tick({d:grid.D,steps,maxSteps:config.maxSteps,angle:grid.angle,checkpoint:true});
   const sim=await init(gpu,grid,config);
   const monitor=loadMonitor(config);
@@ -67,7 +68,7 @@ async function steady(gpu,{grid,config},tick,request,init=create) {
       result.pressure=result.pressures[request.solver.probeRule];
       result.outletResidual=outletResidual(sim,ν);
       result.faceResidual=faceResidual(sim,ν);
-      result.applied={...request.solver,backend:gpu?'webgpu':'cpu',profile:request.profile,stopT:request.stopT};
+      result.applied={...request.solver,schemaVersion:request.schemaVersion,backend:gpu?'webgpu':'cpu',profile:request.profile,stopT:request.stopT};
       result.massBalance=sim.massBalance?.();
       result.relaxation=config.conditions.levels[0];
       result.timeD=steps*u/d;
@@ -253,6 +254,12 @@ export async function runValidation(caseIds,backend='webgpu',tick=async()=>{},op
       const part=caseId==='car'||caseId==='plane';
       if(!['cpu','webgpu'].includes(backend) || ((part||caseId==='agreement') && backend!=='webgpu') || (caseId==='plates'&&backend!=='cpu'))
         throw Error('사례와 장치 조건 불일치');
+      if(isReference(caseId)){
+        const data=checkReference(caseId,buildReference(caseId),options.reference);
+        results.push({caseId,caseVersion:version,schemaVersion:'4.0',requested:{...requested,reference:options.reference},
+          applied:{caseId,backend:'cpu',geometryId:data.reference.geometryId},...data,timing:{totalMs:now()-start}});
+        continue;
+      }
       if(backend==='webgpu'&&!part) gpu=await connect();
       applied={...requested};
       const data=caseId==='agreement'?await agreement(gpu,report):caseId==='dfg'?await cylinder(gpu,report,requested):caseId==='sphere'?await sphere(gpu,report)

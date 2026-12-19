@@ -11,6 +11,7 @@
 | 공력 계산 | [5~7단계 공력 계산과 검증](#8-공력-계산과-검증-설계)에서 최적화·물리 단위·검증기 계약을 정의한다. |
 | 설비 주변 유동 8~20단계 | [정확도 개선 설계](#14-설비-주변-유동-정확도-개선-설계)와 [단계별 계획](flow-detail/README.md#8단계부터-20단계까지의-설계). [검증기·해석기·격자·화면의 구현 결과](flow-detail/results-08-20.md)를 함께 확인한다. |
 | 설비 주변 유동 21~35단계 | [정밀 해석과 표면 검증](#15-설비-주변-유동-정밀-해석과-표면-검증)과 [단계별 개발 계획](flow-detail/README.md#21단계부터-35단계까지의-설계)을 구현했다. [실측과 한계](flow-detail/results-21-35.md)를 참조한다. |
+| 설비 주변 유동 36~55단계 | [벽면 정확도와 WebGPU 성능](#16-설비-주변-유동의-벽면-정확도와-webgpu-성능)과 [단계별 개발 계획](flow-detail/README.md#36단계부터-55단계까지의-설계)을 설계했다. 구현과 검증은 예정 상태다. |
 | 해설 1~7단계 | [3D 화면 아래 알고리즘 해설](#9-알고리즘-해설-화면-설계)과 [분야별 개발 순서](algorithm-guide/README.md)를 구현했다. |
 | 액체 유동 1~10단계 | [세 번째 탭의 공통 계약](#10-액체-유동-개발-설계)과 [8종 용기 및 해석기별 구현·검증 결과](liquid/results.md) |
 | 액체 유동 11~20단계 | [특수 용기 개발 설계](#11-특수-용기-개발-설계), [단계별 계획](liquid/README.md#특수-용기-확장-계획), [구현 차이와 실측](liquid/results-11-20.md) |
@@ -871,3 +872,90 @@ surfaceStudy              sampleVersion, mode, distanceOverD, count, areaD2, com
 [기존 동등성 예산](#144-후보-비교와-구현-완료-조건)을 유지한다. 새 제조해·표본 유효율·성능 기준은 단계별 제안값이다. 본시험 전에 고정하고 다른 버전으로 바꾸면 변경 이유와 이전 결과를 함께 남긴다. 매 단계 코드·시험·설계 차이와 재현 근거를 한 변경 단위로 관리한다. 기능 구현, 수치 목표, 자동 채택 여부는 별개로 기록한다.
 
 기존 WebGL 2 화면과 `start.bat`, 배관·액체 탭, 로컬 실행을 유지한다. 추가 런타임 의존성은 없다. 보고서에는 물리 조건, 장치 등급, 소스 버전과 재현에 필요한 수치만 포함한다. 개인 경로·장치 식별값·인증 정보는 저장하거나 전송하지 않는다.
+
+## 16. 설비 주변 유동의 벽면 정확도와 WebGPU 성능
+
+**36~55단계 개발 계획.** [문제와 알고리즘](simulation-algorithms.md#설비-주변-유동의-벽면-오차와-국소-세분화)과 [단계별 파일·시험 목록](flow-detail/README.md#36단계부터-55단계까지의-설계)을 연결한다. 기준은 `3bb72de`의 [실측과 실패 기록](flow-detail/results-21-35.md)이다. [현재 구현과 실측](flow-detail/results-36-55.md)에 지원 조합과 남은 인수 조건을 기록했다. 기존 배관·액체, 7종 예제, 카메라, WebGL 2 렌더링과 CPU 기본 복구를 유지한다.
+
+### 16.1 사용자 흐름과 의존 관계
+
+상세 자동차 또는 비행기에서 풍향·부품을 선택한다. 기존 정점 미리보기 후 벽면 연구를 요청하면 요청 레벨을 표시하고 메모리 한도를 검사한다. 계산 중에는 적용한 장치·격자와 현재 단계를 표시한다. 완료 후 압력, 부호 차이, 절대 차이를 전환하고 부품을 선택해 면적·오차·결측 사유를 확인한다. 원통과 공개 기준 형상은 별도 검증 화면에서 실행한다.
+
+| 단계 | 책임 경계 | 다음 단계에 넘길 자료 |
+| --- | --- | --- |
+| [36](flow-detail/36-boundary-id.md)~[38](flow-detail/38-wall-links.md) | 기하 교점, 실제 반사, 공통 표본 | 그룹·개별 ID별 링크와 표본 쌍, 유효 마스크 |
+| [39](flow-detail/39-physical-support.md)~[41](flow-detail/41-qr-quality.md) | 같은 장에서 복원만 교체 | 반경·이웃·차수·조건 진단과 제조해 결과 |
+| [42](flow-detail/42-shifted-amr.md)~[44](flow-detail/44-interface-balance.md) | 분포, 충돌, 시간·공간 교환 | 모드별 동등성, 계면 수지, 반사파 대조 |
+| [45](flow-detail/45-sparse-host.md)~[48](flow-detail/48-error-amr.md) | 주소와 소유권, 256·512, 오차 기반 정련 | 자원 예측·실측, 레벨별 면적과 힘, 고정 계획 |
+| [49](flow-detail/49-gpu-stencil.md)~[50](flow-detail/50-async-surface.md) | 이웃 검색, QR, 배치 합산과 읽기 | CPU 전체 대조, 누락·중복 검사와 구간 비용 |
+| [51](flow-detail/51-dfg-retest.md)~[53](flow-detail/53-reference-models.md) | 원통, 다중 격자, 외부 기준 | 동일 시각 원자료, 비교 가능 여부와 제외 사유 |
+| [54](flow-detail/54-device-policy.md)~[55](flow-detail/55-quality-report.md) | 자동 선택, 화면·해설·JSON | 조건별 판정과 장치별 채택 근거 |
+
+번호순으로 구현한다. 42단계에는 검증된 기존 BGK를 사용하고 43단계 후보가 실패해도 44단계 BGK 대조를 진행한다. 45단계 메모리 검증과 46단계 다중 레벨 벽 검증 전에는 512셀을 열지 않는다. 49단계는 CPU 복원 대조군을 유지한다. 고해상도가 거절되면 가능한 64·128과 독립 원통 시험을 진행하고 미실행 조합을 남긴다.
+
+### 16.2 Worker 요청과 결과 형식
+
+현재 `start`와 `validate`를 유지한다. 다음은 15절과 분리한 **연구 형식 4.0**이다. 2.0·3.0의 허용 목록과 생략 시 동작을 그대로 둔다. 새 필드를 기존 버전에 섞거나 알 수 없는 조합·중복 레벨·비유한 수를 보내면 할당 전에 거절한다. DFG 사례 1.0과 허용값 2.0은 그대로 둔다.
+
+~~~text
+start.schemaVersion = "4.0"
+start.study         levels, support, radiusOverD, frame, regularization, refinement,
+                    wallBackend, audit, exportPairs, collision, lambda, planD, wakeD, normalized
+validate.options    schemaVersion, solver, profile, gridList, repeats, stopT
+report              schemaVersion, modelId, angle, jobId, planEpoch, steps, status, diagnostics
+diagnostics         requested, applied, planHistory, rows, surfaceStudy, timing, allocation
+rows[]              d, steps, timeD, stable, window, Cd, Cl, interfaceBalance, levelAreas,
+                    hitsById, fallbackById, invalidByReason, byPart, coverage, mae, bias, p95,
+                    deltaCd, deltaCl, vertexPass, wallStatus, loadStatus, reason
+surfaceStudy        fromD, toD, sampleVersion, commonAreaD2, coverage, byPart, mae,
+                    bias, p95, status, reason, quality, gpu, samples?, pairs?
+pairs[]             id, partId, side, areaD2, coarse, fine, deltaCp
+pairs[].coarse/fine d, cp, valid, reason, order, radiusOverD, gain, fallbackRate
+~~~
+
+- **선택값.** `levels`는 비교할 최고 d의 오름차순 목록이다. 기본 연구는 [64,128]이다. 내부 부모는 16부터 2배씩 만든다. 기존 `maxD`를 함께 주면 마지막 값과 같아야 한다. `surfaceMode=wall`에서 `support=cells|physical`, `frame=isotropic|curvature`, `regularization=0|1e-8`을 허용한다. 기본은 cells·isotropic·0이다. physical은 양의 `radiusOverD`가 필요하다.
+- **배치와 실행.** `refinement=geometry|error`의 기본은 geometry다. error는 이전 두 격자의 같은 입력을 요구한다. `wallBackend=cpu|hybrid|gpu`의 기본은 cpu이며 표면 후처리만 지정한다. `audit=full|sample`은 각각 전체 대조와 표시용 표본 검사다. 검증은 full을 요구한다. `exportPairs`는 기본 false이고 재판정 자료를 만들 때만 true로 설정한다.
+- **호환성.** 3.0 국소 계산은 raw BGK, 타일과 자동 상한은 128, 256은 고정 단일 영역에서만 요청할 수 있다. 4.0은 raw BGK·TRT·MRT와 shifted BGK·TRT를 지원한다. shifted와 이중 읽기의 조합을 거절한다. 타일 벽면의 상한은 256셀이다. wakeD 256·512는 벽 128셀에서만 지원한다. 오차 정련은 두 개 이상의 타일 격자를 요구하며 후류 전용 정련과 함께 요청할 수 없다. 3.0에서 거절하던 조합을 묵시적으로 열지 않는다. 원통 0.01도 새 버전의 연구 조건으로 한정한다.
+- **저장.** 표본과 격자장은 Worker가 소유한다. 화면에는 정점별 표시값과 유효 비트, 선택 부품 요약을 전달한다. 원자료 내보내기를 선택하면 마지막 격자의 표본과 직전 격자와의 대응 쌍을 JSON에 포함한다. 전체 격자 계열은 별도 벤치마크에서 독립 실행한다. 전체 대조와 원자료 저장을 분리한다. 표본이 없는 과거 결과를 읽을 때 재구성할 수 없는 필드는 null과 사유를 사용한다.
+
+### 16.3 실행과 중단
+
+~~~mermaid
+flowchart TD
+    A[입력과 버전 검사] --> B[형상과 자원 사전 검사]
+    B -->|허용| C[격자 계산과 시간 안정성 검사]
+    C --> D[소유 레벨별 벽면 복원]
+    D --> E[공통 표본과 하중 비교]
+    E -->|예비 해에서 한 번| F[계획 고정과 세대 변경]
+    F --> B
+    E -->|본시험| G[판정과 근거 저장]
+    B -->|한도 초과| H{고정 검증인가}
+    H -->|예| I[비교 불가 기록]
+    H -->|아니오| J[검증된 경로로 재시작]
+    J --> B
+~~~
+
+모델·풍향·부품 변경은 새 jobId를 만든다. 같은 요청의 재배치와 복구에서는 planEpoch를 올리고 시간창·하중·표면 주소·캐시를 비운다. 시도한 조합을 재시도하지 않는다. 일반 실행은 승인된 이전 경로 또는 CPU 기본으로 초기화하며 실제 적용값과 사유를 표시한다. 고정 시험에서 사양을 바꾸지 않는다. 예산 거절·장치 손실은 비교 불가, 발산·필수 계산의 오류는 실패, 사용자 중단은 cancelled로 구분한다.
+
+전송 완료마다 작업·세대·스텝과 배치를 대조한다. 늦은 결과는 폐기하고 매핑·버퍼를 정리한다. 취소한 작업의 완료 행은 보존하고 새 실행의 집계와 분리한다. 탭 숨김 동안 물리 시간을 중복 전진시키지 않는다. 숨김이나 복구가 개입한 성능 쌍은 원인을 남기고 다시 측정한다.
+
+### 16.4 판정 계약
+
+| 판정 | 필요한 증거와 기준 |
+| --- | --- |
+| 구현 일치 | 같은 물리 모델에는 [14.4절](#144-후보-비교와-구현-완료-조건)의 동등성 예산을 유지한다. 같은 입력의 벽면 GPU·CPU 최대 Cp 차이는 10⁻⁴ 이하여야 한다. |
+| 표면 | 양쪽이 같은 형상·시각·표본·물리 조건에서 안정해야 한다. 공통 노출 면적 대비 공통 유효 면적이 전체 95%, 필수 부품별 90% 이상일 때 벽면 MAE ≤0.01로 판정한다. 중간 개발 목표 0.02는 최종 통과에 쓰지 않는다. |
+| 정점과 하중 | 기존 정점 MAE ≤0.01과 abs(ΔCd) ≤ max(0.001, 0.01 abs(Cd세밀)), abs(ΔCl) ≤0.0005를 따로 보존한다. 거리 표본과 부품 유무 비교는 진단용이다. |
+| 원통 | [51단계](flow-detail/51-dfg-retest.md)의 시간창과 등급별 기준을 재적용한다. rows, suiteStatus, finestStatus와 gridSeries를 구분하고 기존 최상위 status 의미를 유지한다. |
+| 공간 추세 | [52단계](flow-detail/52-wall-series.md)의 동일 표본·세 레벨·세 반복을 요구한다. 최세밀 쌍만 통과해도 이전 실패는 보존한다. |
+| 공학 실험 | [53단계](flow-detail/53-reference-models.md)의 공개 자료와 형상·유동 조건·하중 정의가 맞을 때만 판정한다. 미지원 조건은 연구용으로 표시한다. |
+| 성능 | [54단계](flow-detail/54-device-policy.md)의 동등한 전체 실행이 필요하다. 128셀 자동차 45° 단일 영역에서 풀이 13초, 표면 3초, 합 16초 이하는 1차 개발 목표다. 장기 목표는 8초·1.5초·9.5초다. 전체 앱 시간과 별도 보고한다. |
+
+비교 키에 모델 버전·부품·풍향·Re·Ulat·초기화·기준 면적·계산 방식·관측 시각과 표본 버전을 넣는다. 격자 연구에서는 계획 규칙을 고정하고 실제 레벨별 배치는 각각 저장한다. 알고리즘 교체 시험에서는 바꾼 변수 하나를 명시한다. Worker와 `scripts/compare-parts.js`가 동일한 안정성 및 면적 판정 함수를 사용한다. 분모 누락·표본 불일치·면적 부족은 비교 불가다. 미수렴한 실행 자체의 실패는 그대로 보존한다.
+
+### 16.5 검증과 산출물
+
+1. 각 단계 문서의 대상 Node 시험에서 의도한 실패를 확인한 뒤 구현한다. 같은 시험과 `npm test`, `npm run build`를 실행한다. `npm run preview`로 배포본을 띄우고 단계별 Chrome 시험을 수행한다. 통합 검사는 `node scripts/check-flow-browser.mjs`와 `node scripts/check-wall-browser.mjs`를 실행한다.
+2. 같은 조건의 수치 검증은 세 번, 성능 검증은 예열 한 쌍을 제외하고 순서를 교차한 다섯 쌍으로 한다. 사용한 소스 버전·장치 등급·브라우저·적용 옵션·단위·원자료와 실패 사례를 보존한다. 화면, 해설, 내보내기에 표시된 값을 반올림 전 수치로 재판정한다.
+3. [실측 문서](flow-detail/results-36-55.md)에 실행 범위와 재현 명령을, 같은 폴더의 `surfaces-36-55.json`, `windows-36-55.json`, `timing-36-55.json`에 표면·원통·성능 기록을 분리한다. 원시 표본 대용량 자료는 로컬 내보내기로 두고 저장소에는 재판정용 소형 표본과 집계를 둔다. 개인 경로와 장치 고유 식별값은 제외한다.
+4. 구현·검증 기록과 단계 문서를 함께 검토한다. 수치 미달, 자동 채택 보류와 미실행을 명시한다. 통과한 기능과 시험만 진행표에 반영한다. 공개 자료의 사용 조건을 확인하고 추가 런타임 의존성이나 외부 업로드 없이 로컬 실행을 유지한다.

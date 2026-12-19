@@ -88,11 +88,15 @@ export function projectProgress({ pipe, flow:f, draft, liquid }) {
     if (f.preview) completed.push('FPreview');
     if (final) completed.push('FLoop','FInspect','FStop');
     if (local && !ramp) (final ? completed : active).push('FSync');
+    const wall=f.surfaceStudy?.mode==='wall'?f.surfaceStudy:null;
+    const verdict={pass:'통과',fail:'미달',incomparable:'비교 불가'};
     const detail = [f.surfaceStudy && (f.surfaceStudy.mode==='wall'?'벽면':'공통 거리')+' 유효 '+f.surfaceStudy.valid+'/'+f.surfaceStudy.count,
+      wall&&verdict[wall.status]&&'벽면 '+verdict[wall.status],
+      Number.isFinite(wall?.mae)&&'MAE '+wall.mae.toFixed(5),wall?.reason,f.rejection,
       f.steps+' / '+f.maxSteps+'회',Number.isFinite(f.residual) && '잔차 '+f.residual.toExponential(2),
       f.appliedConditions && 'Re '+ +f.appliedConditions.reD.toPrecision(5)].filter(Boolean).join(' · ');
     flow = path('flow',active,completed,local ? [] : ['FSync'],
-      final ? f.stage === 'limit' ? '한도 도달 · 미수렴' : '수렴 완료' : ramp ? '초기 가속' : '반복 계산 중',detail);
+      f.rejection?'후속 격자 비교 불가':final ? f.stage === 'limit' ? '한도 도달 · 미수렴' : '수렴 완료' : ramp ? '초기 가속' : '반복 계산 중',detail);
   }
   return [flow,devicePath];
 }

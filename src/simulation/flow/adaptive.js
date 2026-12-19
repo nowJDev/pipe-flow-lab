@@ -3,24 +3,54 @@ import { U } from './lbm.js';
 import { levelsAt } from './blocks.js';
 import { interpolate } from './sample.js';
 
+function wallOptions(job) {
+  const {study,maxD,population}=job;
+  if(job.requestedGrid!=='local'||!study||typeof study!=='object'||Array.isArray(study)||job.surfaceMode!=='wall')
+    throw RangeError('벽면 연구 요청이 필요합니다.');
+  const defaults={levels:maxD===128?[64,128]:[maxD],support:'cells',radiusOverD:undefined,
+    frame:'isotropic',regularization:0,refinement:'geometry',wallBackend:'cpu',audit:'full',
+    exportPairs:false,collision:'bgk',lambda:3/16,planD:128,wakeD:0,normalized:false};
+  const o={...defaults,...study};
+  if(Object.keys(study).some(k=>!Object.hasOwn(defaults,k))||!Array.isArray(o.levels)||!o.levels.length||
+    o.levels.some((d,i)=>![32,64,128,256].includes(d)||d<=o.levels[i-1])||o.levels.at(-1)!==maxD||
+    !['cells','physical'].includes(o.support)||!['isotropic','curvature'].includes(o.frame)||
+    (o.support==='physical'?!(Number.isFinite(o.radiusOverD)&&o.radiusOverD>0&&o.radiusOverD*maxD<=8):o.radiusOverD!==undefined)||
+    ![0,1e-8].includes(o.regularization)||!['geometry','error'].includes(o.refinement)||
+    o.refinement==='error'&&(o.wakeD||job.blockMode!=='tiles'||o.levels.length<2||o.levels[1]>128)||
+    !['cpu','hybrid','gpu'].includes(o.wallBackend)||!['full','sample'].includes(o.audit)||
+    !['bgk','trt','mrt'].includes(o.collision)||population==='shifted'&&(o.collision==='mrt'||job.doubleRead)||
+    ![3/16,.25].includes(o.lambda)||![128,256,512].includes(o.planD)||
+    ![0,256,512].includes(o.wakeD)||(o.wakeD!==0&&(maxD!==128||job.blockMode!=='tiles'))||
+    typeof o.exportPairs!=='boolean'||typeof o.normalized!=='boolean'||(job.benchmarkSteps&&o.audit!=='full'))
+    throw RangeError('벽면 연구 조건 또는 격자 단계가 올바르지 않습니다.');
+  return o;
+}
+
 export function runOptions(job){
   const {surfaceMode='vertex',population='raw',distancesOverD,blockMode='box',dispatch='direct',
     workgroupSize=128,doubleRead=false,reduceFlux=false,layout='direction',benchmarkSteps}=job;
   const local=job.requestedGrid==='local';
   const opts={population,surfaceMode,distancesOverD,blockMode,dispatch,workgroupSize,doubleRead,reduceFlux,layout,benchmarkSteps};
-  if(!['2.0','3.0'].includes(job.schemaVersion??'2.0')||
-    job.schemaVersion!=='3.0'&&Object.keys(opts).some(k=>job[k]!==undefined)||
-    !['raw','shifted'].includes(population)||local&&population==='shifted'||
+  const research=job.schemaVersion==='4.0';
+  if(research) opts.study=wallOptions(job);
+  if(!['2.0','3.0','4.0'].includes(job.schemaVersion??'2.0')||
+    !research&&job.study!==undefined||!research&&job.schemaVersion!=='3.0'&&Object.keys(opts).some(k=>job[k]!==undefined)||
+    !['raw','shifted'].includes(population)||local&&!research&&population==='shifted'||
     !['vertex','offset','wall'].includes(surfaceMode)||surfaceMode!=='vertex'&&job.requestedGeometry!=='detail'||
     surfaceMode==='offset'&&(!Array.isArray(distancesOverD)||!distancesOverD.length||
       distancesOverD.length>16||new Set(distancesOverD).size!==distancesOverD.length||distancesOverD.some(x=>!Number.isFinite(x)||x<=0))||
-    !['box','tiles'].includes(blockMode)||blockMode==='tiles'&&(!local||job.maxD>128)||
+    !['box','tiles'].includes(blockMode)||blockMode==='tiles'&&(!local||(!research&&job.maxD>128))||
     !['direct','indirect'].includes(dispatch)||dispatch==='indirect'&&blockMode!=='tiles'||
     !['direction','block'].includes(layout)||layout==='block'&&blockMode!=='tiles'||
     benchmarkSteps!==undefined&&(!local||![32,2128].includes(benchmarkSteps))||
     ![64,128,256].includes(workgroupSize)||typeof doubleRead!=='boolean'||typeof reduceFlux!=='boolean')
     throw new RangeError('격자·분포·표면 조건이 올바르지 않습니다.');
   return opts;
+}
+
+// 바깥 스텝 한 번의 최세밀 격자 갱신 횟수는 d/16이다.
+export function stepBatch(d,doubleRead) {
+  return d>128?Math.max(1,Math.floor(2048/d)):doubleRead?32:16;
 }
 
 export const comparisonStep=2128;
@@ -147,12 +177,14 @@ export function pressureRefinement(grid,previous,record,limit=32){
     const missing=j===undefined||!a.valid[j]||!b.valid[i];
     const delta=missing?0:Math.abs(b.values[i]-a.values[j]);
     const thin=(grid.boundary.hitsById[p.partId]??0)<5;
-    const fallback=grid.boundary.fallbackByPart?.[p.partId]??0;
+    const rate=b.fallbackRate?.[i];
+    const fallback=Number.isFinite(rate)?rate:(grid.boundary.fallbackById?.[p.partId]??0)/
+      Math.max(1,grid.boundary.hitsById[p.partId]??0);
     if(!thin&&!missing&&!fallback&&delta<=.01)continue;
     const point=p.pointD.map((v,k)=>v+12*p.normal[k]/d);
     const tile=grid.basis.local(...point).map(v=>8*Math.floor(v*d/8));
     const key=tile.join(',');
-    const score=(missing?4:0)+(thin?2:0)+(fallback?1:0)+Math.min(1,delta);
+    const score=(missing?4:0)+(thin?2:0)+fallback+Math.min(1,delta);
     const item=candidates.get(key);
     if(!item||score>item.score)candidates.set(key,{key,tile,score});
   }

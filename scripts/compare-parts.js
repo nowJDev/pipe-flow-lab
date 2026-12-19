@@ -63,7 +63,7 @@ async function run(gpu,id,angle,maxD,parts,centers,tick,study) {
     }
     const geometry=modelGeometry(id,parts);
     const {Cp,surfaceValid}=surface(sim,geometry);
-    const {record,summary}=await surfaceStudy(sim,geometry,{...study,steps:2128,gpu});
+    const {record,summary}=await surfaceStudy(sim,geometry,{...study,steps:2128,gpu,stable:loads?.state==='stable'});
     return {first,loads,record,pressureGpu:summary.gpu,links:b.counts,cp:Cp.map((v,i)=>surfaceValid[i]?v:NaN),
       wake:centers.flatMap(c=>[.1,.25].map(d=>downstream(sim.levels??[sim],c,d)))};
   } finally { sim.dispose(); }
@@ -92,6 +92,8 @@ export async function compareDepths(id,angle,depths,solve,accessory=id==='car'?'
       continue;
     }
     const stable=[a,b].every(v=>v.loads.state==='stable');
+    if(a.record) a.record={...a.record,stable};
+    if(b.record) b.record={...b.record,stable};
     const delta=Object.fromEntries(['Cd','Cl','Cm'].map(k=>[k,a.loads.coefficients[k]-b.loads.coefficients[k]]));
     rows.push({stable,delta,id,angle,depth,first:[a.first,b.first],links:a.links[accessory],
       surface:a.record && compareSurfaces(b.record,a.record,{paired:true}),

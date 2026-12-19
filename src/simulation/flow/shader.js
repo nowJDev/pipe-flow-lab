@@ -13,7 +13,7 @@ function collisionSource(rates,shifted) {
     `(.5*p.omega*(d${i}+d${opposite[i]})+.5*${rates.odd}f*(d${i}-d${opposite[i]}))`};
 }
 
-export function flowShader(rates,extended=false,face=false,{population,workgroupSize=128,wallRule,block}={}) {
+export function flowShader(rates,extended=false,face=false,{population,workgroupSize=128,wallRule,block,deltaField}={}) {
   const conservative=wallRule==='conservative';
   const shifted=population==='shifted';
   const collision=collisionSource(rates,shifted);
@@ -71,7 +71,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
    atomicOr(&fault,2u); return;
  }
  let h=vec4f(r,v);
- field[k]=h;
+ field[k]=${deltaField?'vec4f(dr,v)':'h'};
  let x=k%p.nx;
  let edge=p.localGrid==0u && (x==1u || x==p.nx-2u);
  let b=select(k+1u,k-1u,x==1u);
@@ -82,7 +82,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
      hb.y=p.inflow*6.*y*(1.-y);
      ${face?'hb.y=2.*hb.y-v.x;':''}
    }
-   field[b]=hb;
+   field[b]=${deltaField?'vec4f(select(0.,dr,x==1u),hb.yzw)':'hb'};
  }
  let baseEq=${shifted?'':'1.'}-1.5*dot(u,u);
  ${collision.prefix}

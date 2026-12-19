@@ -7,6 +7,8 @@ const $=id=>document.getElementById(id);
 const value=x=>Number.isFinite(x)?fmt(x):'—';
 const labels={pass:'통과',fail:'실패',incomparable:'비교 불가',cancelled:'중단'};
 const descriptions={
+  ahmed25:'25° 경사 차체 · 형상 및 탐침 검사 · 실험 조건은 별도 검증합니다.',
+  naca0012:'대칭 익형 단면 · 두께와 좌표 검사 · 실제 양력은 별도 검증합니다.',
   fields:'8셀 · 100회 · 밀도와 유속 보존, 정지 벽 합력',
   plates:'12행 · 벽 위치 0.25 / 0.5 / 0.75셀 · CPU 단면 시험',
   agreement:'구체·자동차·비행기 · 기존 외피 8셀 · 1,600회 · 기준 CPU, 실측 WebGPU',
@@ -38,8 +40,9 @@ export function validationPanel(run,stop,observe) {
   function change() {
     if(running) stop();
     const id=cases.value,parts=['car','plane'].includes(id);
-    engine.disabled=parts||id==='plates'||id==='agreement';
-    if(engine.disabled) engine.value=id==='plates'?'cpu':'webgpu';
+    const reference=['ahmed25','naca0012'].includes(id);
+    engine.disabled=reference||parts||id==='plates'||id==='agreement';
+    if(engine.disabled) engine.value=reference||id==='plates'?'cpu':'webgpu';
     setDfgControls(id==='dfg',engine.value==='webgpu');
     $('case-note').textContent=descriptions[id]+(parts?' · Re 30 · 270°와 45° · 16~128셀 · 수 분 소요':'');
     state.textContent='';
@@ -99,6 +102,10 @@ export function validationPanel(run,stop,observe) {
       r.applied?.backend,r.caseVersion?'v'+r.caseVersion:'',r.timing?fmt(r.timing.totalMs/1000)+' s':''].filter(Boolean).join(' · ');
     notify(r.status==='cancelled'?'cancel':'validationResult',r);
     if(r.suiteStatus&&r.rows?.length)return showDfg(r);
+    if(r.geometryStatus) {
+      note('형상 '+labels[r.geometryStatus]+' · 물리 판정 '+labels[r.physicalStatus]+' · '+(r.reason??''));
+      if(r.source)note('기준 자료 '+(r.source.url??r.source));
+    }
     if(!r.metrics?.length) return;
     table(['항목','단위','기준','실측','오차','허용','판정'],r.metrics.map(m=>{
       const error=x=>m.errorKind==='relative'&&Number.isFinite(x)?fmt(x*100)+'%':value(x);

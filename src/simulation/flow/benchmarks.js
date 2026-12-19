@@ -55,7 +55,7 @@ export function buildCase(id,d,solver={}) {
 
 export function dfgConfig(d,solver={}) {
   const id='dfg',uLat=solver.uLat??.04;
-  if(![.02,.04].includes(uLat)) throw Error('DFG 격자 속도 불일치');
+  if(![.01,.02,.04].includes(uLat)) throw Error('DFG 격자 속도 불일치');
   // z 한 셀의 폭이 D/d이므로 A/D²=1/d를 적용하면 단위 폭 계수를 얻는다.
   const conditions=resolveConditions({requestLoads:true,areaOverD2:1/d,momentLengthOverD:1,originD:[2,2,0]},[d]);
   Object.assign(conditions,{mode:'benchmark',caseId:id,caseVersion:version,reD:20,uLat,

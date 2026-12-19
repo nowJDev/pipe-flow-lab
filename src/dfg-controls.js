@@ -7,7 +7,7 @@ export function dfgOptions(gpu){
     wallRule:val('wall'),inletRule:val('inlet'),probeRule:val('probe'),uLat:Number(val('speed'))};
   const extended=val('population')==='shifted'||val('force')==='centered'||val('wall')==='conservative';
   if(extended)Object.assign(solver,{population:val('population'),forceMode:val('force')});
-  return {schemaVersion:extended?'3.0':'2.0',solver,profile:val('profile'),gridList:val('grids').split(',').map(Number),
+  return {schemaVersion:solver.uLat===.01?'4.0':extended?'3.0':'2.0',solver,profile:val('profile'),gridList:val('grids').split(',').map(Number),
     repeats:Number(val('repeat')),stopT:val('time')==='auto'?undefined:Number(val('time'))};
 }
 
@@ -16,6 +16,8 @@ export function setDfgControls(active,gpu){
   panel.hidden=!active;
   if(!active)return;
   const two=val('lattice')==='D2Q9',target=val('profile')==='target';
+  $('speed').options[2].disabled=val('profile')==='legacy';
+  if($('speed').selectedOptions[0].disabled)$('speed').value='0.02';
   const shifted=val('population')==='shifted';
   $('collision').querySelector('option:last-child').disabled=two||shifted;
   if((two||shifted)&&val('collision')==='MRT')$('collision').value='TRT';
@@ -40,6 +42,25 @@ export function setDfgControls(active,gpu){
 export function gridSummary(info){
   if(!info)return '';
   const text=[];
+  const label={pass:'통과',fail:'미달',incomparable:'비교 불가'};
+  if(info.wakeD>info.maxD)text.push('벽 '+info.maxD+'셀 · 후류 '+info.wakeD+'셀');
+  if(info.rows){
+    const metric=x=>Number.isFinite(x)?x.toFixed(5):'—';
+    for(const row of info.rows) {
+      text.push([row.d+'셀',row.stable==null?'':row.stable?'시간 안정':'미수렴',
+        row.wallStatus&&'벽면 '+label[row.wallStatus],row.mae!=null?'MAE '+metric(row.mae):'',
+        row.loadStatus?'하중 '+label[row.loadStatus]:'',row.Cd!=null?'Cd '+metric(row.Cd)+' · Cl '+metric(row.Cl):'',
+        row.reason].filter(Boolean).join(' · '));
+      if(row.levelAreas)text.push('벽 소유 격자별 유효/노출 면적  '+row.levelAreas.map(r=>
+        r.d+'셀 '+r.valid.toFixed(4)+'/'+r.area.toFixed(4)+' D²').join(' · '));
+    }
+    text.push('벽면 목표 ≤ 0.01 · 전체 면적 ≥ 95% · 부품별 ≥ 90% · 공학 실험 미검증');
+  }
+  const plan=info.refinementPlan;
+  if(plan)text.push(plan.maxD+'셀 계획 · '+plan.reason+' · 선택 '+plan.selected+'/'+plan.candidates);
+  if(info.surfaceMs!=null)text.push('표면 처리 '+Math.round(info.surfaceMs)+' ms');
+  if(info.interfaceBalance?.length)text.push('계면 질량 불일치 누적 절댓값 (보정 후)  '+
+    info.interfaceBalance.map(v=>v.parentD+'→'+v.childD+' '+v.absolute[2].toExponential(2)).join(' · '));
   if(info.planHistory?.length)text.push('검사 이력  '+info.planHistory.map(p=>p.d+'셀'+
     (p.missing?.length?' (누락 '+p.missing.join(', ')+')':p.low?.length?' (저표본)':'')).join(' → '));
   const extra=info.pressureRefinement;
@@ -74,6 +95,7 @@ export function gridSummary(info){
       'Cp 평균 절대 차이 '+f(s.mae)+' · 편향 '+f(s.bias)+' · 95백분위 '+f(s.p95));
     if(s.reason)text.push(s.reason);
     if(s.gpu)text.push('벽면 계산 '+(s.gpu.used?'WebGPU · CPU 최대 차이 '+(s.gpu.maxCpError?.toExponential(2)??'—'):'CPU '+(s.gpu.reason??'')));
+    if(s.gpu?.reductionReason)text.push(s.gpu.reductionReason);
     if(s.mode==='offset')text.push('모든 거리에 공통인 표본  '+(s.perDistance??[]).map(x=>
       x.distanceOverD+'D '+f(x.strict?.mae)+' ('+(x.strict?.commonCount??0)+'개)').join(' · '));
     const gaps=Object.entries(s.byPart).filter(([,p])=>!p.valid||p.valid<p.count||p.coverage<.9);
