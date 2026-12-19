@@ -17,6 +17,10 @@ if errorlevel 1 goto missing_node
 if not exist "node_modules\.bin\vite.cmd" goto install
 if not exist "node_modules\three\package.json" goto install
 if not exist "node_modules\three-mesh-bvh\package.json" goto install
+if not exist "node_modules\@mermaid-js\mermaid-base\package.json" goto install
+if not exist "node_modules\@mermaid-js\diagram-flowchart\package.json" goto install
+if not exist "node_modules\katex\package.json" goto install
+if not exist "node_modules\chart.js\package.json" goto install
 goto launch
 
 :install

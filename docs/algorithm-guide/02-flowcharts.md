@@ -83,7 +83,11 @@ flowchart TD
 
 ## 구현과 시험
 
-- [ ] `test/guide-diagrams.test.js`에서 세 소스의 노드 ID, 전이, 제목과 텍스트 대체 설명, 렌더링 실패와 늦은 응답을 시험한다. `node --test test/guide-diagrams.test.js`로 실패를 먼저 확인한다.
-- [ ] 이 문서의 세 Mermaid 블록을 순서대로 `guide/diagrams/pipe.mmd`, `flow.mmd`, `device.mmd`에 옮기고 줄바꿈 정규화 후 동일성을 검사한다. `guide/diagrams.js`의 `renderDiagram(host, key, generation)`이 고정 소스만 읽는다. [Mermaid 렌더링 API](https://mermaid.js.org/config/usage.html)를 지연 로드하고 `startOnLoad: false`, `securityLevel: 'strict'`로 한 번 초기화한다.
-- [ ] 렌더링마다 탭·도식·세대별 고유 ID를 주고 이전 요청은 폐기한다. 노드 접근은 [클래스 지정](https://mermaid.js.org/syntax/flowchart.html)을 이용한다. 구현 시 원본에서 추출한 허용 ID마다 `class PFull step-PFull` 같은 선언을 렌더링 직전에 붙인다. 생성된 내부 ID나 한국어 문구에 의존하지 않는다. 사용자 입력과 오류 문구는 별도 텍스트로만 삽입한다.
-- [ ] 세 도식을 Chrome에서 렌더링해 한글·화살표·분기를 확인한다. 스크립트를 차단해도 같은 순서의 HTML 목록이 남아야 한다. 작은 화면에서는 글자 크기를 지나치게 줄이지 말고 도식 영역만 이동시킨다. [공통 검사](README.md#공통-구현-규칙)를 마친다.
+- [x] `test/guide-diagrams.test.js`에서 세 소스의 노드 ID, 전이, 제목과 텍스트 대체 설명, 렌더링 실패와 늦은 응답을 시험한다. `node --test test/guide-diagrams.test.js`로 실패를 먼저 확인한다.
+- [x] 이 문서의 세 Mermaid 블록을 순서대로 `guide/diagrams/pipe.mmd`, `flow.mmd`, `device.mmd`에 옮기고 줄바꿈 정규화 후 동일성을 검사한다. `guide/diagrams.js`의 `renderDiagram(host, key, current, redraw)`이 고정 소스만 읽는다. [Mermaid 렌더링 API](https://mermaid.js.org/config/usage.html)를 지연 로드하고 `startOnLoad: false`, `securityLevel: 'strict'`로 한 번 초기화한다.
+- [x] 렌더링마다 탭·도식·세대별 고유 ID를 주고 이전 요청은 폐기한다. 노드 접근은 [클래스 지정](https://mermaid.js.org/syntax/flowchart.html)을 이용한다. 구현 시 원본에서 추출한 허용 ID마다 `class PFull step-PFull` 같은 선언을 렌더링 직전에 붙인다. 생성된 내부 ID나 한국어 문구에 의존하지 않는다. 사용자 입력과 오류 문구는 별도 텍스트로만 삽입한다.
+- [x] 세 도식을 Chrome에서 렌더링해 한글·화살표·분기를 확인한다. 스크립트를 차단해도 같은 순서의 HTML 목록이 남아야 한다. 작은 화면에서는 글자 크기를 지나치게 줄이지 말고 도식 영역만 이동시킨다. [공통 검사](README.md#공통-구현-규칙)를 마친다.
+
+## 구현 확인
+
+세 원본과 문서가 일치한다. Chrome에서 한글과 분기, 강조 노드를 확인했다. 스크립트를 차단해도 배관 9단계가 목록에 남았다. `현재 단계 보기`로 도식 내부의 강조 지점에 이동한다.

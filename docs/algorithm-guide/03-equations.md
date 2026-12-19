@@ -55,6 +55,10 @@ $$
 
 ## 개발 및 검증 순서
 
-- [ ] `test/guide-equations.test.js`에서 모드별 식 ID, 기호·단위 누락, 잘못된 식의 격리를 검사한다. `node --test test/guide-equations.test.js`로 모듈 부재를 확인한다.
-- [ ] `guide/equations.js`의 `equationsFor(tab, mode)`가 식 ID·질문·고정 TeX·평문·변수 배열을 반환한다. [KaTeX 옵션](https://katex.org/docs/options.html)에서 `trust: false`와 `throwOnError: true`를 사용하고 각 식의 오류를 개별 처리한다. 수식과 로컬 CSS·폰트는 해설을 열 때 불러온다. 긴 식은 등호 단위로 나눈다.
-- [ ] 모든 식을 파싱하고 단위와 축을 검사한다. Chrome에서 실패한 식의 평문, 폰트 로딩 실패 시 읽기, 200% 확대, 키보드 이동을 확인한다. [공통 검사](README.md#공통-구현-규칙)를 마친다.
+- [x] `test/guide-equations.test.js`에서 모드별 식 ID, 기호·단위 누락, 잘못된 식의 격리를 검사한다. `node --test test/guide-equations.test.js`로 모듈 부재를 확인한다.
+- [x] `guide/equations.js`의 `equationsFor(tab, mode)`가 식 ID·질문·고정 TeX·평문·변수 배열을 반환한다. [KaTeX 옵션](https://katex.org/docs/options.html)에서 `trust: false`와 `throwOnError: true`를 사용하고 각 식의 오류를 개별 처리한다. 수식과 로컬 CSS·폰트는 해설을 열 때 불러온다. 긴 식은 등호 단위로 나눈다.
+- [x] 모든 식을 파싱하고 단위와 축을 검사한다. Chrome에서 실패한 식의 평문, 폰트 로딩 실패 시 읽기, 200% 확대, 키보드 이동을 확인한다. [공통 검사](README.md#공통-구현-규칙)를 마친다.
+
+## 구현 확인
+
+전체·국소와 유동 수식 여섯 개의 변환을 시험했다. Chrome에서 수식 스크립트 및 폰트를 각각 차단했을 때도 평문이 열렸다. 1440×980의 200% 확대와 같은 720×490 CSS 픽셀에서도 문서 가로 넘침이 없었다.

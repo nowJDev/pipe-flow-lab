@@ -32,6 +32,10 @@
 
 ## 개발 및 검증 순서
 
-- [ ] `test/guide-progress.test.js`에서 `start → selected → running → limit`, GPU 오류 뒤 이전 작업의 수렴, 배관 재클릭 뒤 늦은 완료, 필드 복귀, 검증 취소를 재현한다. `node --test test/guide-progress.test.js`에서 누락된 상태 변환을 확인한다.
-- [ ] `guide/progress.js`와 `guide/diagrams.js`를 연결한다. `src/main.js`의 기존 유효성 검사 뒤에만 관측 지점을 둔다. 추가 Worker 메시지 없이 표시한 경로와 도식 ID가 일치하는지 검사한다.
-- [ ] Chrome에서 계산 중 스크롤, 숨김·복귀, CPU 지정, GPU 복구, 미수렴·오류·검증 중단을 확인한다. 동일한 도식에 진행 이벤트 100개를 보내도 Mermaid 렌더 횟수가 늘지 않아야 한다. [공통 검사](README.md#공통-구현-규칙)를 마친다.
+- [x] `test/guide-progress.test.js`에서 `start → selected → running → limit`, GPU 오류 뒤 이전 작업의 수렴, 배관 재클릭 뒤 늦은 완료, 필드 복귀, 검증 취소를 재현한다. `node --test test/guide-progress.test.js`에서 누락된 상태 변환을 확인한다.
+- [x] `guide/progress.js`와 `guide/diagrams.js`를 연결한다. `src/main.js`의 기존 유효성 검사 뒤에만 관측 지점을 둔다. 추가 Worker 메시지 없이 표시한 경로와 도식 ID가 일치하는지 검사한다.
+- [x] Chrome에서 계산 중 스크롤, 숨김·복귀, CPU 지정, GPU 복구, 미수렴·오류·검증 중단을 확인한다. 동일한 도식에 진행 이벤트 100개를 보내도 Mermaid 렌더 횟수가 늘지 않아야 한다. [공통 검사](README.md#공통-구현-규칙)를 마친다.
+
+## 구현 확인
+
+Chrome에서 배관의 완료와 수동 일시정지, CPU와 WebGPU 수렴을 확인했다. 시험 이벤트로 진행 100회 동안 같은 SVG가 유지되는지, 복구와 조건 거부·실패 및 한도 도달이 구분되는지 확인했다.

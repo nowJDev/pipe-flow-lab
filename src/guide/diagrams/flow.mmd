@@ -1,0 +1,20 @@
+flowchart TD
+    accTitle: 유동 해석과 종료 조건
+    accDescr: 모델과 운전 조건을 검사하고 선택한 격자에서 분포를 반복 갱신한다. 반복 한도에 이른 미리보기와 수렴 결과를 구분한다.
+    FInput["형상과 풍향 선택"] --> FCheck{"운전 조건 유효"}
+    FCheck -->|아니요| FReject["입력과 제한 사유 표시"]
+    FCheck -->|예| FPlan["장치와 격자 준비 및 실제 레벨 재검사"]
+    FPlan -->|범위 초과| FReject
+    FPlan -->|준비 완료| FRamp["정지 상태부터 점진적 가속"]
+    FRamp --> FLoop["분포 이동과 벽 반사 및 BGK 충돌"]
+    FLoop -->|국소 격자| FSync["하위 스텝과 격자 경계 교환"]
+    FSync --> FInspect["유동 변화와 유량 및 요청한 하중 검사"]
+    FLoop -->|균일 격자| FInspect
+    FInspect --> FStop{"종료 조건"}
+    FStop -->|계속| FLoop
+    FStop -->|수렴| FDone["수렴 결과"]
+    FStop -->|반복 한도| FLimit["미수렴 미리보기"]
+    FDone --> FView["표면 Cp와 유선 및 하중 상태"]
+    FLimit --> FView
+    FLoop -.-> FPreview["중간 화면 갱신"]
+    FLoop -->|수치 오류| FError["계산 중단과 원인 표시"]

@@ -1,5 +1,6 @@
 // 장면 입력과 Worker 작업 세대를 관리하고 탭별 시점과 계산 상태를 보존한다.
 import './styles.css';
+import { createGuide } from './guide/index.js';
 import { validationPanel } from './validation-panel.js';
 import { engineering, fmt } from './engineering.js';
 import { createFlowView, createPipeView } from './scenes.js';
@@ -19,6 +20,10 @@ function createPipe() {
   const buttons = [...panel.querySelectorAll('[data-metric]')];
   const view = createPipeView($('pipe-view'), $('pipe-marker'), grid, setSource, point => {
     hover = point;
+    if (point) {
+      state().probe = { u: point.x, v: point.y, via: 'pointer' };
+      publish('probe');
+    }
     probe();
   });
   let hover, worker, fields, jobId = 0, field = 'temperature';
@@ -29,7 +34,17 @@ function createPipe() {
   const format = value => value.toFixed(2) + ' ' + metrics[field].unit;
   const send = (type, data = {}) => worker?.postMessage({ type, jobId, field, ...data });
 
+  let lengthM, failure;
+  function publish(kind) {
+    const { revision, source, time, done, delayed, running, probe, ready } = state();
+    guide.update({
+      channel: 'pipe', kind, jobId, field, revision, lengthM, source, settings: settings[field],
+      simulationTimeS: time, done, delayed, running, error: failure, ready,
+      probe: probe && (!source || ready) ? { ...probe } : null,
+    });
+  }
   function sync() {
+    publish('setRunning');
     const { running, source, done } = state();
     send('setRunning', { running: running && Boolean(source) && !done, visible: visible(panel) });
     $('pipe-play').textContent = done ? '다시 재생' : running ? '일시정지' : '재생';
@@ -63,15 +78,22 @@ function createPipe() {
   function message({ data }) {
     if (data.jobId !== jobId) return;
     if (data.type === 'error') return fail(data);
+    if (data.type === 'geometryReady') {
+      lengthM = data.lengthM;
+      publish('geometryReady');
+      return;
+    }
     if (data.type !== 'pipeSnapshot') return;
     const current = fields[data.field];
     if (current.revision !== data.revision || data.simulationTimeS < current.time) return;
     const buffer = current.values.buffer;
     current.values = data.values;
+    current.ready = true;
     current.time = data.simulationTimeS;
     current.delayed = data.delayed;
     current.done = data.done;
     if (data.field === field) {
+      publish('pipeSnapshot');
       render();
       if (data.done) sync();
     }
@@ -88,6 +110,8 @@ function createPipe() {
     current.revision++;
     current.time = 0;
     current.source = { u, v };
+    current.probe = null;
+    current.ready = false;
     hover = null;
     current.done = false;
     current.delayed = false;
@@ -96,18 +120,22 @@ function createPipe() {
     send('setSource', { u, v, revision: current.revision, settings: settings[field] });
     coordinates();
     sync();
+    publish('setSource');
   }
 
   function reset() {
     const current = state();
     current.revision++;
     current.source = null;
+    current.probe = null;
+    current.ready = false;
     current.running = true;
     current.delayed = false;
     current.done = false;
     current.values.fill(settings[field].base);
     current.time = 0;
     send('reset', { revision: current.revision });
+    publish('reset');
     sync();
     render();
   }
@@ -152,6 +180,8 @@ function createPipe() {
   function fail(error) {
     worker?.terminate();
     worker = null;
+    failure = error.message;
+    publish('error');
     $('pipe-status').textContent = '계산 실패 · ' + error.message;
     $('pipe-retry').hidden = false;
   }
@@ -159,11 +189,17 @@ function createPipe() {
     jobId++;
     hover = null;
     const presetId = $('preset').value;
+    lengthM = failure = undefined;
     if (!retry) {
       fields = Object.fromEntries(Object.entries(settings).map(([key, config]) => [key, {
         values: new Float32Array(grid.ns * grid.nphi).fill(config.base), revision: 0, time: 0, running: true,
       }]));
     }
+    for (const data of Object.values(fields)) {
+      data.probe = null;
+      data.ready = false;
+    }
+    publish('configure');
     if (!retry) view.preset(presetId);
     $('pipe-retry').hidden = true;
     try {
@@ -206,6 +242,10 @@ function createPipe() {
   $('pipe-retry').onclick = () => configure(true);
   $('coordinates').oninput = () => {
     hover = null;
+    state().probe = $('coordinates').matches(':valid') ? {
+      u: $('length').valueAsNumber / 100, v: $('angle').valueAsNumber / 360, via: 'keyboard',
+    } : null;
+    publish('probe');
     probe();
   };
   $('coordinates').onsubmit = event => {
@@ -221,7 +261,11 @@ function createPipe() {
   };
   $('clear').onclick = reset;
   configure();
-  return { sync, dispose() { worker?.terminate(); view.dispose(); } };
+  function readProbe(info) {
+    if (info.jobId !== jobId || info.field !== field || info.revision !== state().revision) return null;
+    return sample(grid, state().values, info.probe.u, info.probe.v);
+  }
+  return { sync, readProbe, dispose() { worker?.terminate(); view.dispose(); } };
 }
 
 function bindCompass(commit) {
@@ -274,8 +318,14 @@ function bindCompass(commit) {
 
 function createFlow() {
   const panel = $('flow-panel');
-  const view = createFlowView($('flow-view'), value => { $('flow-reading').textContent = value ?? '표면 클릭'; });
+  const view = createFlowView($('flow-view'), (value, cp = null) => {
+    $('flow-reading').textContent = value ?? '표면 클릭';
+    report('pick', { cp, jobId: snapshot?.jobId ?? jobId });
+  });
   let jobId = 0, modelId, angle = 270, worker, snapshot, playing = !reducedMotion.matches;
+  function report(kind, data) {
+    guide.update({ channel:'flow', kind, jobId, ...data });
+  }
   const play = $('flow-play');
   const backend = $('backend'), resolution = $('resolution'), finish = $('finish');
   const labels = { cpu: 'CPU', basic: '기본', medium: '중간', high: '고급', veryHigh: '매우 높음' };
@@ -283,11 +333,12 @@ function createFlow() {
   let resumeFlow=false;
   const validation=validationPanel((caseId,engine)=>{
     resumeFlow=!['converged','limit'].includes(snapshot?.status);
+    if (resumeFlow) report('cancel', { cp:null, loads:null, appliedConditions:null });
     worker?.postMessage({type:'cancel',jobId});
     jobId++;
     if(resumeFlow) $('flow-status').textContent='검증 중 · 일반 해석 대기';
     submit({type:'validate',caseId,backend:engine,jobId,visible:visible(panel)});
-  },()=>finishValidation({status:'cancelled'}));
+  },()=>finishValidation({status:'cancelled'}), event => guide.update({channel:'check', ...event}));
 
   function finishValidation(result) {
     worker?.postMessage({type:'cancel',jobId});
@@ -305,7 +356,7 @@ function createFlow() {
     } catch(error) {fail(error);}
   }
 
-  const loads=engineering(()=>start(angle,true));
+  const loads=engineering(()=>start(angle,true), event => guide.update({channel:'draft', ...event}));
   let rendered, vertices;
   function show(enabled) {
     const key = geometryKey(modelId,enabled);
@@ -374,6 +425,7 @@ function createFlow() {
     worker?.terminate();
     worker = null;
     if(validation.running) return finishValidation({status:'fail',reason:error.message});
+    report('error', { error:error.message, code:error.code, cp:null, loads:null, appliedConditions:null });
     loads.clear();
     snapshot = null;
     view.update(null);
@@ -396,14 +448,18 @@ function createFlow() {
       if (!data.recoverable || blocked) return fail(data);
       cache(null);
       blocked = 'GPU 작업이 중단되어 CPU 기본으로 다시 계산합니다. 다시 측정으로 GPU를 재시도할 수 있습니다.';
-      return start(angle, true);
+      return start(angle, true, false, blocked);
     }
     if (data.type === 'measuring') {
+      report('measuring', {});
       $('flow-status').textContent = '성능 측정 중 · ' + (data.stage === 'cpu' ? 'CPU' : 'WebGPU ' + labels[data.stage]);
       return;
     }
     if (data.type === 'selected') {
       describe(data);
+      const { geometryKey, appliedConditions, backend, appliedGrid, maxD, blockCounts, fluxVariant, reason, maxSteps } = data;
+      report('selected', { geometryKey, appliedConditions, backend, appliedGrid, maxD,
+        blockCounts, fluxVariant, reason, maxSteps, stage:'initializing', steps:0 });
       loads.selected(data.appliedConditions);
       $('condition').textContent='· Re '+fmt(data.appliedConditions.reD)+' · '+angle+'° 유입';
       const { nx, ny, nz } = data;
@@ -425,6 +481,8 @@ function createFlow() {
         || data.surfaceValid.length!==vertices || data.lineOffsets.at(-1)*3>data.linePositions.length)) return;
     if (data.steps < $('progress').value) return;
     loads.render(data);
+    report(data.type, { stage:data.status ?? data.stage, steps:data.steps, residual:data.residual,
+      loads:data.loads });
     $('elapsed').textContent = (data.elapsedMs / 1000).toFixed(2) + ' s';
     $('progress').max = data.status === 'converged' ? data.steps : data.maxSteps;
     $('progress').value = data.steps;
@@ -449,13 +507,14 @@ function createFlow() {
       + '% · 색 포화 ' + saturated;
   }
 
-  function start(deg, force = false, remeasure = false) {
+  function start(deg, force = false, remeasure = false, recovery = '') {
     const id = $('model').value;
     if (!force && id === modelId && angle === deg) return;
     if(validation.running) validation.display({status:'cancelled',reason:'일반 해석 조건 변경'});
     worker?.postMessage({ type: 'cancel', jobId });
     jobId++;
     angle = deg;
+    report('start', { modelId:id, angle, requestedBackend:backend.value, recovery });
     snapshot = null;
     loads.clear();
     if (modelId !== id) {
@@ -537,6 +596,8 @@ function createViewer(panel, create) {
   }
 }
 
+const guide = createGuide($('algorithm-guide'), info => pipe?.readProbe(info));
+guide.select('pipe');
 const pipe = createViewer($('pipe-panel'), createPipe);
 let flow;
 const tabs = [$('pipe-tab'), $('flow-tab')];
@@ -551,6 +612,7 @@ function activate(active) {
     tab.tabIndex = selected ? 0 : -1;
     $(tab.getAttribute('aria-controls')).hidden = !selected;
   }
+  guide.select(active === tabs[0] ? 'pipe' : 'flow');
   if (!$('flow-panel').hidden && !$('flow-play').disabled) flow ??= createViewer($('flow-panel'), createFlow);
   sync();
 }
@@ -568,5 +630,5 @@ for (const tab of tabs) {
 }
 document.addEventListener('visibilitychange', sync);
 window.addEventListener('pagehide', event => {
-  if (!event.persisted) { pipe?.dispose(); flow?.dispose(); }
+  if (!event.persisted) { guide.dispose(); pipe?.dispose(); flow?.dispose(); }
 });

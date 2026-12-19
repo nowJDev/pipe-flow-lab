@@ -9,7 +9,7 @@
 | 통합 구현 | 계산 장치·품질 선택, 성능 측정과 저장, GPU 해석기, 장애 복구, 외부 노출면 판정 |
 | 세부 형상 | [공통 설계](#7-세부-형상-유동-해석-설계), [단계별 구현](flow-detail/README.md), [브라우저 검증](flow-detail/results.md) |
 | 공력 계산 | [5~7단계 공력 계산과 검증](#8-공력-계산과-검증-설계)에서 최적화·물리 단위·검증기 계약을 정의한다. |
-| 해설 설계 | [3D 화면 아래 알고리즘 해설](#9-알고리즘-해설-화면-설계)과 [분야별 개발 순서](algorithm-guide/README.md)를 정의한다. 구현 전이다. |
+| 해설 1~7단계 | [3D 화면 아래 알고리즘 해설](#9-알고리즘-해설-화면-설계)과 [분야별 개발 순서](algorithm-guide/README.md)를 구현했다. |
 
 ## 1. 화면과 상태
 
@@ -410,13 +410,13 @@ validationResult { jobId, caseId, caseVersion, status, reason?, requested, appli
 
 [알고리즘 근거](simulation-algorithms.md#화면에서-계산-원리를-설명하는-방법) · [해설 1~7단계 목차](algorithm-guide/README.md)
 
-**기준과 범위.** `536eafe`의 두 탭에서 기존 3D 화면과 조작 영역을 유지하고 카메라 안내 아래에 하나의 해설 영역을 둔다. 이 절은 후속 구현 설계다. 수치해석기, Worker 계산 주기, 종료 문턱, 장치 선택 정책, 기본 시점과 `start.bat`은 현행을 유지한다.
+**기준과 범위.** `536eafe`의 두 탭에서 기존 3D 화면과 조작 영역을 유지하고 카메라 안내 아래에 하나의 해설 영역을 둔다. 수치해석기, Worker 계산 주기, 종료 문턱, 장치 선택 정책과 기본 시점을 유지한다. `start.bat`은 추가 의존성의 설치 여부도 검사한다.
 
 ### 9.1 화면과 모듈
 
 | 단계 | 사용자 동작 | 파일과 책임 |
 | ---: | --- | --- |
-| [1](algorithm-guide/01-layout.md) | 스크롤하거나 탭을 바꾼다. | `index.html`, `src/styles.css`, `src/main.js`에서 `src/guide/index.js`와 `content.js`를 연결한다. |
+| [1](algorithm-guide/01-layout.md) | 스크롤하거나 탭을 바꾼다. | `index.html`, `src/guide/guide.css`, `src/main.js`에서 `src/guide/index.js`와 `content.js`를 연결한다. |
 | [2](algorithm-guide/02-flowcharts.md) | 계산 경로를 읽는다. | `diagrams.js`가 세 Mermaid 소스를 선택하고 SVG와 대체 목록을 관리한다. |
 | [3](algorithm-guide/03-equations.md) | 기호와 단위를 확인한다. | `equations.js`가 모드별 일반식, 평문과 KaTeX 출력을 관리한다. |
 | [4](algorithm-guide/04-evidence.md) | 기록과 이번 검증을 비교한다. | `evidence.js`와 `charts.js`가 출처를 구분해 표와 차트를 만든다. |
@@ -428,22 +428,24 @@ validationResult { jobId, caseId, caseVersion, status, reason?, requested, appli
 
 ### 9.2 이벤트와 데이터 수명
 
-`createGuide(root)`는 최초 배관 화면에서 한 번 만든다. `select(tab)`은 표시 채널만 바꾸고 `update(event)`는 아래 정보를 탭별로 저장한다. `dispose()`는 멱등으로 구현한다. 다음은 화면 내부의 전달 규약이며 [Worker 메시지](#5-worker-계약과-수명)를 변경하지 않는다.
+`createGuide(root, readProbe)`는 최초 배관 화면에서 한 번 만든다. `select(tab)`은 표시 채널만 바꾸고 `update(event)`는 아래 정보를 탭별로 저장한다. `dispose()`는 멱등으로 구현한다. 다음은 화면 내부의 전달 규약이며 [Worker 메시지](#5-worker-계약과-수명)를 변경하지 않는다.
 
 ```text
-pipe   { kind, jobId, field?, revision?, presetId?, lengthM?, settings?,
+pipe   { kind, jobId, field, revision, lengthM?, settings, ready?, error?,
          source?, probe?, simulationTimeS?, running?, done?, delayed? }
 flow   { kind, jobId, modelId?, angle?, geometryKey?, requestedBackend?,
          backend?, appliedGrid?, maxD?, blockCounts?, fluxVariant?, reason?,
+         recovery?, error?, code?,
          appliedConditions?, stage?, steps?, maxSteps?, residual?, loads?, cp? }
-draft  { kind, modelId, dirty, conditions?, partial?, error? }
-check  { kind, jobId, caseId, backend?, steps?, status?, metrics?, reason? }
+draft  { kind, dirty, conditions?, partial?, error? }
+check  { kind, jobId, caseId, label, backend?, caseVersion?, steps?,
+         status?, metrics?, reason?, message? }
 ```
 
-- `event.channel`은 위 네 이름 중 하나다. `kind`는 허용한 원래 이벤트명 또는 화면 동작명이다. 배관은 `configure / geometryReady / setSource / setRunning / pipeSnapshot / probe / reset / error`, 유동은 `start / measuring / selected / progress / flowSnapshot / pick / cancel / error`를 쓴다. `flowSnapshot.status`와 `progress.stage`는 같은 `stage`로 정규화한다. 초안은 `edit / apply / reset`, 검증은 `validate / validationProgress / validationResult / cancel / reset`을 사용한다.
-- `src/main.js`가 기존 작업 번호·형상·시간 검사를 먼저 수행한다. 배관 상태는 `jobId + field + revision`, 유동은 `jobId + geometryKey`, 검증은 `jobId + caseId`로 분리한다. 새 작업 전까지 `selected`가 확정한 실제 형상을 사용한다. 작업 번호 변경 시 대상 채널의 카운터와 대입 결과를 초기화한다. 검증 중 완료된 일반 해석을 보존하고, 검증을 끝내면서 일반 계산을 재시작하면 새 번호로 받는다.
+- `event.channel`은 위 네 이름 중 하나다. `kind`는 허용한 원래 이벤트명 또는 화면 동작명이다. 배관은 `configure / geometryReady / setSource / setRunning / pipeSnapshot / probe / reset / error`, 유동은 `start / measuring / selected / progress / flowSnapshot / pick / cancel / error`를 쓴다. `flowSnapshot.status`와 `progress.stage`는 같은 `stage`로 정규화한다. 초안은 `edit / apply`, 검증은 `validate / validationProgress / validationResult / cancel / reset`을 사용한다.
+- `src/main.js`가 기존 작업 번호·형상·시간 검사를 먼저 수행한다. 배관 상태는 `jobId + field + revision`, 유동은 `jobId + geometryKey`, 검증은 `jobId + caseId`로 분리한다. 새 작업 전까지 `selected`가 확정한 실제 형상을 사용한다. 작업 번호 변경 시 대상 채널의 카운터와 대입 결과를 초기화한다. 검증 중 완료된 일반 해석을 보존하고, 검증을 끝내면서 일반 계산을 재시작하면 새 번호로 받는다. 검증 종료 후 보존한 장면의 선택점은 마지막 일반 해석 스냅샷의 작업 번호로 보고한다.
 - `src/engineering.js`가 편집 여부와 환산 결과를 전달한다. 초안이 유효해도 적용 전에는 기존 동압과 혼용하지 않는다. 모델을 바꾸면 초안과 기준량을 초기화하고, 같은 모델에서 시점과 도색만 바꾸면 보존한다. `src/validation-panel.js`가 결과를 표시할 때 승인된 요약만 전달한다.
-- `cp`는 선택점의 압력계수 또는 `null`이다. 배관의 `probe`는 마지막 조회점 `{u, v, value, via}` 또는 `null`이다. `via`는 `pointer` 또는 `keyboard`다. 포인터가 화면을 벗어나도 해설용 좌표를 유지한다. 같은 작업·필드·리비전의 최신 분포로 [조회값을 갱신한다](algorithm-guide/05-substitution.md#배관). `loads`는 판정·평균 구간·계수·차원값·사유만 복사한다. `values`, `Cp` 배열, 유선 버퍼, 메시, GPU 자원을 해설에 보관하지 않는다. 기존 `recycle` 경로와 어긋나지 않도록 숫자 추출은 버퍼 반환 전에 끝낸다.
+- `cp`는 선택점의 압력계수 또는 `null`이다. 배관의 `probe`는 마지막 조회점 `{u, v, value?, via}` 또는 `null`이다. `via`는 `pointer` 또는 `keyboard`다. 포인터가 화면을 벗어나도 해설용 좌표를 유지한다. 같은 작업·필드·리비전의 최신 분포로 [조회값을 갱신한다](algorithm-guide/05-substitution.md#배관). `readProbe`는 수식이 보일 때만 현재 값을 읽는다. `loads`는 Worker에서 받은 하중 요약이다. `values`, `Cp` 배열, 유선 버퍼, 메시, GPU 자원을 해설에 보관하지 않는다. 기존 `recycle` 경로와 어긋나지 않도록 숫자 추출은 버퍼 반환 전에 끝낸다.
 
 ### 9.3 성능과 실패 격리
 
@@ -454,4 +456,4 @@ check  { kind, jobId, caseId, backend?, steps?, status?, metrics?, reason? }
 
 ### 9.4 구현 완료 기준
 
-단계별 [시험 순서](algorithm-guide/README.md#공통-구현-규칙)와 [기존 성능 목표](#62-브라우저-검증과-성능-예산)를 함께 적용한다. 해설을 열기 전에는 해설 전용 뷰어와 라이브러리 리소스를 요청하지 않는지 네트워크 기록으로 확인한다. 새 입력, 미수렴, 부분 결측, 취소, 탭 복귀, GPU 미지원과 렌더링 모듈 실패를 검증한다. 구현 후에는 실제 모듈명과 측정 환경, 이전 빌드와의 차이 및 남은 한계를 이 절과 분야별 문서에 반영한다.
+단계별 [시험 순서](algorithm-guide/README.md#공통-구현-규칙)와 [기존 성능 목표](#62-브라우저-검증과-성능-예산)를 함께 적용한다. 해설을 열기 전에는 해설 전용 뷰어와 라이브러리 리소스를 요청하지 않는지 네트워크 기록으로 확인한다. 새 입력, 미수렴, 부분 결측, 취소, 탭 복귀, GPU 미지원과 렌더링 모듈 실패를 검증한다. 단원 본문에 관찰자를 두고 로드 전 공간을 확보한다. 깊은 단원으로 이동해도 앞 단원의 뒤늦은 확장으로 목표가 밀리지 않게 한다. [측정 환경과 검토 결과](algorithm-guide/README.md#구현과-검증-기록)에 실행 조건과 한계를 기록했다.

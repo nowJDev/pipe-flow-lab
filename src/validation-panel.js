@@ -13,9 +13,15 @@ const descriptions={
   car:'미러 유무',plane:'지지대 유무',
 };
 
-export function validationPanel(run,stop) {
+export function validationPanel(run,stop,observe) {
   const cases=$('case-id'), engine=$('case-backend'), state=$('validation-state'), out=$('validation-results');
-  let running=false;
+  let running=false, jobId=0;
+  function notify(kind,r={}) {
+    if(kind==='validate' || kind==='reset') jobId++;
+    observe({kind,jobId,caseId:cases.value,label:cases.selectedOptions[0].textContent,
+      backend:r.applied?.backend ?? engine.value,caseVersion:r.caseVersion,
+      steps:r.steps,status:r.status,metrics:r.metrics,reason:r.reason,message:state.textContent});
+  }
   function busy(active) {
     running=active;
     $('validate').hidden=active;
@@ -28,6 +34,7 @@ export function validationPanel(run,stop) {
     if(engine.disabled) engine.value=id==='plates'?'cpu':'webgpu';
     $('case-note').textContent=descriptions[id]+(parts?' · Re 30 · 270°와 45° · 16~128셀 · 수 분 소요':'');
     state.textContent='';
+    notify('reset');
     out.replaceChildren();
   }
   cases.onchange=engine.onchange=change;
@@ -37,6 +44,7 @@ export function validationPanel(run,stop) {
     state.dataset.error='false';
     state.textContent='검증 준비 중 · 일반 해석은 검증 종료 후 재개합니다.';
     out.replaceChildren();
+    notify('validate');
     run(cases.value,engine.value);
   };
   $('stop-validation').onclick=stop;
@@ -70,6 +78,7 @@ export function validationPanel(run,stop) {
     state.dataset.error=String(r.status!=='pass');
     state.textContent=[r.observation?'표본 검사':'검증',labels[r.status],r.reason,
       r.applied?.backend,r.caseVersion?'v'+r.caseVersion:'',r.timing?fmt(r.timing.totalMs/1000)+' s':''].filter(Boolean).join(' · ');
+    notify(r.status==='cancelled'?'cancel':'validationResult',r);
     if(!r.metrics?.length) return;
     table(['항목','단위','기준','실측','오차','허용','판정'],r.metrics.map(m=>{
       const error=x=>m.errorKind==='relative'&&Number.isFinite(x)?fmt(x*100)+'%':value(x);
@@ -94,6 +103,7 @@ export function validationPanel(run,stop) {
   function progress(r) {
     state.textContent=['검증 중',r.label,r.angle!=null?r.angle+'°':'',r.d||r.depth?(r.d||r.depth)+'셀':'',
       r.maxSteps?r.steps+' / '+r.maxSteps:''].filter(Boolean).join(' · ');
+    notify('validationProgress',r);
   }
   return {get running(){return running;},display,progress};
 }

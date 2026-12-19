@@ -23,7 +23,7 @@
 
 ### 수치 기준해 오차
 
-[DFG 2D-1 원통](../flow-detail/07-validation.md#첫-독립-기준해)의 Re 20, 균일 40셀 결과다. 항목별 `오차 / 허용값`을 막대 길이로 쓰고 1에 기준선을 둔다. 축에는 허용값 대비 비율이라고 명시한다. 원래 단위·기준·측정값·오차 종류·판정을 표에 함께 둔다.
+[DFG 2D-1 원통](../flow-detail/07-validation.md#첫-독립-기준해)의 Re 20, 균일 40셀 결과다. 항목별 `오차 / 허용값`을 막대 길이로 쓰고 비율 1에 해당하는 100%에 기준선을 둔다. 축에는 허용값 대비 비율이라고 명시한다. 원래 단위·기준·측정값·오차 종류·판정을 표에 함께 둔다.
 
 | 항목 | 기준 | 측정값 | 오차 | 허용값 |
 | --- | ---: | ---: | ---: | ---: |
@@ -36,7 +36,11 @@
 
 ## 데이터와 검증
 
-- [ ] `test/guide-evidence.test.js`에서 정규화 분모 0, 판정 불가, 실패 행 보존, 이론값과 실측값 구분, 표의 원본 일치와 단축률 반올림을 검사한다. `node --test test/guide-evidence.test.js`로 실패를 확인한다.
-- [ ] `guide/evidence.js`에 `{kind, source, revision, setup, rows}`를 둔다. `kind`는 `illustration`, `recorded`, `current`로 나눈다. `recorded`에는 저장소 상대 출처와 측정 버전을 기록한다. 정적 데이터와 표는 공통 배열을 쓰고 시험에서 문서 원본과 대조한다. 배포본에서는 Markdown을 가져오거나 파싱하지 않는다.
-- [ ] `guide/charts.js`의 `mountChart(host, series)`가 표를 먼저 만들고 [Chart.js 접근성 지침](https://www.chartjs.org/docs/latest/general/accessibility.html)에 맞춰 요약과 캔버스를 연결한다. 정리 함수에서 차트를 폐기한다. 검증기는 `src/validation-panel.js`의 `display(result)`에서 승인된 결과만 전달한다. `metrics`의 상대 오차는 소수 비율이므로 표시할 때 한 번만 100을 곱한다. `unit='%'`인 절대 오차는 그대로 쓴다. 허용값 0은 표의 일치 여부만 기록한다.
-- [ ] 새 검증·사례 전환 때 이번 결과를 지우고 중단·미지원은 사유를 남긴다. 미수렴 시 기준을 통과한 개별 항목과 전체 실패를 함께 표기한다. 비교 불가·결측은 빈칸과 사유로 둔다. 자동으로 검증을 실행하지 않는다. Chrome에서 차트 로드 실패와 재실행 후 중복 그림 여부를 확인하고 [공통 검사](README.md#공통-구현-규칙)를 수행한다.
+- [x] `test/guide-evidence.test.js`에서 정규화 분모 0, 판정 불가, 실패 행 보존, 이론값과 실측값 구분, 표의 원본 일치와 단축률 반올림을 검사한다. `node --test test/guide-evidence.test.js`로 실패를 확인한다.
+- [x] `guide/evidence.js`에 `{kind, source, revision, setup, rows}`를 둔다. `kind`는 `illustration`, `recorded`, `current`로 나눈다. `recorded`에는 저장소 상대 출처와 측정 버전을 기록한다. 정적 데이터와 표는 공통 배열을 쓰고 시험에서 문서 원본과 대조한다. 배포본에서는 Markdown을 가져오거나 파싱하지 않는다.
+- [x] `guide/charts.js`의 `mountChart(host, series)`가 표를 먼저 만들고 [Chart.js 접근성 지침](https://www.chartjs.org/docs/latest/general/accessibility.html)에 맞춰 요약과 캔버스를 연결한다. 정리 함수에서 차트를 폐기한다. 검증기는 `src/validation-panel.js`의 `display(result)`에서 승인된 결과만 전달한다. `metrics`의 상대 오차는 소수 비율이므로 표시할 때 한 번만 100을 곱한다. `unit='%'`인 절대 오차는 그대로 쓴다. 허용값 0은 표의 일치 여부만 기록한다.
+- [x] 새 검증·사례 전환 때 이번 결과를 지우고 중단·미지원은 사유를 남긴다. 미수렴 시 기준을 통과한 개별 항목과 전체 실패를 함께 표기한다. 비교 불가·결측은 빈칸과 사유로 둔다. 자동으로 검증을 실행하지 않는다. Chrome에서 차트 로드 실패와 재실행 후 중복 그림 여부를 확인하고 [공통 검사](README.md#공통-구현-규칙)를 수행한다.
+
+## 구현 확인
+
+기록된 그래프 두 개에서 정지장·균일장 CPU 검증을 실행하자 이번 결과가 추가됐다. 같은 검증을 다시 실행해도 세 개를 유지했다. DFG 검증 중단 후 이번 그래프를 지우고 중단 사유를 남겼다.

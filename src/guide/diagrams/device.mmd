@@ -1,0 +1,21 @@
+flowchart TD
+    accTitle: 일반 유동 계산 장치와 복구 순서
+    accDescr: 직접 지정과 자동 측정을 구분한다. GPU 준비 실패는 지원하는 품질까지 낮추고 실행 도중 장치 손실은 새 CPU 작업으로 복구한다.
+    DRequest{"일반 해석 요청"} -->|CPU 지정 또는 복구| DCpu["CPU 기본 8셀"]
+    DRequest -->|자동 또는 GPU 우선| DDevice{"GPU 사용 가능"}
+    DDevice -->|아니요| DCpu
+    DDevice -->|예| DChoose{"선택 정책"}
+    DChoose -->|자동| DMeasure["캐시 또는 성능 측정"]
+    DMeasure -->|CPU 선택| DCpu
+    DMeasure -->|GPU 선택| DPrepare["GPU 격자와 버퍼 준비"]
+    DChoose -->|품질 직접 지정| DPrepare
+    DPrepare -->|특화 컴파일 실패| DBase["같은 격자의 기준 셰이더"]
+    DBase -->|성공| DGpu["WebGPU 계산"]
+    DPrepare -->|성공| DGpu
+    DPrepare -->|한도 초과| DLower{"가능한 하위 품질"}
+    DLower -->|한 단계 낮춤| DPrepare
+    DLower -->|없음| DCpu
+    DGpu -->|장치 손실| DRetry["최신 조건으로 새 작업 시작"]
+    DRetry --> DCpu
+    DCpu --> DResult["실제 장치와 격자 표시"]
+    DGpu --> DResult

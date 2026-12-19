@@ -271,7 +271,11 @@ export function createFlowView(container, read) {
     const ids = [a, b, c];
     const w = barycoord.toArray();
     if (ids.some((i, j) => w[j] > 0 && !snapshot.surfaceValid[i])) read('계산 범위 밖');
-    else read(ids.reduce((sum, i, j) => sum + snapshot.Cp[i] * w[j], 0).toFixed(3));
+    else {
+      const cp = ids.reduce((sum, i, j) => w[j] > 0 ? sum + snapshot.Cp[i] * w[j] : sum, 0);
+      if (Number.isFinite(cp)) read(cp.toFixed(3), cp);
+      else read('계산 범위 밖');
+    }
   }
   view.pick(mesh, hit => { selected = hit; report(); });
 

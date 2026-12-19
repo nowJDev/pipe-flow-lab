@@ -6,7 +6,7 @@
 
 ## 배관
 
-`src/main.js`에서 `configure` 후 `geometryReady.lengthM`을 현재 `jobId`와 함께 받는다. 현재 메시지 처리기는 이 이벤트를 건너뛰므로 `pipeSnapshot` 필터 앞에서 처리한다. `setSource`의 `u,v`와 확정된 `settings[field]`를 사용한다. 마우스가 지나가는 조회점과 고정 소스를 구분한다.
+`src/main.js`에서 `configure` 후 `geometryReady.lengthM`을 현재 `jobId`와 함께 받는다. `pipeSnapshot` 필터 앞에서 이 이벤트를 처리한다. `setSource`의 `u,v`와 확정된 `settings[field]`를 사용한다. 마우스가 지나가는 조회점과 고정 소스를 구분한다.
 
 | 상황 | 보여 줄 값 | 계산 예 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@
 
 1. `src/engineering.js`의 `draft`가 기존 `toMs`, `resolveConditions`로 계산한 정규화 결과나 오류를 콜백으로 내보낸다. 숫자 입력 문자열이나 화면에 반올림된 텍스트를 다시 읽지 않는다. 예제에서는 Re 30과 명시한 무차원 기준량만 사용한다.
 2. 적용 후 `selected.appliedConditions`가 올 때까지 대입 결과를 대기 상태로 둔다. 실제 `levels`의 `d, uLat, tau, dtS`와 `reference`, `densityKgM3, speedMs, lengthM, nu, reD, dynamicPressurePa`를 사용한다. 장치 복구 후 같은 조건도 새 작업으로 처리한다.
-3. `src/scenes.js`의 `report`는 현재 소수 셋째 자리 문자열만 반환한다. 기존 콜백의 첫 인수를 유지하고 둘째 인수에 유한한 원래 Cp 또는 `null`을 보낸다. 가중치가 양수인 정점 중 하나라도 무효면 압력차를 비운다. 새 장면·선택 해제·결측에서는 과거 Cp를 재사용하지 않는다.
+3. `src/scenes.js`의 `report`는 상단 조회창에 소수 셋째 자리 문자열을 전달한다. 기존 콜백의 첫 인수를 유지하고 둘째 인수에 유한한 원래 Cp 또는 `null`을 보낸다. 가중치가 양수인 정점 중 하나라도 무효면 압력차를 비운다. 새 장면·선택 해제·결측에서는 과거 Cp를 재사용하지 않는다.
 4. `progress` 또는 `flowSnapshot`의 `loads`에서 현재 구간과 계수·힘을 읽는다. `collecting`은 수집 중, `preview`는 미확정, `stable`은 안정, `unavailable`은 사유를 표시한다. 예제 모드에서 힘·동력의 SI 값을 비운다. 계산 한도 도달을 안정으로 바꾸지 않는다.
 
 ## 대입 예시와 경계
@@ -41,6 +41,10 @@ $$
 
 ## 개발 및 검증 순서
 
-- [ ] `test/guide-values.test.js`에 위 예시와 끝점 소스, 속도 중복 적용, 초안 수정 후 늦은 스냅샷, 미선택·불완전 표면, 구체 자동 면적과 직접 수정한 면적 보존을 작성한다. `node --test test/guide-values.test.js`에서 연동 부재를 확인한다.
-- [ ] `guide/values.js`의 `substitutions(state)`가 식 ID별 `{status, operands, value, unit, reason}`을 반환하게 한다. `guide/equations.js`의 고정 템플릿에는 유한한 숫자만 허용한다. 클립된 색상, DOM 문자열과 외부 TeX는 입력으로 쓰지 않는다.
-- [ ] 기존 입력과 선택 콜백을 [공통 계약](../simulation-design.md#9-알고리즘-해설-화면-설계)에 연결한다. Chrome에서 배관을 가리킨 뒤 아래로 스크롤해도 조회 좌표가 유지되고 분포 변화에 따라 값이 갱신되는지 확인한다. 두 단위 전환, 소스 재지정, 조건 적용 전후, 모델 변경과 GPU 복구를 확인한다. [공통 검사](README.md#공통-구현-규칙)를 수행한다.
+- [x] `test/guide-values.test.js`에 위 예시와 끝점 소스, 속도 중복 적용, 초안 수정 후 늦은 스냅샷, 미선택·불완전 표면, 구체 자동 면적과 직접 수정한 면적 보존을 작성한다. `node --test test/guide-values.test.js`에서 연동 부재를 확인한다.
+- [x] `guide/values.js`의 `substitutions(state)`가 식 ID별 `{status, label, operands, expression, value, unit, reason}`을 반환하게 한다. `guide/equations.js`의 고정 템플릿에는 유한한 숫자만 허용한다. 클립된 색상, DOM 문자열과 외부 TeX는 입력으로 쓰지 않는다.
+- [x] 기존 입력과 선택 콜백을 [공통 계약](../simulation-design.md#9-알고리즘-해설-화면-설계)에 연결한다. Chrome에서 배관을 가리킨 뒤 아래로 스크롤해도 조회 좌표가 유지되고 분포 변화에 따라 값이 갱신되는지 확인한다. 두 단위 전환, 소스 재지정, 조건 적용 전후, 모델 변경과 GPU 복구를 확인한다. [공통 검사](README.md#공통-구현-규칙)를 수행한다.
+
+## 구현 확인
+
+같은 배관 조회점의 온도가 20°C에서 약 58°C로 변했다. 압력 국소 모드의 기본 모의 시간은 5배였다. 구체에서 두 풍속 단위가 같은 Re와 동압을 보였다. 검증 뒤 유지된 구체를 다시 선택해 Cp가 갱신되는 것도 확인했다.

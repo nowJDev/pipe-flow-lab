@@ -6,7 +6,7 @@ export const fmt=v=>Number(v.toPrecision(6)).toString();
 const vector=(v,axis=false)=>'('+v.map(x=>axis&&Math.abs(x)<1e-12?'0':fmt(x)).join(', ')+')';
 const properties=c=>c?.nu?'Re '+fmt(c.reD)+' · Ma '+fmt(c.mach)+' · ν '+fmt(c.nu)+' m²/s · 동압 '+fmt(c.dynamicPressurePa)+' Pa':'';
 
-export function engineering(apply) {
+export function engineering(apply,observe=()=>{}) {
   let input={},active,dirty=false;
   function draft() {
     const mode=$('mode').value,physical=mode==='physical',requestLoads=physical||$('load-request').checked;
@@ -21,11 +21,13 @@ export function engineering(apply) {
     const preview=$('condition-preview');
     try {
       const c=resolveConditions(data);
+      observe({kind:dirty?'edit':'apply',dirty,conditions:c});
       preview.dataset.error='false';
       preview.textContent=[dirty?'적용 전':'',properties(c)].filter(Boolean).join(' · ');
       $('apply-conditions').disabled=false;
       return data;
     } catch(error) {
+      observe({kind:'edit',dirty,partial:error.partial,error:error.message});
       preview.dataset.error='true';
       preview.textContent=[properties(error.partial),error.message].filter(Boolean).join(' · ');
       $('apply-conditions').disabled=true;
