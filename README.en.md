@@ -1,0 +1,134 @@
+# ![Pipe Flow Lab — Three.js, WebGL 2, WebGPU, CPU](docs/media/banner.svg)
+
+[한국어](README.md) · **English**　/　[Quick start](#quick-start) · [Experiments](#three-experiments) · [Methods](#how-it-works) · [Validation](#validation) · [Full guide in Korean](docs/usage.md)
+
+**Where does pressure peak on a car when the wind changes direction?** Pipe Flow Lab is a Three.js playground for heat diffusion along pipes, airflow around objects and water moving through vessels. Change a condition in your browser and inspect the 3D scene alongside the computed values.
+
+[![Surface pressure coefficient and streamlines around a sports coupe in a westerly wind](docs/media/hero.webp)](docs/media/car-full.webp)
+
+*Air enters from the west at 270°. The body color shows the surface pressure coefficient (Cp). The cyan curves trace the flow. Click the image for the full scene, color scale and settings.*
+
+## Three experiments
+
+| Pipes | Airflow | Liquids |
+| :---: | :---: | :---: |
+| [![Heat spreading towards both ends of a coil](docs/media/diffusion.gif)](docs/media/pipe-full.webp) | [![Arrows following streamlines around the wings and fuselage](docs/media/streamlines.gif)](docs/media/plane-full.webp) | [![Water flowing into a glass boot](docs/media/fill.gif)](docs/media/water-full.webp) |
+| [3 shapes](docs/usage.md#배관-온도압력) | [7 models](docs/usage.md#설비-주변-유동) | [28 vessels](docs/usage.md#액체-유동) |
+
+The GIFs are recordings of the app running in Chrome. Playback speed varies by clip. Click a GIF to see a full screenshot.
+
+## Quick start
+
+Use [Node.js](https://nodejs.org/) 20.x from 20.19 onward or 22.12+ and a browser with WebGL 2. The basic experiments can run on the CPU when WebGPU is unavailable.
+
+**Windows** users can extract the [source ZIP](https://github.com/nowJDev/pipe-flow-lab/archive/refs/heads/main.zip) and double-click [`start.bat`](start.bat). The first run downloads dependencies. Your default browser opens when the server is ready. Close the command window to stop it.
+
+**From a terminal**, run the following commands and open the local URL printed by Vite.
+
+```sh
+git clone https://github.com/nowJDev/pipe-flow-lab.git
+cd pipe-flow-lab
+npm ci
+npm run dev
+```
+
+### Your first run
+
+The app interface is in Korean. Use these labels to find each control.
+
+1. Open **배관 온도·압력** (pipe), choose **코일 배관** (coil) and click its wall. Heat travels along the tube without jumping between adjacent turns. Hover over another spot to compare temperatures.
+2. Open **설비 주변 유동** (airflow) and choose **자동차** (car). Turn the compass from 270° to 45°. Once the solver finishes, click the body to read Cp. The needle points **into the wind**.
+3. Open **액체 유동** (liquid), select **용기 28종 보기** (gallery) and assign **다스 비어 부츠** (beer boot) to A. Choose **A → B 따르기** (pour) and compare the volumes in both vessels and on the tray.
+
+<details>
+<summary>Camera and vessel controls</summary>
+
+| Input | Action |
+| --- | --- |
+| Click the viewport, then right-drag | Look around |
+| `W` `A` `S` `D` · `Q` `E` | Move horizontally · descend and ascend |
+| Hold `Shift` while moving · scroll | Speed up · move along the viewing direction |
+| Left-drag a vessel · `Shift` + drag | Move · tilt |
+| `Space` in the liquid viewport | Pause or resume |
+
+Switching tabs pauses the previous scene and preserves its camera and selection. Changing the vessel type resets the liquid experiment.
+
+</details>
+
+## What changes when you turn the boot?
+
+![A tilted boot pours into a beaker as some drops fall onto the tray](docs/media/transfer.gif)
+
+The animation shows **automatic transfer**. To isolate orientation, open **A와 B 독립 비교** (independent comparison), choose **부츠 앞코 세 방향 · 150 mL** and press **비교 실행** (run comparison). This separate experiment tilts the same rounded boot to 60° in three orientations.
+
+| Toe | First spill | Left (mL) | Out (mL) |
+| --- | ---: | ---: | ---: |
+| Up | 52.9° | 117.875 | 32.125 |
+| Side | None | 150 | 0 |
+| Down | None | 150 | 0 |
+
+These [CPU results at 5 mm particle spacing](docs/liquid/results-11-20.md) still need comparison with a physical vessel.
+
+## How it works
+
+```mermaid
+flowchart TD
+  A["Geometry and settings"] --> B["Pipe wall"]
+  A --> C["External airflow"]
+  A --> D["Single-phase water"]
+  B --> E["Axial heat equation or local finite volumes"]
+  C --> F["D3Q19 lattice Boltzmann method"]
+  D --> G["PBF constraints and vessel collisions"]
+  E --> H["Temperature and example pressure fields"]
+  F --> I["Pressure coefficient and streamlines"]
+  G --> J["Water surface and volumes"]
+  H --> K["Three.js · WebGL 2"]
+  I --> K
+  J --> K
+```
+
+The diagram covers the basic experiments. Open **계산 원리 보기** (calculation guide) in the app to see the current step, values substituted into equations and validation results. Research modes also cover DFSPH, surface tension, contact angles and water–oil experiments.
+
+### WebGPU and CPU
+
+- **Pipes** run in a CPU worker. Compare full-length diffusion with a local model that accounts for curvature.
+- **Airflow** benchmarks both backends in automatic mode and selects a device and grid. If the GPU disconnects, the solver restarts on the basic CPU grid with your settings preserved.
+- **Liquid** compares backends for single-phase position-based fluids (PBF). [GPU-resident mode](docs/liquid/modes-34-45.md) keeps particle state in GPU memory. Some research modes require the CPU.
+
+### Original 3D models
+
+| [Sports coupe](docs/media/coupe.webp) | [Twin-engine airliner](docs/media/aviation.webp) |
+| :---: | :---: |
+| ![Wheels and bodywork in the coupe detail view](docs/media/coupe.webp) | ![Engines and wings in the airliner detail view](docs/media/aviation.webp) |
+| About 190,000 triangles | About 200,000 triangles |
+
+Both models were built directly in Three.js. **모델 상세** shows paint and parts. Use **해석 형상 → 상세 형상** to change which parts enter the solver. See the [comparison of mirrors, spoilers, engine pylons and flap fairings](docs/flow-detail/results.md).
+
+## Validation
+
+```sh
+npm test
+npm run build
+```
+
+### Browser measurements
+
+These are **previously recorded** results on Windows with Chrome 159 and an RTX 3070. Hardware, resolution and solver settings affect the results.
+
+| Experiment | Observation | Conditions and evidence |
+| --- | --- | --- |
+| Pipe temperature | 20 → 50 → 80 → 50 → 20 °C | [Full-length mode, both ends, two intermediate probes and the source](docs/usage.md#브라우저-실측) |
+| Airflow | All 14 cases converged | [7 original shells × 270° and 45°, high WebGPU grid](docs/usage.md#브라우저-실측) |
+| Six seconds of wall time | 261 mL at 5 mm and 192.384 mL at 4 mm | [GPU-resident mode, 50 mL/s, median of five runs each](docs/liquid/results-34-45.md) |
+
+**Limits.** Pipe pressure is an illustrative distribution. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. Some [reference cases](docs/flow-detail/engineering-results.md) missed their targets. Do not use these results to predict real vehicle or aircraft performance. Water production includes all emitted water, including spills. The target of 300 mL in six seconds of wall time remains unmet.
+
+## Technical notes
+
+The detailed guides and measurements are in Korean.
+
+- [User guide and historical results](docs/usage.md) · [In-app algorithm guide](docs/algorithm-guide/README.md)
+- [Numerical methods and boundary conditions](docs/simulation-algorithms.md) · [Implementation design](docs/simulation-design.md)
+- [Airflow geometry and loads, stages 1–7](docs/flow-detail/README.md) · [Liquid flow, stages 1–45](docs/liquid/README.md)
+
+Further validation focuses on [grid sensitivity of aerodynamic loads](docs/flow-detail/engineering-results.md) and [water production rate and volume error](docs/liquid/validation-34-45.md).

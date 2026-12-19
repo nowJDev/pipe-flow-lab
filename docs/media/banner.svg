@@ -1,0 +1,64 @@
+<!-- 배관 단면과 유선을 조합한 Pipe Flow Lab의 표제와 기술 배지입니다. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="182" viewBox="0 0 1120 182" role="img" aria-labelledby="title">
+  <title id="title">Pipe Flow Lab · Three.js · WebGL 2 · WebGPU · CPU</title>
+  <defs>
+    <linearGradient id="flow">
+      <stop stop-color="#3ecfc4" stop-opacity="0"/>
+      <stop offset=".32" stop-color="#4ce5d8"/>
+      <stop offset=".53" stop-color="#ffe98e"/>
+      <stop offset=".78" stop-color="#64dddb"/>
+      <stop offset="1" stop-color="#50bed8" stop-opacity=".45"/>
+    </linearGradient>
+    <linearGradient id="heat" x2=".85" y2=".8">
+      <stop stop-color="#ff9b54"/>
+      <stop offset=".35" stop-color="#ffdf78"/>
+      <stop offset=".67" stop-color="#4bedd3"/>
+      <stop offset="1" stop-color="#4882e4"/>
+    </linearGradient>
+    <clipPath id="box"><rect width="1120" height="182" rx="16"/></clipPath>
+  </defs>
+  <g clip-path="url(#box)">
+    <rect width="1120" height="182" fill="#0e2330"/>
+    <g fill="none" stroke="url(#flow)" stroke-width="2">
+    <path opacity="1.00" d="M532 86 C712 86 692 40 800 40 S911 83 1140 83"/>
+    <path opacity="0.92" d="M532 76 C712 76 692 33.5 800 33.5 S911 73 1140 73"/>
+    <path opacity="0.84" d="M532 66 C712 66 692 27 800 27 S911 63 1140 63"/>
+    <path opacity="0.77" d="M532 56 C712 56 692 20.5 800 20.5 S911 53 1140 53"/>
+    <path opacity="0.69" d="M532 46 C712 46 692 14 800 14 S911 43 1140 43"/>
+    <path opacity="0.61" d="M532 36 C712 36 692 7.5 800 7.5 S911 33 1140 33"/>
+    <path opacity="0.53" d="M532 26 C712 26 692 1 800 1 S911 23 1140 23"/>
+    <path opacity="0.45" d="M532 16 C712 16 692 -5.5 800 -5.5 S911 13 1140 13"/>
+    <path opacity="0.38" d="M532 6 C712 6 692 -12 800 -12 S911 3 1140 3"/>
+    <path opacity="0.30" d="M532 -4 C712 -4 692 -18.5 800 -18.5 S911 -7 1140 -7"/>
+    <path opacity="1.00" d="M532 96 C712 96 692 142 800 142 S911 99 1140 99"/>
+    <path opacity="0.92" d="M532 106 C712 106 692 148.5 800 148.5 S911 109 1140 109"/>
+    <path opacity="0.84" d="M532 116 C712 116 692 155 800 155 S911 119 1140 119"/>
+    <path opacity="0.77" d="M532 126 C712 126 692 161.5 800 161.5 S911 129 1140 129"/>
+    <path opacity="0.69" d="M532 136 C712 136 692 168 800 168 S911 139 1140 139"/>
+    <path opacity="0.61" d="M532 146 C712 146 692 174.5 800 174.5 S911 149 1140 149"/>
+    <path opacity="0.53" d="M532 156 C712 156 692 181 800 181 S911 159 1140 159"/>
+    <path opacity="0.45" d="M532 166 C712 166 692 187.5 800 187.5 S911 169 1140 169"/>
+    <path opacity="0.38" d="M532 176 C712 176 692 194 800 194 S911 179 1140 179"/>
+    <path opacity="0.30" d="M532 186 C712 186 692 200.5 800 200.5 S911 189 1140 189"/>
+    </g>
+    <circle cx="800" cy="91" r="39" stroke="url(#heat)" stroke-width="10" fill="#162f42"/>
+    <path d="M630 81l11 1-10 4M958 103l11-1-10-4M720 145l10-5-6 9" fill="#c2ffef"/>
+  </g>
+  <path d="M54 54v35q0 30 30 30h36" stroke="url(#heat)" fill="none" stroke-width="22"/>
+  <path d="M37 49h34m55 53v34" stroke="#dcfff5" stroke-width="7" stroke-linecap="round"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="166" y="88" fill="#f1faf8" font-size="62" font-weight="700" letter-spacing="-2">Pipe Flow Lab</text>
+    <g fill="#153943" stroke="#2a5962">
+      <rect x="169" y="109" width="97" height="32" rx="7"/>
+      <rect x="277" y="109" width="109" height="32" rx="7"/>
+      <rect x="397" y="109" width="110" height="32" rx="7"/>
+      <rect x="518" y="109" width="66" height="32" rx="7"/>
+    </g>
+    <g fill="#a0f5de" font-size="18" font-weight="bold" text-anchor="middle">
+      <text x="217" y="131">Three.js</text>
+      <text x="331" y="131">WebGL 2</text>
+      <text x="452" y="131">WebGPU</text>
+      <text x="551" y="131">CPU</text>
+    </g>
+  </g>
+</svg>
