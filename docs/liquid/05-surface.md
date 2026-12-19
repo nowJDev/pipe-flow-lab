@@ -28,9 +28,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-surface.test.js`에 구의 앞뒤 깊이, 가림과 두께, 해상도 변경과 렌더 실패 사례를 작성한다.
-- [ ] `node --test test/liquid-surface.test.js`로 해당 기능이 없어 실패하는지 확인한다.
+두 장치 모두 Three.js WebGL 2로 표시한다. 수면의 깊이와 두께는 별도로 계산한다. 중첩된 유리의 앞뒤 면은 광학적으로 분리하지 않는다. [실행 기록과 한계](results.md)를 함께 확인한다.
+
+- [x] `test/liquid-surface.test.js`에 구의 앞뒤 깊이, 가림과 두께, 해상도 변경과 렌더 실패 사례를 작성한다.
+- [x] `node --test test/liquid-surface.test.js`로 해당 기능이 없어 실패하는지 확인한다.
 - [ ] `src/simulation/liquid/` 아래 `surface.js`, `gpu/surface.wgsl`, `surface.glsl`에 위 계산과 상태 처리를 구현한다. 프레임마다 임시 자원을 생성하지 않고 `view.js`와 `gpu/view.js`에서 크기 변경과 자원 반환을 관리한다.
-- [ ] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
+- [x] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
 - [ ] Chrome에서 유리컵 안과 밖, 머그 뒤의 물방울, 두 컵 사이의 빈틈과 마른 바닥을 회전해 확인한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.
+- [x] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.

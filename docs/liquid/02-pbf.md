@@ -26,9 +26,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-pbf.test.js`에 경계에 걸친 입자 쌍, 단독 낙하, 압축된 입자군의 보정 사례를 작성한다.
-- [ ] `node --test test/liquid-pbf.test.js`로 해당 기능이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `particles.js`, `neighbors.js`, `pbf.js`, `liquid.worker.js`에 위 계산과 상태 처리를 구현한다. `view.js`의 입자 모드로 CPU 표본을 그린다.
-- [ ] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
+시간 상한은 1/240초, 위치 제약은 최대 4회다. 계산이 밀리면 벽시계보다 느리게 재생한다. [실행 기록과 한계](results.md)를 함께 확인한다.
+
+- [x] `test/liquid-pbf.test.js`에 경계에 걸친 입자 쌍, 단독 낙하, 압축된 입자군의 보정 사례를 작성한다.
+- [x] `node --test test/liquid-pbf.test.js`로 해당 기능이 없어 실패하는지 확인한다.
+- [x] `src/simulation/liquid/` 아래 `particles.js`, `neighbors.js`, `pbf.js`, `liquid.worker.js`에 위 계산과 상태 처리를 구현한다. `view.js`의 입자 모드로 CPU 표본을 그린다.
+- [x] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
 - [ ] Chrome에서 입자 수를 바꿔 낙하와 정지 수조를 비교하고 수동 정지와 숨김 후 시간 점프가 없는지 확인한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.
+- [x] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.

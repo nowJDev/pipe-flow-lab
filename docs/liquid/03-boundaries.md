@@ -25,9 +25,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-boundaries.test.js`에 열린 입구와 얇은 벽의 교차, 회전 벽의 상대 속도, 유입 잔여량 사례를 작성한다.
-- [ ] `node --test test/liquid-boundaries.test.js`로 해당 기능이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `boundaries.js`, `emitter.js`, `motion.js`에 위 계산과 상태 처리를 구현한다. 1단계의 용기 정의와 2단계의 보정 루프에 연결한다.
-- [ ] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
+근거리 단면 거리와 투영을 사용한다. 빠른 궤적은 재분할한다. 모든 자세의 움직이는 삼각형에 대한 연속 충돌 증명은 남아 있다. [실행 기록과 한계](results.md)를 함께 확인한다.
+
+- [x] `test/liquid-boundaries.test.js`에 열린 입구와 얇은 벽의 교차, 회전 벽의 상대 속도, 유입 잔여량 사례를 작성한다.
+- [x] `node --test test/liquid-boundaries.test.js`로 해당 기능이 없어 실패하는지 확인한다.
+- [x] `src/simulation/liquid/` 아래 `boundaries.js`, `emitter.js`, `motion.js`에 위 계산과 상태 처리를 구현한다. 1단계의 용기 정의와 2단계의 보정 루프에 연결한다.
+- [x] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
 - [ ] Chrome에서 컵을 빠르게 기울여도 벽을 통과하지 않고 입구를 통해 흐르는지, 막힌 노즐을 열어도 물이 폭발적으로 생성되지 않는지 확인한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.
+- [x] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.

@@ -1,5 +1,6 @@
 // 장면 입력과 Worker 작업 세대를 관리하고 탭별 시점과 계산 상태를 보존한다.
 import './styles.css';
+import { nextTab } from './simulation/liquid/vessels.js';
 import { createGuide } from './guide/index.js';
 import { validationPanel } from './validation-panel.js';
 import { engineering, fmt } from './engineering.js';
@@ -599,11 +600,12 @@ function createViewer(panel, create) {
 const guide = createGuide($('algorithm-guide'), info => pipe?.readProbe(info));
 guide.select('pipe');
 const pipe = createViewer($('pipe-panel'), createPipe);
-let flow;
-const tabs = [$('pipe-tab'), $('flow-tab')];
+let flow, liquid, loading, disposed = false;
+const tabs = [...document.querySelectorAll('.scene-tabs [role=tab]')];
 function sync() {
   pipe?.sync();
   flow?.sync();
+  liquid?.sync();
 }
 function activate(active) {
   for (const tab of tabs) {
@@ -612,16 +614,25 @@ function activate(active) {
     tab.tabIndex = selected ? 0 : -1;
     $(tab.getAttribute('aria-controls')).hidden = !selected;
   }
-  guide.select(active === tabs[0] ? 'pipe' : 'flow');
-  if (!$('flow-panel').hidden && !$('flow-play').disabled) flow ??= createViewer($('flow-panel'), createFlow);
+  const key = active.id.split('-')[0];
+  guide.select(key);
+  if (key === 'flow' && !$('flow-play').disabled) flow ??= createViewer($('flow-panel'), createFlow);
+  if (key === 'liquid' && !liquid && !loading) {
+    loading = import('./simulation/liquid/index.js').then(({createLiquid}) => {
+      const panel = $('liquid-panel');
+      if (!disposed && !panel.hidden) {
+        liquid = createViewer(panel, () => createLiquid(panel, event => guide.update(event)));
+        liquid?.sync();
+      }
+    }).catch(error => { $('l-status').textContent = '액체 화면 로드 실패 · ' + error.message; })
+      .finally(() => { loading = null; });
+  }
   sync();
 }
-
 for (const tab of tabs) {
   tab.onclick = () => activate(tab);
   tab.onkeydown = event => {
-    const next = { Home: tabs[0], End: tabs[1], ArrowLeft: tabs[1 - tabs.indexOf(tab)],
-      ArrowRight: tabs[1 - tabs.indexOf(tab)] }[event.key];
+    const next = tabs[nextTab(tabs.indexOf(tab),event.key,tabs.length)];
     if (!next) return;
     event.preventDefault();
     activate(next);
@@ -629,6 +640,12 @@ for (const tab of tabs) {
   };
 }
 document.addEventListener('visibilitychange', sync);
+window.addEventListener('pageshow', e => { if (e.persisted) sync(); });
 window.addEventListener('pagehide', event => {
-  if (!event.persisted) { guide.dispose(); pipe?.dispose(); flow?.dispose(); }
+  if (event.persisted) return liquid?.sync(false);
+  disposed = true;
+  guide.dispose();
+  pipe?.dispose();
+  flow?.dispose();
+  liquid?.dispose();
 });

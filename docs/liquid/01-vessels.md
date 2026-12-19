@@ -37,9 +37,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-vessels.test.js`에 탭 순환, 250 mL 원통의 용량, 고정 카메라에서의 좌표 변환 사례를 작성한다.
-- [ ] `node --test test/liquid-vessels.test.js`로 해당 기능이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `vessels.js`, `controls.js`, `index.js`에 위 계산과 상태 처리를 구현한다. `index.html`, `src/main.js`, `src/styles.css`와 `src/guide/index.js`, `src/guide/content.js`를 연결하고 `view.js`에 용기 메시와 카메라를 둔다.
-- [ ] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
+두 원통을 포함해 여덟 형상을 지원한다. 기울기는 Z축 한 방향으로 제한한다. 머그 손잡이는 보수적인 외접 반경에 포함한다. [실행 기록과 한계](results.md)를 함께 확인한다.
+
+- [x] `test/liquid-vessels.test.js`에 탭 순환, 250 mL 원통의 용량, 고정 카메라에서의 좌표 변환 사례를 작성한다.
+- [x] `node --test test/liquid-vessels.test.js`로 해당 기능이 없어 실패하는지 확인한다.
+- [x] `src/simulation/liquid/` 아래 `vessels.js`, `controls.js`, `index.js`에 위 계산과 상태 처리를 구현한다. `index.html`, `src/main.js`, `src/styles.css`와 `src/guide/index.js`, `src/guide/content.js`를 연결하고 `view.js`에 용기 메시와 카메라를 둔다.
+- [x] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
 - [ ] Chrome에서 세 탭을 키보드로 왕복하고 여섯 용기의 입구, 손잡이 집기와 취소 동작을 확인한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.
+- [x] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.

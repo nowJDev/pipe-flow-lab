@@ -1,0 +1,58 @@
+// 격자 초기 충전과 체적 유량 기반 급수를 처리한다.
+import {add} from './particles.js';
+import {world,lip,radius} from './vessels.js';
+import {sweep,contains} from './boundaries.js';
+
+export function fill(s,ml,c=s.cups[0]){
+  const wanted=Math.round(ml/s.unit),d=s.d,r=d/2,m=Math.ceil((c.R+.012)/d);
+  let seed=17,count=0;
+  for(let y=r;y<=lip(c,0)-r+1e-9&&count<wanted;y+=d){
+    const layer=[];
+    for(let a=-m;a<=m;a++)for(let b=-m;b<=m;b++){
+      const x=a*d,z=b*d,t=Math.atan2(z,x);
+      if(Math.hypot(x,z)+r>radius(c,y,t)+1e-9)continue;
+      const p=world(c,x,y,z);
+      if(!sweep(c,p,p,r-1e-8))layer.push([seed=seed*16807%2147483647,p]);
+    }
+    layer.sort((a,b)=>a[0]-b[0]);
+    for(const [,p] of layer){
+      if(count>=wanted||add(s,...p)<0)break;
+      count++;
+    }
+  }
+  s.initial=count;s.shortfall=Math.max(0,ml-count*s.unit);
+  return count;
+}
+export function emit(s,dt){
+  if(!s.pour)return;
+  const d=s.d;
+  s.remainder=(s.remainder||0)+s.rate*dt;
+  const nozzle=s.spots??=[[0,0]];
+  if(nozzle.length===1)for(let i=-8;i<=8;i++)for(let j=-8;j<=8;j++){
+    if((i||j)&&Math.hypot(i,j)*d<=.008)nozzle.push([i*d,j*d]);
+  }
+  while(s.remainder+1e-10>=s.unit){
+    let ok=false;
+    for(let j=0;j<nozzle.length;j++){
+      const [a,z]=nozzle[(s.cursor||0)%nozzle.length];
+      s.cursor=(s.cursor||0)+1;
+      const p=[s.nozzle+a,s.height-.006,z];
+      if(s.cups.some(c=>sweep(c,p,p,d*.5)))continue;
+      let free=true;
+      for(let i=s.n-1;i>=0;i--)if((s.y[i]-p[1])**2+(s.x[i]-p[0])**2+(s.z[i]-z)**2<.72*d*d){free=false;break;}
+      if(free&&add(s,...p,0,-s.rate*1e-6/(Math.PI*.008**2))>=0){
+        if(s.inv){
+          s.inv.place[s.n-1]=s.cups.findIndex(c=>contains(c,...p))+1;
+          s.inv.origin[s.n-1]=0;
+        }
+        s.remainder-=s.unit;s.created=(s.created||0)+1;ok=true;break;
+      }
+    }
+    if(!ok){
+      s.pour=false;
+      s.block=s.n>=s.capacity?'입자 한도 도달':'노즐 막힘';
+      s.unsent=(s.unsent||0)+Math.floor(s.remainder/s.unit)*s.unit;
+      s.remainder%=s.unit;break;
+    }
+  }
+}

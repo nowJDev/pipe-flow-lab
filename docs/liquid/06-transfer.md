@@ -31,9 +31,11 @@
 
 ## 구현과 검증 순서
 
-- [ ] `test/liquid-transfer.test.js`에 중복 집계, 움직이는 입구의 왕복 통과, 유량과 질량 수지 사례를 작성한다.
-- [ ] `node --test test/liquid-transfer.test.js`로 해당 기능이 없어 실패하는지 확인한다.
-- [ ] `src/simulation/liquid/` 아래 `inventory.js`, `instruments.js`, `materials.js`에 위 계산과 상태 처리를 구현한다. `index.html`과 액체 제어기에 A·B 선택 및 잔량·유량·질량 수지를 연결한다.
-- [ ] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
-- [ ] Chrome에서 A에서 B로 붓고 다시 A로 일부를 되돌린 뒤 공중·받침·배수까지 합산한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.
+두 방향 자동 복귀와 수지를 시험했다. 입구 판정은 국소 좌표의 높이와 이전 소속을 사용한다. 기울인 컵의 수위는 단면 표본의 근삿값이다. [실행 기록과 한계](results.md)를 함께 확인한다.
+
+- [x] `test/liquid-transfer.test.js`에 중복 집계, 움직이는 입구의 왕복 통과, 유량과 질량 수지 사례를 작성한다.
+- [x] `node --test test/liquid-transfer.test.js`로 해당 기능이 없어 실패하는지 확인한다.
+- [x] `src/simulation/liquid/` 아래 `inventory.js`, `instruments.js`, `materials.js`에 위 계산과 상태 처리를 구현한다. `index.html`과 액체 제어기에 A·B 선택 및 잔량·유량·질량 수지를 연결한다.
+- [x] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
+- [x] Chrome에서 A에서 B로 붓고 다시 A로 일부를 되돌린 뒤 공중·받침·배수까지 합산한다.
+- [x] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.

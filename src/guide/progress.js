@@ -5,6 +5,7 @@ export function accept(state, event) {
   const { channel, jobId, kind } = event;
   const old = state[channel];
   if (old && jobId < old.jobId) return false;
+  if (channel==='liquid' && old?.jobId===jobId && event.step<old.step) return false;
   if (channel === 'flow' && kind !== 'start') {
     if (!old || jobId !== old.jobId || old.cancelled || old.error) return false;
     if (event.steps < old.steps) return false;
@@ -45,7 +46,14 @@ function pipePath(p) {
     p.error || (p.source ? (full ? '전체 · ' : '국소 · 모의 시간 ') + timing + (p.delayed ? ' · 지연' : '') : '표면에 소스를 지정하세요.'));
 }
 
-export function projectProgress({ pipe, flow:f, draft }) {
+export function projectProgress({ pipe, flow:f, draft, liquid }) {
+  if(liquid){
+    const loop=['LStep','LSolve','LWall','LMeasure'];
+    const active=liquid.error?['LError']:!liquid.backend?['LDevice']:liquid.playing?loop:['LPause'];
+    return [path('liquid',active,liquid.backend?['LInput','LDevice']:['LInput'],[],
+      liquid.error?'오류':!liquid.backend?'준비':liquid.playing?'스텝 계산 중':'일시정지',
+      liquid.error||(!liquid.backend?'':liquid.backend+' · '+liquid.step+'스텝 · '+liquid.n+'입자'))];
+  }
   if (pipe) return [pipePath(pipe)];
   if (!f) return [];
   const cpu = f.backend === 'cpu';

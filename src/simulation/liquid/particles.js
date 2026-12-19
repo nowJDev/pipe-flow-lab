@@ -1,0 +1,37 @@
+// 입자 ID와 물리량을 성분별 연속 배열에 저장한다.
+export const fields='x y z u v w oldX oldY oldZ rho lambda dx dy dz gx gy gz diag solid nx ny nz wallU wallV wallW'.split(' ');
+export function particles(capacity,d) {
+  if(!(d>0&&Number.isFinite(d)&&capacity>=1))throw RangeError('입자 설정을 확인하세요.');
+  const s={capacity,d,n:0,time:0,step:0,g:9.81,maxSpeed:0,unit:d**3*1e6,iterations:4,
+    phase:new Uint8Array(capacity),id:new Uint32Array(capacity),serial:0};
+  for(const name of fields)s[name]=new Float32Array(capacity);
+  return s;
+}
+export function add(s,x,y,z,u=0,v=0,w=0,phase=0){
+  if(s.n>=s.capacity)return -1;
+  const i=s.n++;
+  s.x[i]=x;s.y[i]=y;s.z[i]=z;s.u[i]=u;s.v[i]=v;s.w[i]=w;
+  s.phase[i]=phase;s.id[i]=++s.serial;
+  return i;
+}
+export function save(s){
+  s.oldX.set(s.x.subarray(0,s.n));
+  s.oldY.set(s.y.subarray(0,s.n));
+  s.oldZ.set(s.z.subarray(0,s.n));
+}
+export function finish(s,dt) {
+  let max=0,excess=0;
+  for(let i=0;i<s.n;i++){
+    const v2=s.u[i]**2+s.v[i]**2+s.w[i]**2;
+    max=Math.max(max,v2);
+    excess=Math.max(excess,s.rho[i]-1);
+    if(!Number.isFinite(v2+s.x[i]+s.y[i]+s.z[i]+excess))throw Error('비유한 입자 상태');
+  }
+  s.maxSpeed=Math.sqrt(max);
+  s.compression=excess;
+  s.time+=dt;
+  s.step++;
+}
+export function timeStep(s,wall=0) {
+  return Math.min(1/240,.25*s.d/(s.maxSpeed+wall||.001),Math.sqrt(.25*s.d/(Math.abs(s.g)||.001)));
+}

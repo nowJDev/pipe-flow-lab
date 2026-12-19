@@ -1,0 +1,34 @@
+/* 액체 조작과 물의 위치별 계측값을 정렬한다. */
+#liquid-view canvas { touch-action:none; }
+#liquid-view .telemetry { max-width:calc(100% - 24px); }
+#l-tools { font-size:.82rem; padding:6px 12px 14px; }
+.l-row, .l-row label { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+.l-row { padding:10px 0; gap:9px; }
+.l-row input, .l-row select, .l-row button, #l-tools>details button {
+  font:inherit; background:#f5faf6; color:var(--ink); border:1px solid #b9cec2;
+  padding:7px 10px; border-radius:6px; min-height:34px;
+}
+.l-row input[type=number] { width:78px; }
+.l-row input[type=range] { width:112px; padding:0; accent-color:#106958; }
+.l-row button:hover { background:#d7ebe2; }
+.l-row button.l-key { background:#175f52; color:#fff; }
+.l-row button[aria-pressed=true] { color:white; background:#995426; }
+#l-tools summary { cursor:pointer; line-height:2.3; font-weight:bold; }
+#l-tools details { border-top:1px solid var(--edge); padding:3px; }
+#l-tools p { margin:6px 0 10px; color:var(--quiet); line-height:1.6; }
+#l-meters { display:grid; grid-template-columns:repeat(auto-fit,minmax(112px,1fr)); background:#eef4f0; border-radius:7px; padding:8px; gap:6px; }
+#l-meters span { font-size:.75rem; padding:4px 9px; color:var(--quiet); }
+#l-meters strong { display:block; color:#144b40; font:700 1.03rem/1.6 var(--technical); }
+#l-legend:empty, #l-note:empty, #l-tools [hidden] { display:none; }
+#l-tools button:disabled { opacity:.56; cursor:default; }
+#l-meters:has(> :only-child) { grid-template-columns:1fr; }
+#liquid-view .telemetry { flex-wrap:wrap; white-space:normal; }
+#liquid-view .telemetry span { overflow-wrap:anywhere; max-width:100%; }
+#l-note:not(:empty) { color:#86501a; }
+@media(max-width:580px){
+  #l-tools { padding-inline:2px; }
+  .scene-tabs button { font-size:.75rem; padding-inline:3px; }
+  #liquid-view .viewport-actions { gap:4px; }
+  #liquid-view .reset { margin-left:0; }
+  #l-meters { grid-template-columns:repeat(2,1fr); }
+}

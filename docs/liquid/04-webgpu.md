@@ -35,9 +35,11 @@
 
 ## 구현과 검증 순서
 
+PBF의 이웃 탐색과 위치 보정을 가속한다. Worker에서 매 스텝의 승인 상태를 보존하므로 장치 손실 시 미완료 스텝만 CPU가 인수한다. 장치 내 전용 렌더링은 남아 있다. [실행 기록과 한계](results.md)를 함께 확인한다.
+
 - [ ] `test/liquid-backend.test.js`에 지원 불가, 한도 부족, 복구 중 취소, 체크포인트 이후 명령의 중복 실행 사례를 작성한다.
-- [ ] `node --test test/liquid-backend.test.js`로 해당 기능이 없어 실패하는지 확인한다.
+- [x] `node --test test/liquid-backend.test.js`로 해당 기능이 없어 실패하는지 확인한다.
 - [ ] `src/simulation/liquid/` 아래 `backend.js`, `checkpoint.js`, `gpu/solver.js`, `gpu/pbf.wgsl`에 위 계산과 상태 처리를 구현한다. `gpu/view.js`와 CPU 실행기의 이벤트를 공통 제어기에 연결한다.
-- [ ] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
+- [x] 같은 시험을 다시 실행해 정상값, 경곗값과 실패 상태를 확인한다.
 - [ ] Chrome에서 GPU 지원·미지원, 한도 부족, 장치 손실 중 초기화를 시험하고 복구한 질량과 재생 시각을 비교한다.
-- [ ] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.
+- [x] [공통 검사](README.md#단계별-완료-기준)를 마치고 결과와 한계를 기록한다.

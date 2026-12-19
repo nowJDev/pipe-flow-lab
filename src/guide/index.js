@@ -98,9 +98,9 @@ export function createGuide(root, readProbe) {
         if (!instance) {
           instance = {};
           try {
-            const module = await mount();
+            const module = tab==='liquid' && id!=='steps' ? await import('./liquid.js') : await mount();
             if (!current()) return;
-            instance = module.mount(host, tab, current, state);
+            instance = module.mount(host, tab, current, state, id);
           } catch {
             if (!current()) return;
             instance = null;
@@ -122,7 +122,7 @@ export function createGuide(root, readProbe) {
     select,
     update(event) {
       if (!accept(state,event) || !visible.size || document.hidden) return;
-      const continuous = ['probe','pick','pipeSnapshot','progress','flowSnapshot','validationProgress'].includes(event.kind)
+      const continuous = ['sample','probe','pick','pipeSnapshot','progress','flowSnapshot','validationProgress'].includes(event.kind)
         && !event.done && !['converged','limit'].includes(event.stage);
       const delay = last + 100 - performance.now();
       if (continuous && delay > 0) timer ??= setTimeout(flush, delay);

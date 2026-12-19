@@ -1,0 +1,12 @@
+flowchart TD
+    accTitle: 액체 유동 계산과 계측
+    accDescr: 입력과 장치를 확정한 뒤 급수, 이동, 밀도 보정과 벽 충돌을 반복하고 원래 입자로 잔량을 측정한다.
+    LInput["용기와 물성 선택"] --> LDevice["장치와 입자 간격 확정"]
+    LDevice --> LStep["급수와 용기 이동"]
+    LStep --> LSolve["이웃 탐색과 유체 보정"]
+    LSolve --> LWall["벽 충돌과 입구 통과 검사"]
+    LWall --> LMeasure["질량 수지와 수면 표시"]
+    LMeasure -->|계속| LStep
+    LMeasure -->|정지| LPause["상태 보존"]
+    LPause -->|재개| LStep
+    LSolve -->|오류| LError["직전 정상 상태와 사유"]

@@ -5,7 +5,7 @@ import { el, button } from './dom.js';
 let library, serial = 0;
 
 export function describe(raw) {
-  const nodes = [...raw.matchAll(/\b([PDF][A-Z][a-z]+)[\[{]"([^"]+)"/g)].map(([, id, label]) => [id, label]);
+  const nodes = [...raw.matchAll(/\b([PDFL][A-Z][a-z]+)[\[{]"([^"]+)"/g)].map(([, id, label]) => [id, label]);
   return {
     title: raw.match(/accTitle: (.+)/)[1],
     description: raw.match(/accDescr: (.+)/)[1],
@@ -23,6 +23,7 @@ export async function render(draw, current) {
 
 export async function renderDiagram(host, key, current, redraw) {
   const sources = {
+    liquid: () => import('./diagrams/liquid.mmd?raw'),
     pipe: () => import('./diagrams/pipe.mmd?raw'),
     flow: () => import('./diagrams/flow.mmd?raw'),
     device: () => import('./diagrams/device.mmd?raw'),
@@ -123,7 +124,7 @@ export function mount(host, tab, current, state) {
     for (const {target} of entries) center(target, false);
   });
   function redraw() {
-    const paths = projectProgress(tab === 'pipe' ? {pipe:state.pipe} : {flow:state.flow, draft:state.draft});
+    const paths = projectProgress(tab==='liquid' ? {liquid:state.liquid || {}} : tab === 'pipe' ? {pipe:state.pipe} : {flow:state.flow, draft:state.draft});
     for (const result of paths) highlight(containers[result.diagram], result);
     for (const graph of host.querySelectorAll('.guide-scroll > svg')) {
       const figure = graph.parentElement;
@@ -133,7 +134,7 @@ export function mount(host, tab, current, state) {
       }
     }
   }
-  for (const key of tab === 'pipe' ? ['pipe'] : ['flow', 'device']) {
+  for (const key of tab === 'flow' ? ['flow', 'device'] : [tab]) {
     const container = el('div', null, 'guide-graph');
     containers[key] = container;
     host.append(container);
