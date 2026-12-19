@@ -9,6 +9,7 @@
 | 통합 구현 | 계산 장치·품질 선택, 성능 측정과 저장, GPU 해석기, 장애 복구, 외부 노출면 판정 |
 | 세부 형상 | [공통 설계](#7-세부-형상-유동-해석-설계), [단계별 구현](flow-detail/README.md), [브라우저 검증](flow-detail/results.md) |
 | 공력 계산 | [5~7단계 공력 계산과 검증](#8-공력-계산과-검증-설계)에서 최적화·물리 단위·검증기 계약을 정의한다. |
+| 해설 설계 | [3D 화면 아래 알고리즘 해설](#9-알고리즘-해설-화면-설계)과 [분야별 개발 순서](algorithm-guide/README.md)를 정의한다. 구현 전이다. |
 
 ## 1. 화면과 상태
 
@@ -404,3 +405,53 @@ validationResult { jobId, caseId, caseVersion, status, reason?, requested, appli
 각 [분야별 문서](flow-detail/README.md#5단계부터-7단계까지의-설계)의 실패 시험부터 시작한다. 5단계에서는 면 부호와 컴파일 실패, 6단계에서는 단위 혼동과 하향 후 중복 집계, 7단계에서는 다른 조건을 통과로 기록하는 오류를 우선 검토한다. 실제 모듈과 자동·브라우저 검증 자료를 단계별로 함께 커밋한다. 검증 실행은 일반 start와 별도로 `validate` 메시지에 caseId와 backend를 보내 처리한다. 각 격자는 같은 실행 안에서 순차 처리하고 실제 d와 방위로 행을 구별한다. 장치 하향 적용은 허용하지 않는다.
 
 실행 중 외부 서비스나 추가 인증은 필요하지 않다. 참고 데이터는 출처와 사용 조건을 확인한 수치만 버전 관리한다. 외부 CAD, 시험 원본, 개인 장치 식별값은 번들에 포함하지 않는다. 비교 도구는 개발용 모듈로 분리한다.
+
+## 9. 알고리즘 해설 화면 설계
+
+[알고리즘 근거](simulation-algorithms.md#화면에서-계산-원리를-설명하는-방법) · [해설 1~7단계 목차](algorithm-guide/README.md)
+
+**기준과 범위.** `536eafe`의 두 탭에서 기존 3D 화면과 조작 영역을 유지하고 카메라 안내 아래에 하나의 해설 영역을 둔다. 이 절은 후속 구현 설계다. 수치해석기, Worker 계산 주기, 종료 문턱, 장치 선택 정책, 기본 시점과 `start.bat`은 현행을 유지한다.
+
+### 9.1 화면과 모듈
+
+| 단계 | 사용자 동작 | 파일과 책임 |
+| ---: | --- | --- |
+| [1](algorithm-guide/01-layout.md) | 스크롤하거나 탭을 바꾼다. | `index.html`, `src/styles.css`, `src/main.js`에서 `src/guide/index.js`와 `content.js`를 연결한다. |
+| [2](algorithm-guide/02-flowcharts.md) | 계산 경로를 읽는다. | `diagrams.js`가 세 Mermaid 소스를 선택하고 SVG와 대체 목록을 관리한다. |
+| [3](algorithm-guide/03-equations.md) | 기호와 단위를 확인한다. | `equations.js`가 모드별 일반식, 평문과 KaTeX 출력을 관리한다. |
+| [4](algorithm-guide/04-evidence.md) | 기록과 이번 검증을 비교한다. | `evidence.js`와 `charts.js`가 출처를 구분해 표와 차트를 만든다. |
+| [5](algorithm-guide/05-substitution.md) | 풍속·소스·선택점을 바꾼다. | `values.js`가 `src/engineering.js`, `src/scenes.js`, `src/main.js`에서 받은 숫자를 식에 연결한다. |
+| [6](algorithm-guide/06-progress.md) | 실행과 복구를 지켜본다. | `progress.js`가 현재 상태를 노드 집합과 텍스트로 변환한다. |
+| [7](algorithm-guide/07-explorers.md) | 이웃과 방향을 직접 선택한다. | `explorers.js`와 `lattice-view.js`가 주 장면과 분리한 SVG·Three.js 모형을 그린다. |
+
+경로를 생략한 새 모듈은 `src/guide/`에 둔다. 해설 전체를 최초 진입 때 그리면 3D 첫 표시와 경쟁한다. 한편 정적 그림만 두면 입력이나 실행 경로를 반영하기 어렵다. 소개·평문은 즉시 읽게 하고 차트·수식·도식·보조 모형은 사용자가 해당 섹션에 접근할 때 불러온다.
+
+### 9.2 이벤트와 데이터 수명
+
+`createGuide(root)`는 최초 배관 화면에서 한 번 만든다. `select(tab)`은 표시 채널만 바꾸고 `update(event)`는 아래 정보를 탭별로 저장한다. `dispose()`는 멱등으로 구현한다. 다음은 화면 내부의 전달 규약이며 [Worker 메시지](#5-worker-계약과-수명)를 변경하지 않는다.
+
+```text
+pipe   { kind, jobId, field?, revision?, presetId?, lengthM?, settings?,
+         source?, probe?, simulationTimeS?, running?, done?, delayed? }
+flow   { kind, jobId, modelId?, angle?, geometryKey?, requestedBackend?,
+         backend?, appliedGrid?, maxD?, blockCounts?, fluxVariant?, reason?,
+         appliedConditions?, stage?, steps?, maxSteps?, residual?, loads?, cp? }
+draft  { kind, modelId, dirty, conditions?, partial?, error? }
+check  { kind, jobId, caseId, backend?, steps?, status?, metrics?, reason? }
+```
+
+- `event.channel`은 위 네 이름 중 하나다. `kind`는 허용한 원래 이벤트명 또는 화면 동작명이다. 배관은 `configure / geometryReady / setSource / setRunning / pipeSnapshot / probe / reset / error`, 유동은 `start / measuring / selected / progress / flowSnapshot / pick / cancel / error`를 쓴다. `flowSnapshot.status`와 `progress.stage`는 같은 `stage`로 정규화한다. 초안은 `edit / apply / reset`, 검증은 `validate / validationProgress / validationResult / cancel / reset`을 사용한다.
+- `src/main.js`가 기존 작업 번호·형상·시간 검사를 먼저 수행한다. 배관 상태는 `jobId + field + revision`, 유동은 `jobId + geometryKey`, 검증은 `jobId + caseId`로 분리한다. 새 작업 전까지 `selected`가 확정한 실제 형상을 사용한다. 작업 번호 변경 시 대상 채널의 카운터와 대입 결과를 초기화한다. 검증 중 완료된 일반 해석을 보존하고, 검증을 끝내면서 일반 계산을 재시작하면 새 번호로 받는다.
+- `src/engineering.js`가 편집 여부와 환산 결과를 전달한다. 초안이 유효해도 적용 전에는 기존 동압과 혼용하지 않는다. 모델을 바꾸면 초안과 기준량을 초기화하고, 같은 모델에서 시점과 도색만 바꾸면 보존한다. `src/validation-panel.js`가 결과를 표시할 때 승인된 요약만 전달한다.
+- `cp`는 선택점의 압력계수 또는 `null`이다. 배관의 `probe`는 마지막 조회점 `{u, v, value, via}` 또는 `null`이다. `via`는 `pointer` 또는 `keyboard`다. 포인터가 화면을 벗어나도 해설용 좌표를 유지한다. 같은 작업·필드·리비전의 최신 분포로 [조회값을 갱신한다](algorithm-guide/05-substitution.md#배관). `loads`는 판정·평균 구간·계수·차원값·사유만 복사한다. `values`, `Cp` 배열, 유선 버퍼, 메시, GPU 자원을 해설에 보관하지 않는다. 기존 `recycle` 경로와 어긋나지 않도록 숫자 추출은 버퍼 반환 전에 끝낸다.
+
+### 9.3 성능과 실패 격리
+
+1. [Intersection Observer](https://developer.mozilla.org/en-US/docs/Web/API/Intersection_Observer_API)로 활성 탭의 섹션이 보이는지 관찰한다. 관찰 기능이 없으면 명시적으로 열 때 불러온다. 화면 밖에서는 계산 상태의 최신 요약만 저장한다. 해설이 보이지 않아도 주 화면의 계산을 일시정지하지 않는다.
+2. 비동기 렌더 요청은 `tab + section + generation`으로 확인한다. 탭 교체·폐기 후에 끝난 요청은 버리고 새 상태를 다시 읽는다. 수치가 바뀔 때 다이어그램을 다시 파싱하거나 3D 장면을 다시 만들지 않는다. 재시도는 실패한 해설 요소만 대상으로 한다.
+3. 예외가 나면 도식은 순서 목록, 수식은 평문, 차트는 표, 보조 3D는 SVG와 방향 목록으로 대체한다. 해설 오류를 시뮬레이션 실패 처리기로 보내지 않는다. 앱의 계산 버튼과 키보드 입력은 계속 동작해야 한다.
+4. `pagehide`에서 기존 장면의 정리 조건과 동일하게 처리한다. 뒤로 가기 캐시에 보존할 때는 리스너 중복 등록을 피하고 복귀 시 다시 측정한다. 실제 폐기 시에는 옵서버, 이벤트, 타이머, 프레임, 차트와 보조 렌더러를 정리한다.
+
+### 9.4 구현 완료 기준
+
+단계별 [시험 순서](algorithm-guide/README.md#공통-구현-규칙)와 [기존 성능 목표](#62-브라우저-검증과-성능-예산)를 함께 적용한다. 해설을 열기 전에는 해설 전용 뷰어와 라이브러리 리소스를 요청하지 않는지 네트워크 기록으로 확인한다. 새 입력, 미수렴, 부분 결측, 취소, 탭 복귀, GPU 미지원과 렌더링 모듈 실패를 검증한다. 구현 후에는 실제 모듈명과 측정 환경, 이전 빌드와의 차이 및 남은 한계를 이 절과 분야별 문서에 반영한다.
