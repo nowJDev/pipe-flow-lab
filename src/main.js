@@ -1,7 +1,7 @@
 // 장면 입력과 Worker 작업 세대를 관리하고 탭별 시점과 계산 상태를 보존한다.
 import './styles.css';
 import { createFlowView, createPipeView } from './scenes.js';
-import { metrics, sample } from './simulation/pipe/solver.js';
+import { metrics, sample, fullDuration } from './simulation/pipe/solver.js';
 import { normalize } from './simulation/flow/domain.js';
 import { palette } from './simulation/palette.js';
 
@@ -20,17 +20,20 @@ function createPipe() {
   });
   let hover, worker, fields, jobId = 0, field = 'temperature';
   const state = () => fields[field];
+  const options = panel.querySelector('.pipe-options');
+  const settings = Object.fromEntries(Object.entries(metrics).map(([key, { base, peak }]) =>
+    [key, { mode: 'full', rate: 1, reach: 1, base, peak }]));
   const format = value => value.toFixed(2) + ' ' + metrics[field].unit;
   const send = (type, data = {}) => worker?.postMessage({ type, jobId, field, ...data });
 
   function sync() {
-    const { running, source } = state();
-    send('setRunning', { running: running && Boolean(source), visible: visible(panel) });
-    $('pipe-play').textContent = running ? '일시정지' : '재생';
+    const { running, source, done } = state();
+    send('setRunning', { running: running && Boolean(source) && !done, visible: visible(panel) });
+    $('pipe-play').textContent = done ? '다시 재생' : running ? '일시정지' : '재생';
     $('pipe-play').disabled = !source;
     $('clear').disabled = !source;
     if (!worker) return;
-    $('pipe-status').textContent = !source ? '배관 표면을 클릭해 시작하세요.' : running ? '확산 중' : '일시정지';
+    $('pipe-status').textContent = !source ? '배관 표면을 클릭해 시작하세요.' : done ? '확산 완료' : running ? '확산 중' : '일시정지';
   }
 
   function probe() {
@@ -45,9 +48,13 @@ function createPipe() {
     const value = source && format(sample(grid, values, source.u, source.v));
     $('pipe-marker').textContent = value ?? '';
     $('pipe-reading').textContent = value ?? '—';
-    $('pipe-time').textContent = time.toFixed(1) + ' s · ' + metrics[field].speed + '×' + (delayed ? ' · 지연' : '');
+    const config = settings[field];
+    const full = config.mode === 'full';
+    const clock = full ? (time / config.rate).toFixed(1) + ' / ' + (fullDuration / config.rate).toFixed(1) + ' s'
+      : time.toFixed(1) + ' s · ' + config.rate * metrics[field].speed + '×';
+    $('pipe-time').textContent = clock + (delayed ? ' · 지연' : '');
     probe();
-    view.update(values, metrics[field], source);
+    view.update(values, config, source);
   }
 
   function message({ data }) {
@@ -60,7 +67,11 @@ function createPipe() {
     current.values = data.values;
     current.time = data.simulationTimeS;
     current.delayed = data.delayed;
-    if (data.field === field) render();
+    current.done = data.done;
+    if (data.field === field) {
+      render();
+      if (data.done) sync();
+    }
     worker.postMessage({ type: 'recycle', jobId, buffer }, [buffer]);
   }
 
@@ -74,8 +85,12 @@ function createPipe() {
     current.revision++;
     current.time = 0;
     current.source = { u, v };
+    hover = null;
+    current.done = false;
+    current.delayed = false;
+    options.open = false;
     if (!worker) return configure(true);
-    send('setSource', { u, v, revision: current.revision });
+    send('setSource', { u, v, revision: current.revision, settings: settings[field] });
     coordinates();
     sync();
   }
@@ -86,25 +101,50 @@ function createPipe() {
     current.source = null;
     current.running = true;
     current.delayed = false;
-    current.values.fill(metrics[field].base);
+    current.done = false;
+    current.values.fill(settings[field].base);
     current.time = 0;
     send('reset', { revision: current.revision });
     sync();
     render();
   }
+  function updateLabels() {
+    $('rate-label').value = $('rate').value + '×';
+    $('reach-label').value = $('reach').value + '%';
+    $('peak').setCustomValidity($('peak').valueAsNumber <= $('base').valueAsNumber
+      ? '최댓값은 최솟값보다 커야 합니다.' : '');
+  }
   function choose(key) {
     field = key;
-    const { base, peak, label, unit } = metrics[key];
+    const { label, unit } = metrics[key];
+    const { base, peak, mode, rate, reach } = settings[key];
+    $('diffusion').value = mode;
+    $('reach-control').hidden = mode !== 'full';
+    $('base').value = base;
+    $('peak').value = peak;
+    $('rate').value = rate;
+    $('reach').value = Math.round(reach * 100);
+    options.open = false;
+    updateLabels();
     for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.metric === key));
     $('pipe-legend-title').textContent = label + ' · ' + unit;
     $('pipe-ticks').replaceChildren(...Array.from({ length: 5 }, (_, i) => {
       const span = document.createElement('span');
-      span.textContent = base + (peak - base) * i / 4;
+      span.textContent = +((base + (peak - base) * i / 4).toFixed(4));
       return span;
     }));
     coordinates();
     sync();
     render();
+  }
+  function applySettings() {
+    const data = state();
+    data.values.fill(settings[field].base);
+    if (data.source) {
+      data.running = true;
+      setSource(data.source.u, data.source.v);
+    }
+    choose(field);
   }
   function fail(error) {
     worker?.terminate();
@@ -117,7 +157,7 @@ function createPipe() {
     hover = null;
     const presetId = $('preset').value;
     if (!retry) {
-      fields = Object.fromEntries(Object.entries(metrics).map(([key, config]) => [key, {
+      fields = Object.fromEntries(Object.entries(settings).map(([key, config]) => [key, {
         values: new Float32Array(grid.ns * grid.nphi).fill(config.base), revision: 0, time: 0, running: true,
       }]));
     }
@@ -131,7 +171,8 @@ function createPipe() {
       for (const [key, current] of Object.entries(fields)) {
         if (current.source) {
           current.time = 0;
-          send('setSource', { field: key, ...current.source, revision: current.revision });
+          current.done = false;
+          send('setSource', { field: key, settings: settings[key], ...current.source, revision: current.revision });
         }
       }
       choose(field);
@@ -140,14 +181,41 @@ function createPipe() {
 
   buttons.forEach(button => button.onclick = () => choose(button.dataset.metric));
   $('preset').onchange = () => configure();
+  $('diffusion').onchange = () => {
+    settings[field].mode = $('diffusion').value;
+    applySettings();
+  };
+  $('settings').oninput = updateLabels;
+  $('settings').onsubmit = event => {
+    event.preventDefault();
+    Object.assign(settings[field], {
+      rate: $('rate').valueAsNumber, reach: $('reach').valueAsNumber / 100,
+      base: $('base').valueAsNumber, peak: $('peak').valueAsNumber,
+    });
+    applySettings();
+  };
+  options.onkeydown = event => {
+    if (event.key === 'Escape') {
+      options.open = false;
+      options.querySelector('summary').focus();
+    }
+  };
   $('pipe-retry').onclick = () => configure(true);
-  $('coordinates').oninput = probe;
+  $('coordinates').oninput = () => {
+    hover = null;
+    probe();
+  };
   $('coordinates').onsubmit = event => {
     event.preventDefault();
     setSource($('length').valueAsNumber / 100, $('angle').valueAsNumber / 360);
   };
   $('pipe-reset').onclick = view.reset;
-  $('pipe-play').onclick = () => { state().running = !state().running; sync(); };
+  $('pipe-play').onclick = () => {
+    const data = state();
+    if (data.done) return setSource(data.source.u, data.source.v);
+    data.running = !data.running;
+    sync();
+  };
   $('clear').onclick = reset;
   configure();
   return { sync, dispose() { worker?.terminate(); view.dispose(); } };
@@ -226,8 +294,10 @@ function createFlow() {
     if (data.jobId !== jobId) return;
     if (data.type === 'error') return fail(data);
     if (data.steps < $('progress').value) return;
+    $('progress').max = data.status === 'converged' ? data.steps : data.maxSteps;
     $('progress').value = data.steps;
-    $('iterations').textContent = data.steps + ' / ' + data.maxSteps;
+    $('iterations').textContent = data.status === 'converged'
+      ? data.steps + '회' : data.steps + ' / ' + data.maxSteps;
     if (data.type !== 'flowSnapshot') return;
     const previous = snapshot;
     snapshot = data;
@@ -237,7 +307,7 @@ function createFlow() {
       const arrays = { Cp, surfaceValid, lineOffsets, linePositions };
       worker.postMessage({ type: 'recycle', jobId, arrays }, Object.values(arrays).map(v => v.buffer));
     }
-    $('flow-status').textContent = { running: '계산 중', converged: '수렴', limit: '미수렴 미리보기' }[data.status];
+    $('flow-status').textContent = { initializing: '유동 초기화 중', running: '계산 중', converged: '수렴', limit: '미수렴 미리보기' }[data.status];
     const { coverage, thin, saturated } = data.diagnostics;
     $('coverage').textContent = (100 * coverage).toFixed(1) + '%';
     $('quality').textContent = (coverage < 0.85 || thin ? '해상도 낮음 · ' : '')
@@ -255,7 +325,8 @@ function createFlow() {
     snapshot = null;
     view.model(id);
     $('flow-retry').hidden = true;
-    $('flow-status').textContent = '계산 중';
+    $('flow-status').textContent = '유동 초기화 중';
+    $('progress').max = 1800;
     $('progress').value = 0;
     $('iterations').textContent = '0 / 1800';
     $('condition').textContent = '· ' + angle + '° 유입';

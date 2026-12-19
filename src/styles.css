@@ -142,6 +142,40 @@ h1 {
 .viewport-actions .reset { margin-left: auto; }
 .viewport-actions :focus-visible { outline-color: #a0e9dc; }
 
+.pipe-options { position: relative; }
+.pipe-options summary {
+  cursor: pointer;
+  background: #15242df5;
+  border: 1px solid #5e7884;
+  border-radius: 6px;
+  padding: 9px 10px;
+  font-size: 0.74rem;
+  font-weight: bold;
+}
+#settings {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  width: 254px;
+  display: grid;
+  padding: 14px;
+  background: var(--paper);
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  box-shadow: 0 6px 18px #08191766;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+#settings label:has(input[type=range]), #settings button { grid-column: 1 / -1; }
+#settings label { grid-template-columns: auto auto; }
+#settings output { text-align: right; color: #146b5c; }
+#settings input { width: 100%; min-width: 0; grid-column: 1 / -1; }
+#settings input[type=range] { accent-color: #1b5349; padding: 0; margin: 0; min-height: 20px; }
+@media (max-width: 850px) {
+  .pipe-options { position: static; }
+  #settings { left: 0; }
+}
+
 .metric-switch {
   display: flex;
   gap: 2px;

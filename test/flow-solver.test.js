@@ -30,7 +30,7 @@ test('D3Q19 가중치, 고체 반사와 옆면의 접선 이동을 보존한다'
 });
 
 test('물체 없는 도메인에서 평형과 입출구 질량 유량을 유지한다', () => {
-  const sim = lattice(domain(null, 0));
+  const sim = lattice(domain(null, 0), { rampSteps: 0 });
   for (let i = 1; i <= 64; i++) {
     sim.step();
     if (i !== 1 && i !== 64) continue;
@@ -53,7 +53,7 @@ test('일곱 형상에 고체 셀이 있고 중공 파이프는 양 끝이 열�
 
 function compute(key, angle) {
   const grid = domain(key, angle);
-  const sim = lattice(grid);
+  const sim = lattice(grid, { rampSteps: 0 });
   for (let i = 0; i < 100; i++) sim.step();
   const geo = modelGeometry(key);
   const result = surface(sim, geo);
@@ -107,4 +107,30 @@ test('중공 파이프의 안쪽 법선은 통로를 향한다', () => {
     }
   }
   assert.ok(count > 0);
+});
+
+test('기본 초기화는 정지 상태에서 640스텝 동안 입구와 내부 유체를 함께 가속한다', () => {
+  const grid = domain(null, 270, 4);
+  const sim = lattice(grid);
+  assert.ok(sim.velocity.every(v => v === 0));
+  for (let step = 1; step <= 672; step++) {
+    sim.step();
+    if (step % 160 !== 0 && step !== 672) continue;
+    const target = U * (1 - Math.cos(Math.PI * Math.min(step / 640, 1))) / 2;
+    assert.ok(sim.velocity.every((v, i) => Math.abs(v - (i % 3 ? 0 : target)) < 1e-5));
+    assert.ok(sim.rho.every(r => Math.abs(1 - r) < 1e-5));
+  }
+});
+
+test('큐브의 대각 유입은 초기화 후 기존 기준을 세 번 연속 충족한다', () => {
+  const sim = lattice(domain('cube', 45));
+  let consecutive = 0;
+  for (let i = 1; i <= 1800; i++) {
+    sim.step();
+    if ((1800 - i) % 32) continue;
+    const { residual, fluxImbalance } = sim.check();
+    consecutive = i > 640 && residual <= 0.001 && fluxImbalance <= 0.03 ? consecutive + 1 : 0;
+    if (consecutive === 3) break;
+  }
+  assert.equal(consecutive, 3);
 });

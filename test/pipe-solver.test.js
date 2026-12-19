@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeGrid, makePath, radius } from '../src/simulation/pipe/geometry.js';
-import { createField, sample, metrics } from '../src/simulation/pipe/solver.js';
+import { createFullField, createField, sample, metrics } from '../src/simulation/pipe/solver.js';
 
 for (const id of ['straight', 'elbow', 'coil']) {
   test(id + ' 표면의 두 필드가 새 클릭만 최대값으로 유지한다', () => {
@@ -81,4 +81,52 @@ test('배관 비인접 구간은 외경만큼 떨어지고 단면 방향이 연�
       }
     }
   }
+});
+
+for (const id of ['straight', 'elbow', 'coil']) {
+  test(id + ' 전체 확산은 양쪽으로 진행해 4초에 선형 분포에 도달한다', () => {
+    const grid = makeGrid(id);
+    for (const config of Object.values(metrics)) {
+      const { base, peak } = config;
+      const f = createFullField(grid, config);
+      const at = (u, v = 0) => sample(grid, f.values, u, v);
+      f.source(0.5, 0);
+      assert.equal(at(0.5), peak);
+      assert.equal(at(0.25), base);
+      f.step(0.5);
+      const early = at(0.25);
+      assert.ok(early > base && early < (peak + base) / 2);
+      assert.ok(Math.abs(at(0.75) - early) < 1e-8);
+      assert.equal(at(0.5), at(0.5, 1));
+      f.step(3.5);
+      assert.ok(f.done && f.time === 4);
+      assert.ok(at(0.5, 0.5) < peak);
+      assert.equal(at(0), base);
+      assert.equal(at(1), base);
+      assert.ok(Math.abs(at(0.25) - (peak + base) / 2) < 0.001);
+      assert.ok(at(0.02) > base && at(0.98) > base);
+      for (const u of [0, 0.17, 0.91, 1]) {
+        f.source(u, 0.997);
+        assert.equal(f.time, 0);
+        assert.ok(!f.done);
+        f.step(5);
+        if (u === 0 || u === 1) assert.ok(at(u, 0.497) > (base + peak) / 2);
+        assert.ok(Math.abs(at(u, 0.997) - peak) < 1e-5);
+        assert.ok(f.values.every(x => x >= base && x <= peak));
+        assert.ok(Math.abs(at(u < 0.5 ? (u+1)/2 : u/2, 0.997) - (peak + base)/2) < 0.01);
+      }
+      f.reset();
+      assert.ok(f.values.every(x => x === base));
+    }
+  });
+}
+
+test('전체 확산 범위와 사용자 지정 상한·하한을 적용한다', () => {
+  const grid = makeGrid('straight');
+  const f = createFullField(grid, { base: -10, peak: 150, reach: 0.5 });
+  f.source(0.5, 0.25);
+  f.step(4);
+  assert.equal(sample(grid, f.values, 0.1, 0.25), -10);
+  assert.equal(sample(grid, f.values, 0.5, 0.25), 150);
+  assert.ok(sample(grid, f.values, 0.35, 0.25) > -10);
 });

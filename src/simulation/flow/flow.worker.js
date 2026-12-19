@@ -1,7 +1,7 @@
 // 한 스텝마다 제어 메시지를 받고 현재 작업의 표면과 유선을 함께 발행한다.
 import { domain } from './domain.js';
 import { modelGeometry } from './models.js';
-import { lattice, U } from './lbm.js';
+import { lattice, rampSteps } from './lbm.js';
 import { surface, streamlines } from './sample.js';
 
 const maxSteps = 1800;
@@ -31,7 +31,7 @@ channel.port1.onmessage = () => {
     if ((maxSteps - steps) % 32 === 0) {
       const check = sim.check();
       job.check = check;
-      job.passes = steps >= Math.ceil(4 * sim.grid.D / U) && check.residual <= 0.001
+      job.passes = steps >= rampSteps + 32 && check.residual <= 0.001
         && check.fluxImbalance <= 0.03 ? job.passes + 1 : 0;
       postMessage({ type: 'progress', jobId, steps, maxSteps, ...check });
     }
@@ -40,7 +40,8 @@ channel.port1.onmessage = () => {
       const pool = job.pool.pop();
       const { Cp, surfaceValid, diagnostics } = surface(sim, geometry, pool);
       const { linePositions, lineOffsets } = streamlines(sim, pool);
-      const status = job.passes >= 3 ? 'converged' : job.done ? 'limit' : 'running';
+      const status = steps < rampSteps ? 'initializing'
+        : job.passes >= 3 ? 'converged' : job.done ? 'limit' : 'running';
       postMessage({ type: 'flowSnapshot', jobId, status, steps, maxSteps,
         Cp, surfaceValid, linePositions, lineOffsets, diagnostics, ...job.check },
       [Cp.buffer, surfaceValid.buffer, linePositions.buffer, lineOffsets.buffer]);
