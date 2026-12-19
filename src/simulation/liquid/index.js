@@ -1,4 +1,4 @@
-// 액체 탭의 초안, 실행 세대, 렌더 표본과 해설을 연결한다.
+// 액체 탭의 용기 선택, 실험 설정, 렌더 표본과 해설을 연결한다.
 import './liquid.css';
 import { $, setup, homes, target } from './controls.js';
 import {isTank} from './phases.js';
@@ -20,7 +20,8 @@ function remember(bucket,v){
 }
 export function createLiquid(panel,publish){
   setup();
-  let types=['glass','beaker'],selected=0,targets=homes(types),draft=[...types];
+  const types=['glass','beaker'];
+  let selected=0,targets=homes(types);
   let worker,seq=0,jobId=0,visible=false,playing=true,latest,pour=false,applied;
   const view=createView(document.getElementById('liquid-view'),{
     select,move,rotate:()=>$('grip').value==='tilt',toggle:()=>$('play').click(),
@@ -39,7 +40,7 @@ export function createLiquid(panel,publish){
   function select(i){
     selected=i;
     $('cup').value=i;
-    $('type').value=draft[i];
+    $('type').value=types[i];
     view.select(i);
     pose();
   }
@@ -67,7 +68,7 @@ export function createLiquid(panel,publish){
       ' FPS · 그리기 제출 '+renderTime.toFixed(1)+' ms';
     const legend={grid:'z=0 단면 · 셀별 0~10개',speed:'파랑 → 빨강 · 0~2 m/s',density:'파랑 → 초록 → 빨강 · −10~0~+10%'};
     $('legend').textContent=legend[$('display').value]||'';
-    $('note').textContent=[draft.join()!==types.join()?'용기 변경 대기 · 새 실험 적용을 누르세요.':'',
+    $('note').textContent=[
       s.block,s.obstacle?'용기가 겹쳐 이동을 제한했습니다.':'',
       s.shortfall>s.unit?'초기량 중 '+s.shortfall.toFixed(2)+' mL 초과':'',
       s.active!=null?'자동 이동 중 · '+s.time.toFixed(2)+' s':''].filter(Boolean).join(' · ');
@@ -83,11 +84,14 @@ export function createLiquid(panel,publish){
   function start(reset=false,measure=false){
     if(!reset){
       if([...panel.querySelectorAll('input')].some(el=>!el.closest('[hidden]')&&(!el.reportValidity()||!el.value)))return;
-      applied={types:[...draft],fill:+$('fill').value,mm:+$('spacing').value,neck:$('neck').value,tension:+$('tension').value,ratio:+$('ratio').value,sigma:+$('sigma').value,theta:+$('theta').value,limit:+$('limit').value,fluid:$('fluid').value,model:$('model').value,device:$('device').value};
+      applied={fill:+$('fill').value,mm:+$('spacing').value,neck:$('neck').value,tension:+$('tension').value,ratio:+$('ratio').value,sigma:+$('sigma').value,theta:+$('theta').value,limit:+$('limit').value,fluid:$('fluid').value,model:$('model').value,device:$('device').value};
     }
-    types=[...applied.types];draft=[...types];targets=homes(types);select(selected);
+    targets=homes(types);select(selected);
     worker?.terminate();latest=null;
     jobId++;pour=false;button();
+    $('note').textContent=$('detail').textContent='';
+    $('meters').replaceChildren();
+    $('empty').textContent='비우기';
     $('status').textContent='계산 장치 준비 중';$('perf').textContent='';
     const spec={...applied,cups:targets,...inlet(),full:measure};
     const tank=isTank(spec.model);
@@ -126,9 +130,11 @@ export function createLiquid(panel,publish){
   }
   $('cup').onchange=()=>select(+$('cup').value);
   $('type').onchange=()=>{
-    draft[selected]=$('type').value;
-    $('options').open=true;
-    $('note').textContent='용기 변경 대기 · 새 실험 적용을 누르세요.';
+    const type=$('type').value;
+    if(types[selected]===type)return;
+    types[selected]=type;
+    // 컵만 바꿀 때는 편집 중인 실험 설정을 적용하지 않는다.
+    start(true);
   };
   $('move').onclick=()=>{
     if(['x','y','z'].some(k=>!$(k).value||!$(k).reportValidity()))return;
