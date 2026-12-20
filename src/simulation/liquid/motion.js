@@ -219,28 +219,48 @@ export function landing(target,point,velocity,g,r){
   }
   return first;
 }
+// 목표 경유점까지 병진과 회전을 따로 제한한다. 정지한 상대 용기는 접촉 검사에만 남긴다.
+function plannedWall(c,target,r){
+  const moving=c.x!==target.x||c.y!==target.y||c.z!==target.z;
+  const turning=['rx','ry','a'].some(k=>(c[k]||0)!==(target[k]||0));
+  return (moving?.24:0)+(turning?2.3*r:0);
+}
 // 자동 동작 중에만 다음 강체 자세를 복사본에서 예측한다. 입력·수량은 수정하지 않는다.
 export function motionWindow(s,budgetUs,limit=4166,count=16){
   if(!s.action||s.pour||!s.n||(!s.specialBatch&&s.cups.some(c=>c.shape)))return null;
-  const wall=Math.max(.68,...s.cups.map(c=>{
-    const b=bounds(c);
-    return .24+4.8*Math.hypot(...b.slice(0,3).map((x,i)=>Math.max(Math.abs(x),Math.abs(b[i+3]))));
-  }));
-  const us=Math.floor(Math.min(limit,4166,1e6*.25*s.d/(wall+s.maxSpeed+.35),budgetUs));
-  const min=count===1?1:2;
-  if(us<1||budgetUs<us*min)return null;
   const {cups,targets,action,time}=s;
+  const radii=cups.map(c=>{
+    const b=bounds(c);
+    return Math.hypot(...b.slice(0,3).map((x,i)=>Math.max(Math.abs(x),Math.abs(b[i+3]))));
+  });
+  const plan=Math.max(...cups.map((c,i)=>plannedWall(c,i===action.from?action.points[0]:targets[i],radii[i])));
+  const dx=.25*s.d;
+  const us=Math.floor(Math.min(limit,4166,1e6*dx/(plan+s.maxSpeed+.35),
+    1e6*Math.sqrt(dx/Math.abs(s.g)),budgetUs));
+  const min=count===1?1:2;
+  if(!Number.isFinite(us)||us<1||budgetUs<us*min)return null;
   const next=structuredClone({cups,targets,action,time,blockedUntil:s.blockedUntil,obstacle:s.obstacle});
   const frames=[];
+  let wall=0;
   for(let i=0;i<Math.min(16,count,Math.floor(budgetUs/us))&&next.action;i++){
     advance(next,us/1e6);
-    // 탈착·경로 변경 경계는 단일 스텝으로 처리해야 자세와 접촉 순서가 일치한다.
-    if(next.obstacle||s.specialBatch&&(!next.action||!!next.action.guide!==!!action.guide||
-      next.action.points.length!==action.points.length||!!next.action.home!==!!action.home))return null;
+    // 바닥 높이 보정으로 병진이 커질 수 있다. 실제 자세 간 속력 상한으로 다시 검사한다.
+    for(const [k,c] of next.cups.entries())
+      wall=Math.max(wall,Math.hypot(c.u,c.v,c.w)+Math.hypot(...c.spin)*radii[k]);
+    const boundary=next.obstacle?'obstacle':!next.action?'finished':
+      !!next.action.guide!==!!action.guide?'guide':
+      next.action.points.length!==action.points.length||!!next.action.home!==!!action.home?'waypoint':
+      !((wall+s.maxSpeed)*us<=dx*1e6)?'speed':null;
+    if(boundary){
+      // 사건 전까지의 온전한 구간을 승인본에서 다시 만든다. 사건은 단일 스텝에서 처리한다.
+      if(i<min)return null;
+      const prefix=motionWindow(s,i*us,us,i);
+      return prefix&&{...prefix,boundary};
+    }
     frames.push(next.cups.map(c=>({...c})));
     next.time=(Math.round(next.time*1e6)+us)/1e6;
   }
-  return frames.length>=min?{frames,us,wall,next}:null;
+  return frames.length>=min?{frames,us,wall,next,boundary:'budget'}:null;
 }
 export function adjustRoute(current,proposal){
   if(['jobId','epoch','planId','step','throughSeq'].some(k=>current[k]!==proposal[k])||

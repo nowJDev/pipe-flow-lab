@@ -1,4 +1,7 @@
 // WebGL 장면의 카메라·피킹을 유지하면서 전용 Worker의 투명 물 레이어를 관리한다.
+import {fieldSpec,fieldCache} from './field-cache.js';
+import {resolveMode} from '../backend.js';
+const fields=fieldCache();
 export function currentFrame(frame,state){
   return frame.jobId===state.jobId&&frame.epoch===state.epoch&&frame.step>=state.step&&frame.viewRevision>=state.viewRevision;
 }
@@ -29,7 +32,17 @@ export function startResident(host){
       if(m.type==='init'){
         jobId=m.jobId;
         const canvas=supported?layer.transferControlToOffscreen():null;
-        worker.postMessage({...m,canvas},canvas?[canvas]:[]);
+        const localFields=new Map();
+        if(canvas&&m.spec?.fieldCache!==false){
+          const {d}=resolveMode(m.spec.mode,m.spec.mm);
+          for(const c of m.spec.cups){
+            const {key}=fieldSpec(c,d);
+            const item=fields.get(key);
+            if(item)localFields.set(key,item);
+          }
+        }
+        // Worker별 복제본을 전달한다. 교체·축출 중에도 이전 Worker의 지역 버퍼를 분리하지 않는다.
+        worker.postMessage({...m,canvas,localFields},canvas?[canvas]:[]);
         if(canvas){
           host.querySelector('canvas').after(layer);
           ready=true;
@@ -70,6 +83,10 @@ export function startResident(host){
   worker.onmessage=e=>{
     const m=e.data;
     if(ended||m.jobId!==jobId||(m.epoch??0)<epoch)return;
+    if(m.type==='localField'){
+      fields.put(m.key,m.item);
+      return;
+    }
     if(m.epoch>epoch){
       epoch=m.epoch;known.clear();frame=null;
     }

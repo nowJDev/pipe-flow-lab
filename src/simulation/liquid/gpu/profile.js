@@ -1,5 +1,12 @@
 // 호스트 경과 시간과 선택적 GPU 패스 시간을 독립적인 표본으로 기록한다.
 export const stamp=()=>performance.timeOrigin+performance.now();
+export function phaseOf(s){
+  if(s.pour)return 'supply';
+  if(!s.action)return 'settle';
+  const a=s.action;
+  if(a.home===null&&a.hold!=null)return 'return';
+  return Math.abs(a.points[0]?.a||0)>.1?'tilt':'move';
+}
 export function summarizeProfile(samples){
   const bins=new Map();
   for(const sample of samples){
@@ -20,6 +27,27 @@ export function profiler(enabled,device){
   const groups=new Map(),slots=[];
   let generation=0,epoch=-1,lastId=-1;
   const batches=new Map();
+  // 일반 실행에서 별도 패스를 만들지 않고 1,024개 구간별 상수 크기 계수만 남긴다.
+  const counters=new Map();
+  let lastKey;
+  function recordAttempt(key,row){
+    if(key.probing||lastKey&&(key.epoch<lastKey.epoch||key.epoch===lastKey.epoch&&key.batchId<=lastKey.batchId))return;
+    const bucket=row.phase+'/'+(Math.floor(row.n/1024)*1024);
+    if(!counters.has(bucket))counters.set(bucket,{count:0,rejected:0,reasons:{}});
+    const stat=counters.get(bucket);
+    stat.count++;
+    const {epoch,jobId,batchId,baseStep,throughSeq,layoutRevision,configRevision}=key;
+    stat.last=lastKey={epoch,jobId,batchId,baseStep,throughSeq,layoutRevision,configRevision};
+    if(row.rejected){
+      stat.rejected++;
+      const reason=row.rejected;
+      stat.reasons[reason]=(stat.reasons[reason]??0)+1;
+    }
+    for(const field of ['requested','cap','submitted','accepted','us','bytes','events','encode','wait','inspect','restore','elapsed']){
+      const value=row.rejected&&(field==='accepted'||field==='us')?0:row[field];
+      if(Number.isFinite(value))stat[field]=(stat[field]??0)+value;
+    }
+  }
   function statsFor(bucket){
     if(!batches.has(bucket))batches.set(bucket,{requested:0,accepted:0,measured:0,quantized:0,retryMs:0});
     return batches.get(bucket);
@@ -113,9 +141,12 @@ export function profiler(enabled,device){
           if(names.length){
             const ns=Number(ticks[2*names.length-1]-ticks[0]);
             if(trackBatch)measured(Math.floor(population/1024)*1024,ns);
-            add({gpuSpan:ns/1e6,quantized:Number(ns===0)},population);
+            add({gpuSpan:ns>0?ns/1e6:null,quantized:Number(ns===0)},population);
           }
-          names.forEach((name,i)=>add({[name]:Number(ticks[i*2+1]-ticks[i*2])/1e6},population));
+          names.forEach((name,i)=>{
+            const ns=Number(ticks[i*2+1]-ticks[i*2]);
+            if(ns>0)add({[name]:ns/1e6},population);
+          });
         }).catch(()=>{if(generation===token)dropped++;}).finally(()=>{slot.cpu.unmap();slot.busy=false;});
       }
     };
@@ -126,5 +157,6 @@ export function profiler(enabled,device){
     for(const [k,metrics] of groups)if(k!=='all')byPopulation[k]=stats(metrics);
     return {batches:Object.fromEntries(batches),timestamp:!!supported,dropped,...stats(groups.get('all')),byPopulation};
   }
-  return {add,trace,recordBatch,reset(){groups.clear();batches.clear();epoch=lastId=-1;generation++;dropped=0;},report};
+  return {add,trace,recordBatch,recordAttempt,attempts:()=>Object.fromEntries(counters),
+    reset(){groups.clear();batches.clear();counters.clear();lastKey=null;epoch=lastId=-1;generation++;dropped=0;},report};
 }

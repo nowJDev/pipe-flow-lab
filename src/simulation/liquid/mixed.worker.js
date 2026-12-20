@@ -1,7 +1,7 @@
 // 선택한 시험에서만 혼합 PBF를 실행하고 승인된 정수 체적과 입자별 크기를 전달한다.
 import {mixedGpuProbe} from './mixed-gpu.js';
 import {clock} from './clock.js';
-import {mixedExperiment,mixedControl,mixedAdvance,mixedSnapshot} from './mixed.js';
+import {mixedExperiment,mixedControl,mixedAdvance,mixedAdvanceGpu,mixedSnapshot} from './mixed.js';
 
 const timer=clock(),pool=[];
 let probe,checking=false,jobId,s,running=false,speed=1,failed=false,scheduled=false,ms=0,dt=0,last=0,dirty=true;
@@ -30,14 +30,19 @@ async function tick(){
     const t=performance.now();
     timer.accrue(t,true,speed);
     while(timer.pendingS>=.0005&&performance.now()-t<12){
-      dt=mixedAdvance(s,timer.pendingS);
-      if(!(dt>0))throw Error('물리 시간 정지');
-      if(probe&&s.pendingSplits?.length){
+      if(probe){
         checking=true;
-        try{await probe.check(s);}finally{checking=false;}
-      }
+        try{
+          // 소량에서는 비동기 판독이 압력 계산보다 비싸므로 배치 검증만 실행한다.
+          const compute=s.n>=1024;
+          dt=await mixedAdvanceGpu(s,timer.pendingS,probe,compute);
+          if(!s.auditGpu){probe.dispose();probe=null;}
+          else s.backend=compute?'WebGPU 압력 + CPU 경계':'CPU + WebGPU 배치';
+        }finally{checking=false;}
+      }else dt=mixedAdvance(s,timer.pendingS);
+      if(!(dt>0))throw Error('물리 시간 정지');
       timer.accept(dt);dirty=true;
-      if(!running)break;
+      if(!running||queued.length)break;
     }
     ms=performance.now()-t;
     if(!running||performance.now()-last>=16)publish();

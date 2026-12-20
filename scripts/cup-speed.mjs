@@ -13,7 +13,20 @@ function rank(values,p=.5){
   return [...values].sort((a,b)=>a-b)[Math.ceil(values.length*p)-1];
 }
 
-export function aggregate(samples,begin,windowMs,kind,frames=[]){
+const netDrain=t=>(t.flows?.['B.drain']?.positive??0)-(t.flows?.['B.drain']?.negative??0);
+export function gradeMotion(pair,supply,t){
+  const failure={status:'failure'};
+  if(!supply?.safe||!(supply.ml>0)||!t?.safe||!(t.startMl>0)||t.block||!Number.isFinite(t.simS))return failure;
+  if(t.simS>9+1e-7||t.returnMs==null&&t.simS>=9-1e-7)return {status:'late'};
+  if(t.returnMs==null)return {status:'cutoff'};
+  if(!t.home||!(t.returnMs>0))return failure;
+  const received=scenario(pair)==='through'?netDrain(t.totals)-t.startDrain:t.totals.b-t.startB;
+  const efficiency=received/t.startMl;
+  if(!Number.isFinite(efficiency)||efficiency<=0||efficiency>1+1e-7)return failure;
+  return {status:efficiency>=.99-1e-9?'ok':'partial',received,efficiency};
+}
+
+export function aggregate(samples,begin,windowMs,kind,frames=[],observedMs=windowMs){
   const before=samples.findLast(x=>x.received<=begin)??samples[0];
   if(!before||before.approved>begin||windowMs<=0)throw Error('명령 직전 표본 누락');
   const rows=samples.filter(x=>x.approved>begin&&x.approved<=begin+windowMs);
@@ -31,21 +44,35 @@ export function aggregate(samples,begin,windowMs,kind,frames=[]){
   const safe=rows.length>0&&simS>0&&[before,...rows].every(x=>x.backend===before.backend&&
     x.totals.leaks===0&&x.totals.residual===0&&!x.obstacle&&Number.isFinite(x.time+x.created)&&
     (!x.supply||Math.abs(x.supply.requestedMl-x.supply.createdMl-x.supply.unsentMl-x.supply.remainderMl)<1e-6));
+  const switches=[];
+  for(const [i,x] of rows.entries()){
+    const prev=i?rows[i-1]:before;
+    if(x.backend!==prev.backend)switches.push({stepMs:x.approved-begin,from:prev.backend,to:x.backend,reason:x.reason});
+  }
   const home=returnMs!=null&&!!before.pose&&before.pose.every((x,i)=>Math.abs(x-last.pose[i])<1e-7);
   const display=frames.length?displayStats(frames,begin,elapsedMs):null;
   const water=rows.find(x=>x.created>before.created);
+  // 6초 성적은 고정하고 연장 관찰 구간에서는 최초 승인 표본만 추가한다.
+  const extended=kind==='supply'&&observedMs>windowMs?
+    samples.filter(x=>x.approved>begin&&x.approved<=begin+observedMs):rows;
+  const reached=extended.find(x=>x.created-before.created>=294-1e-8);
+  const six=kind==='supply'&&extended.find(x=>x.time-before.time>=6-1e-7);
   const frame=water&&frames.find(f=>f.step>=water.step&&f.completedAtMs>=begin);
   const strict=kind==='supply'&&windowMs===6000&&display?
     safe&&!last.block&&!last.supply?.unsentMl&&display.basic&&simS>=5.88&&ml>=294&&ml<=306:null;
   return {safe,home,display,strict,elapsedMs,simS,pace:simS*1000/elapsedMs,ml,rate:ml*1000/elapsedMs,
     visibleMl:(visible??before).created-before.created,startMl:before.totals.a,returnMs,
+    startB:before.totals.b,startAir:before.totals.air,startDrain:netDrain(before.totals),switches,
+    ml3s:windowMs<3000?null:(rows.findLast(x=>x.approved<=begin+3000)??before).created-before.created,
+    first294Ms:reached?reached.approved-begin:null,
+    sim6:six?{elapsedMs:six.approved-begin,ml:six.created-before.created,simS:six.time-before.time}:null,
     firstDisplayMs:frame?frame.completedAtMs-begin:null,
     firstWaterMs:since(x=>x.created>before.created),firstAMs:since(x=>x.totals.a>before.totals.a),
     firstBMs:since(x=>x.totals.b>before.totals.b),activeMs:first<0?null:rows[first].approved-begin,
     peak:Math.max(before.n,...rows.map(x=>x.n)),p95:rank(rows.map(x=>x.ms),.95),
     appliedMs:last.applied>=begin?last.applied-begin:null,lastApprovedMs:last.approved-begin,
     block:last.block,batch:last.batchCap??null,backend:last.backend,dt:last.dt,
-    supply:last.supply,totals:last.totals,stats:last.stats};
+    supply:last.supply,totals:last.totals,stats:last.stats,attempts:last.attempts};
 }
 
 export function readRecords(text){
@@ -60,6 +87,7 @@ export function readRecords(text){
 }
 export function summarize(rows,keys){
   const records=new Map(rows.map(row=>[row.key,row]));
+  if(records.size!==rows.length||new Set(keys).size!==keys.length)throw Error('중복된 전수 시험 키');
   const summary={expected:keys.length,ok:0,missing:0,failed:0,pending:0};
   for(const key of keys){
     const row=records.get(key);
@@ -80,7 +108,7 @@ export function compare(base,next){
     Math.abs(r.transfer.startMl-base[0].transfer.startMl)>1e-7))return {status:'unmatched'};
   const ratio=f=>rank(next.map(f))/rank(base.map(f));
   const supply=ratio(x=>x.supply.rate),pace=transfer?ratio(x=>x.transfer.pace):null;
-  if(!Number.isFinite(supply)||transfer&&!Number.isFinite(pace))return {status:'unmatched'};
+  if(!Number.isFinite(supply)||supply<=0||transfer&&(!Number.isFinite(pace)||pace<=0))return {status:'unmatched'};
   return {supply,pace,status:Math.min(supply,pace??1)<.9?(base.length<5?'repeat':'regression'):'ok'};
 }
 

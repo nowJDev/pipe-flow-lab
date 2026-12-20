@@ -106,7 +106,7 @@ export async function collectSupply(page,kind,profile=false,adaptive=true,device
       const elapsed=now-t.start.appliedAtMs;
       if(t.kind==='real')return elapsed>=6200;
       const last=t.approvals.at(-1);
-      const target=t.kind==='audit'?.25:6;
+      const target=['audit','sweep'].includes(t.kind)?.25:6;
       return elapsed>120000||last&&(last.block||last.time-t.start.time>=target-.0000005);
     },null,{polling:50,timeout:125000});
   }
@@ -148,7 +148,7 @@ export async function checkSupply(page,{mode,runs,kind,device}){
     console.log(JSON.stringify({mode,mm,backend,reason,index,adaptive,kind:k,request,rejections:trace.rejections,...row,lastSampleA:sample?.a,lastSampleStep:sample?.step}));
     return {...row,backend,worker:trace.worker};
   }
-  if(kind==='audit6')return run('audit6',1);
+  if(['audit6','sweep'].includes(kind))return run(kind,1);
   const real=[],sim=[],warmups=[];
   for(const k of ['real','sim']){
     if(kind&&kind!==k)continue;

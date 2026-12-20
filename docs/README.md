@@ -4,7 +4,9 @@
 
 ## 액체 유동 성능 개선 8~20순위
 
-유리컵과 벌집 컵 조합에서 실제 6초간 생성한 물의 중앙값은 105.078 mL였다. [1~7순위 실측 결과](roadmap/cup-speed-results.md)를 바탕으로 급수와 따르기의 병목을 따로 측정하고, WebGPU 적용 범위를 넓히는 **후속 설계**다. 기준판은 `a7267f1`이다.
+유리컵과 벌집 컵 조합에서 [1~7순위 실측](roadmap/cup-speed-results.md) 이후 바꾼 계산 경로와 결과를 정리했다. 실제 6초간 급수량은 이번 교대 시험에서 중앙값 103.94 mL에서 114.77 mL로 늘었다. 300 mL 목표에는 미달했다.
+
+- [8~20순위 구현 결과와 남은 검증](roadmap/cup-speed-results-8-20.md) · [784쌍 CPU 실측표](roadmap/cup-speed-8-20.csv) · [화면 교대 시험](roadmap/cup-speed-ui-8-20.csv)
 
 - [알고리즘과 물량 보존식](simulation-algorithms.md#액체-유동-성능-개선-820순위) · [개발 상세 설계와 결과 승인 절차](simulation-design.md#액체-유동-성능-개선-820순위)
 - [8~12순위 · WebGPU 시간 측정, 판독과 이웃 탐색, 묶음 크기, 컵 교체](roadmap/cup-gpu-8-12.md)

@@ -109,7 +109,7 @@ function exchange(levels,groups,smooth){
     }
   }
 }
-export function solveMixed(s,dt){
+export function* mixedPasses(s,dt,probe){
   const {levels}=s;
   for(const a of levels){
     save(a);
@@ -122,16 +122,21 @@ export function solveMixed(s,dt){
   let groups,shift=0,previous=Infinity;
   for(let pass=0;pass<=16;pass++){
     groups=interactions(...levels);
-    const peak=density(levels,groups);
+    const gpu=probe&&(levels[0].n||levels[1].n);
+    const peak=gpu?yield probe.pressure(levels,groups,dt,s.smooth??.18):density(levels,groups);
+    if(gpu)s.mixedStats.gpuPressure++;
     if(!Number.isFinite(peak))throw Error('혼합 PBF 비유한 밀도');
     const decision=correctionDecision(pass,peak,shift,!!(s.pour||s.action),previous);
     if(decision==='accept'){
       s.correction={iterations:pass,max:peak,shift};
+      if(gpu)for(const a of levels)for(let i=0;i<a.n;i++){
+        a.dx[i]=a.gx[i];a.dy[i]=a.gy[i];a.dz[i]=a.gz[i];
+      }
       break;
     }
     if(pass===16)throw Object.assign(Error('혼합 PBF 보정 한도 초과'),{retry:true});
     if(pass>=4)previous=Math.max(peak/.02,shift/.05);
-    exchange(levels,groups);
+    if(!gpu)exchange(levels,groups);
     // 양쪽에 동일한 제한을 적용해 입자 크기가 달라도 내부 충격량 합이 0이 되게 한다.
     let max2=0;
     for(const a of levels)for(let i=0;i<a.n;i++){
@@ -157,7 +162,7 @@ export function solveMixed(s,dt){
     a.v[i]=(a.y[i]-a.oldY[i])/dt;
     a.w[i]=(a.z[i]-a.oldZ[i])/dt;
   }
-  exchange(levels,groups,s.smooth??.18);
+  if(!probe)exchange(levels,groups,s.smooth??.18);
   for(const a of levels){
     for(let i=0;i<a.n;i++){
       a.u[i]+=a.dx[i];a.v[i]+=a.dy[i];a.w[i]+=a.dz[i];

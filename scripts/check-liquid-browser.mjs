@@ -9,7 +9,7 @@ const option=(key,fallback)=>process.argv.includes(key)?process.argv[process.arg
 const mode=option('--mode','realtime'),profile=process.argv.includes('--profile');
 const strict=process.argv.includes('--strict'),supply=process.argv.includes('--supply');
 const runs=Number(option('--runs',5)),kind=option('--kind',null);
-if(!['realtime','precision'].includes(mode)||!Number.isInteger(runs)||runs<1||![null,'real','sim','audit','audit6'].includes(kind))
+if(!['realtime','precision'].includes(mode)||!Number.isInteger(runs)||runs<1||![null,'real','sim','audit','audit6','sweep'].includes(kind))
   throw Error('모드, 반복 수 또는 검사 종류가 잘못됐습니다.');
 if(strict&&(profile||['--first','--gallery','--recovery'].some(flag=>process.argv.includes(flag))||!supply||!process.argv.includes('--mode')||runs!==5||kind))
   throw Error('엄격 판정에는 --supply --mode realtime 또는 precision 전체 검사가 필요합니다.');
@@ -47,7 +47,7 @@ try{
       const full=await checkSupply(page,{mode,runs:1,kind:'audit6',device:process.argv.includes('--auto')?'auto':'resident'});
       if(!full.pass)process.exitCode=1;
     }
-    if((strict||kind==='audit6')&&!result.pass)process.exitCode=1;
+    if((strict||['audit6','sweep'].includes(kind))&&!result.pass)process.exitCode=1;
   }else await meshCheck(page);
   if(!profile&&supply&&!process.argv.includes('--mode')){
     await page.addInitScript(()=>{

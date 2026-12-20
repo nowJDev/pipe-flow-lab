@@ -4,16 +4,17 @@ import {appendFileSync,existsSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import {preview} from 'vite';
-import {aggregate,compare,pairs,qualify,readRecords,scenario,summarize} from './cup-speed.mjs';
+import {aggregate,compare,gradeMotion,pairs,qualify,readRecords,scenario,summarize} from './cup-speed.mjs';
 
 const {values:v}=parseArgs({options:{
   base:{type:'string'},candidate:{type:'string'},out:{type:'string'},pairs:{type:'string',default:'.*'},
-  sequence:{type:'boolean'},supply6:{type:'boolean'},runs:{type:'string',default:'1'},device:{type:'string',default:'auto'},
-  'limit-ms':{type:'string',default:'120000'}
+  sequence:{type:'boolean'},supply6:{type:'boolean'},follow:{type:'boolean'},runs:{type:'string',default:'1'},device:{type:'string',default:'auto'},
+  kernel:{type:'string',default:'auto'},'limit-ms':{type:'string',default:'120000'}
 }});
 const versions=Object.entries({base:v.base,candidate:v.candidate}).filter(([,value])=>value);
 const runs=Number(v.runs),limit=Number(v['limit-ms']),filter=new RegExp(v.pairs),subset=pairs.filter(pair=>filter.test(pair));
 if(v.supply6&&v.sequence||!versions.length||!subset.length||!Number.isInteger(runs)||runs<1||!Number.isFinite(limit)||limit<=0||
+  v.follow&&(!v.supply6||limit<6000)||!['auto','serial','local','parallel'].includes(v.kernel)||
   !['auto','cpu','resident'].includes(v.device)||v.out&&!v.out.endsWith('.jsonl'))throw Error(
   '예시 명령은 node scripts/check-cup-speed.mjs --base=../base --candidate=dist --out=../speed.jsonl 입니다.');
 const {chromium}=createRequire(import.meta.url)('playwright-core');
@@ -24,17 +25,27 @@ if(prior&&!prior.endsWith('\n'))appendFileSync(v.out,'\n');
 const browser=await chromium.launch({channel:'chrome',headless:true});
 const servers=[],targets=[];
 
-// 명령이나 물리 상태를 덮어쓰지 않고 공개된 Worker 표본만 관찰한다.
-function observe(){
+// 기본 시험은 Worker 표본만 관찰한다. 커널 대조는 초기화 옵션만 분리한다.
+function observe(kernel){
   window.wall=()=>performance.timeOrigin+performance.now();
   window.el=id=>document.getElementById('l-'+id);
   window.rows=[];
   window.paint=[];
   document.addEventListener('visibilitychange',()=>{if(document.hidden)window.fault='탭 숨김';});
   window.Worker=class extends window.Worker{
+    postMessage(m,...rest){
+      if(kernel!=='auto'&&m?.type==='init'&&m.spec?.model==='pbf')
+        m={...m,spec:{...m.spec,parallelPBF:kernel==='parallel',partialRows:kernel==='local'}};
+      return super.postMessage(m,...rest);
+    }
     constructor(...args){
       super(...args);
+      let probe;
       this.addEventListener('message',({data:s})=>{
+        if(s.type==='ready'&&s.record){
+          const {move,empty,decision,budgetMs,timeout,choices}=s.record;
+          probe={move,empty,decision,budgetMs,timeout,choices};
+        }
         if(s.type==='error'&&s.jobId!=null)window.fault=s.reason;
         if(s.type==='frame'&&s.jobId===window.last?.jobId)paint.push(s);
         if(s.type!=='sample'||!s.totals||s.jobId<window.last?.jobId)return;
@@ -45,6 +56,7 @@ function observe(){
           n:s.n,totals:s.totals,supply:s.supply,active:s.active,ms:s.ms,dt:s.dt,batchCap:s.batchCap,
           jobId:s.jobId,backend:s.backend,mode:s.mode,reason:s.reason,mm:s.d*1000,capacity:s.capacity,
           block:s.block,pour:s.pour,obstacle:s.obstacle,types:s.cups.map(c=>c.type).join('/'),
+          specialBatch:s.specialBatch,attempts:s.attempts,setup:s.setup,probe,
           seq:s.lastSeq,step:s.step,pose:['x','y','z','rx','ry','a'].map(k=>s.cups[0][k]??0),stats:s.mixedStats??s.resolution??null};
         window.last=x;
         rows.push(x);
@@ -62,7 +74,7 @@ async function open(target,fill=0){
   const page=await browser.newPage({viewport});
   try{
     page.on('pageerror',e=>page.evaluate(reason=>{window.fault=reason;},e.message).catch(()=>{}));
-    await page.addInitScript(observe);
+    await page.addInitScript(observe,v.kernel);
     await page.goto(target.url);
     await page.click('#liquid-tab');
     await page.waitForFunction(()=>window.fault||window.last);
@@ -99,25 +111,29 @@ async function select(page,pair,fill=0){
   if(s.types!==pair||s.created!==0||!s.backend||!s.mm||Math.abs(s.initial-fill)>s.mm**3/2000+1e-8||
     !await page.evaluate(()=>el('cup').value==='0'&&el('rate').value==='50'&&el('speed').value==='1'))
     throw Error('용기·초기량·급수·재생 조건 불일치');
-  return {mode:s.mode,backend:s.backend,reason:s.reason,mm:s.mm,capacity:s.capacity,initial:s.initial};
+  return {mode:s.mode,backend:s.backend,reason:s.reason,mm:s.mm,capacity:s.capacity,initial:s.initial,
+    specialBatch:s.specialBatch,setup:s.setup,probe:s.probe};
 }
 async function supply(page,ms=3000){
-  const begin=await page.evaluate(async duration=>{
+  const {begin,observedMs}=await page.evaluate(async ({duration,follow})=>{
     window.paint=[];
     if(el('pour').disabled||last.pour)throw Error('급수 시작 불가');
     window.rows=[last];
-    const begin=wall();
+    const start=last.time,begin=wall();
     el('pour').click();
     await new Promise(resolve=>setTimeout(resolve,duration));
+    while(follow&&wall()-begin<follow&&!window.fault&&last.pour&&!last.block&&last.time-start<6-1e-7)
+      await new Promise(resolve=>setTimeout(resolve,20));
+    const observedMs=follow?Math.min(follow,wall()-begin):duration;
     if(el('pour').getAttribute('aria-pressed')==='true')el('pour').click();
-    return begin;
-  },ms);
+    return {begin,observedMs};
+  },{duration:ms,follow:v.follow?limit:0});
   await page.waitForFunction(t=>window.fault||last.received>t&&!last.pour,begin+ms);
   const {samples,frames}=await page.evaluate(()=>{
     if(window.fault)throw Error(fault);
     return {samples:rows,frames:paint};
   });
-  return aggregate(samples,begin,ms,'supply',frames);
+  return aggregate(samples,begin,ms,'supply',frames,observedMs);
 }
 async function transfer(page,timeout){
   const {samples,begin,ended}=await page.evaluate(async timeout=>{
@@ -130,7 +146,7 @@ async function transfer(page,timeout){
       if(window.fault)throw Error(fault);
       const active=rows.some(s=>s.active===0);
       if(active&&last.active==null||last.seq>state.seq&&last.block||
-        last.time-state.time>=9||wall()-begin>=timeout)break;
+        last.time-state.time>=9-1e-7||wall()-begin>=timeout)break;
       await new Promise(resolve=>setTimeout(resolve,25));
     }
     const ended=wall();
@@ -139,15 +155,13 @@ async function transfer(page,timeout){
   },timeout);
   const m=aggregate(samples,begin,Math.min(timeout,ended-begin),'transfer');
   m.stopAtMs=ended-begin;
+  if(timeout>6000&&m.elapsedMs>6000){
+    const partial=aggregate(samples,begin,6000,'transfer');
+    m.at6s={simS:partial.simS,pace:partial.pace,totals:partial.totals};
+  }
   return m;
 }
-const describe=(pair,supply,transfer)=>{
-  if(!supply?.safe||supply.ml<=0||!transfer?.safe)return 'failure';
-  if(transfer.returnMs==null)return transfer.simS>=9?'late':transfer.block?'failure':'cutoff';
-  const {b,flows}=transfer.totals;
-  const received=scenario(pair)==='through'?flows?.['B.drain']?.positive:b;
-  return transfer.home&&transfer.simS<=9&&received>0?'ok':'failure';
-};
+
 async function sequence(target){
   const page=await open(target),results=[];
   try{
@@ -155,10 +169,13 @@ async function sequence(target){
       const config=await select(page,pair);
       const fill=await supply(page);
       const move=await transfer(page,6000);
-      results.push({pair,config,supply:fill,transfer:move,status:describe(pair,fill,move)});
+      // 연속 조작은 급수 중지 직후 공중에서 A로 낙하 중인 잔량까지 따로 표시한다.
+      const availableMl=move.startMl+(move.startAir||0);
+      results.push({pair,config,supply:fill,transfer:move,availableMl,
+        ...gradeMotion(pair,fill,{...move,startMl:availableMl})});
       await page.waitForFunction(()=>window.fault||last.active==null);
     }
-    const status=results.some(x=>x.status==='failure'||x.status==='late')?'failure':
+    const status=results.some(x=>!['ok','cutoff'].includes(x.status))?'failure':
       results.some(x=>x.status==='cutoff')?'cutoff':'ok';
     return {results,status};
   }finally{await page.close();}
@@ -182,13 +199,19 @@ async function one(target,pair){
     if(['sealed','empty'].includes(result.scenario)){
       page=await open(target);
       await select(page,pair);
-      // 클릭 간격은 실제 시간이다. 실제로 승인된 소량을 별도 기록한다.
-      const pulse=await supply(page,20);
+      // 화면에서는 승인된 첫 모의 20 ms까지 기다린다. 정확한 1 mL 대조는 check-pour-pairs에서 별도 시행한다.
+      const begin=await page.evaluate(()=>{const t=wall();el('pour').click();return t;});
+      await page.waitForFunction(t=>window.fault||last.approved>t&&
+        (last.supply?.requestedMl>=1-1e-8||last.block),begin,{timeout:limit});
+      const first=await read(page);
+      await page.evaluate(()=>{if(el('pour').getAttribute('aria-pressed')==='true')el('pour').click();});
+      await page.waitForFunction(()=>window.fault||!last.pour,null,{timeout:limit});
       const start=(await read(page)).time;
       await page.waitForFunction(t=>window.fault||last.time>=t+.6,start,{timeout:limit});
       const s=await read(page);
-      result.rejection={requestedMs:20,actualMl:s.created,disabled:await page.isDisabled('#l-transfer'),
-        a:s.totals.a,b:s.totals.b,drain:s.totals.flows?.['A.drain']?.positive,firstWaterMs:pulse.firstWaterMs};
+      result.rejection={minRequestedMl:1,requestedMl:s.supply?.requestedMl,actualMl:s.created,
+        disabled:await page.isDisabled('#l-transfer'),a:s.totals.a,b:s.totals.b,
+        drain:s.totals.flows?.['A.drain']?.positive,firstRequestMs:first.received-begin};
       let valid=result.scenario==='sealed'&&result.rejection.disabled&&s.totals.b===0&&
         (!pair.startsWith('hourglass/')||s.totals.a===0);
       if(result.scenario==='empty'&&!result.rejection.disabled){
@@ -199,7 +222,8 @@ async function one(target,pair){
         valid=s.totals.a===0&&after.active==null&&after.block?.includes('비어')&&
           Math.abs(result.rejection.drain-s.created)<1e-7;
       }
-      if(valid&&s.created>0&&!s.totals.leaks&&!s.totals.residual)result.status='expected';
+      if(valid&&s.created>0&&s.supply?.requestedMl>=1-1e-8&&!s.totals.leaks&&!s.totals.residual)
+        result.status='expected';
       return result;
     }
     result.attempts=[];
@@ -218,7 +242,7 @@ async function one(target,pair){
     }
     await page.waitForFunction(()=>window.fault||last.time>=.5,null,{timeout:limit});
     result.transfer=await transfer(page,limit);
-    result.status=describe(pair,result.supply,result.transfer);
+    Object.assign(result,gradeMotion(pair,result.supply,result.transfer));
     if(result.status==='cutoff'&&limit===120000)result.status='timeout';
     return result;
   }catch(error){return {...result,error:error.message.split('\n')[0]};}
@@ -240,8 +264,8 @@ try{
     for(let run=runs===5?0:1;run<=runs;run++){
       const order=(index+run)%2===0?[...targets].reverse():targets;
       for(const target of order){
-        const env={platform:process.platform,chrome:browser.version(),viewport,device:v.device,limit};
-        const key=['cup-speed-3',runs,v.supply6?'6s':'3s',env.platform,env.chrome,v.device,limit,target.name,target.asset,pair,run].join('|');
+        const env={platform:process.platform,chrome:browser.version(),viewport,device:v.device,limit,kernel:v.kernel};
+        const key=['cup-speed-4',runs,v.follow?'follow':v.supply6?'6s':'3s',env.platform,env.chrome,v.device,v.kernel,limit,target.name,target.asset,pair,run].join('|');
         keys.push(key);
         if(!records.has(key)){
           const interruptions=[];
@@ -271,5 +295,6 @@ try{
     console.error(JSON.stringify({pair,version:target.name,runs,...grade}));
     if(runs===5&&!grade.qualified)process.exitCode=1;
   }
-  if(report.missing||report.failed&&!(v.supply6&&runs===5)||comparisons.some(x=>x.status==='regression'))process.exitCode=1;
+  if(report.missing||report.pending||report.failed&&!(v.supply6&&runs===5)||
+    comparisons.some(x=>x.status!=='ok'))process.exitCode=1;
 }finally{await browser.close();for(const server of servers)await server.close();}

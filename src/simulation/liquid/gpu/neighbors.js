@@ -59,9 +59,11 @@ export function refreshRows(previous,points,d,ids,{moving=false,rollback=false}=
   for(const [id,i] of old)if(!indices.has(id))sites.push(previous.position[i]);
   for(const [id,i] of indices){
     const j=old.get(id);
-    if(j==null||distance(points[i],previous.position[j])>=.199*d){
+    const cell=x=>Math.floor(x/(2.401*d));
+    if(j==null||distance(points[i],previous.position[j])>=.199*d||
+      points[i].some((v,k)=>cell(v)!==cell(previous.position[j][k]))){
       sites.push(points[i]);if(j!=null)sites.push(previous.position[j]);
-    }
+    }else position[i]=previous.position[j];
   }
   for(const [i,p] of points.entries())if(sites.some(x=>distance(x,p)<=2.8*d))dirty.add(i);
   const rows=ids.map((id,i)=>{
@@ -71,7 +73,7 @@ export function refreshRows(previous,points,d,ids,{moving=false,rollback=false}=
       return previous.rows[j].map(k=>indices.get(previous.ids[k])).filter(Number.isInteger).sort((a,b)=>a-b);
     }
     const hits=[];
-    for(let k=0;k<points.length;k++)if(k!==i&&distance(points[k],points[i])<=2.4*d)hits.push(k);
+    for(let k=0;k<points.length;k++)if(k!==i&&distance(position[k],position[i])<=2.4*d)hits.push(k);
     return hits;
   });
   if(rows.some(r=>r.length>neighborLimit))return full();

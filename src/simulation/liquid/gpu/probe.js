@@ -64,7 +64,7 @@ export async function profile(seed,state,advance,complete,full){
   return {cpu:rank(cpu,.5),cost:median,ratio:1000/Math.max(.001,median),valid,births:state.created,
     delta,mode:seed.mode??'legacy',capacity:state.capacity,p95:rank(frames,.95),frames:batch*runs,date:Date.now()};
 }
-export function probeSeed(seed){
+export function probeSeed(seed,choices=[]){
   const load=structuredClone(seed);
   if(['realtime','precision'].includes(seed.mode)&&seed.fill===0&&
       seed.cups[0]?.type==='glass'&&seed.cups[1]?.type==='beaker')load.fill=100;
@@ -72,9 +72,12 @@ export function probeSeed(seed){
       !seed.cups.some(c=>c.type==='hourglass')&&seed.cups[0].type!=='funnel'&&seed.d>0){
     for(const fill of [20,10,1]){
       const wanted=Math.round(fill/(seed.d**3*1e6));
-      if(wanted<=seed.capacity&&experiment({...structuredClone(load),fill}).initial===wanted){
+      if(wanted>seed.capacity){choices.push({fill,reason:'한도 초과'});continue;}
+      if(experiment({...structuredClone(load),fill}).initial===wanted){
+        choices.push({fill,reason:'배치 성공'});
         load.fill=fill;break;
       }
+      choices.push({fill,reason:'초기 배치 부족'});
     }
   }
   return load;
@@ -198,10 +201,11 @@ async function probeMotion(s,gpu,seed,move,deadline){
 }
 
 export async function probe(s,gpu,seed,full,batch,move){
-  const load=probeSeed(seed);
+  const choices=[],load=probeSeed(seed,choices);
   if(gpu.runBatch&&batch){
     // 역방향에서는 벌집 내부의 1,280입자 CPU 대조만으로 2초가 소요될 수 있다.
-    const deadline=performance.now()+(seed.specialBatch?4000:2000);
+    const budgetMs=seed.specialBatch?4000:2000;
+    const deadline=performance.now()+budgetMs;
     let empty;
     if(seed.specialBatch&&!seed.fill&&load.fill){
       const r=await probeBatches(s,gpu,seed,false,batch,seed);
@@ -213,14 +217,14 @@ export async function probe(s,gpu,seed,full,batch,move){
       record.move=await probeMotion(s,gpu,seed,move,deadline);
       record.timeout=!!record.move.timeout||performance.now()>deadline;
     }
-    return record;
+    return {...record,choices,budgetMs};
   }
   if(load.fill!==seed.fill){
     Object.assign(s,experiment(structuredClone(load)));
     gpu.upload();
   }
   const record=await profile(load,s,gpu.step,()=>{gpu.draw();return gpu.complete();},full);
-  return {...record,fill:load.fill,selectedFill:seed.fill};
+  return {...record,choices,fill:load.fill,selectedFill:seed.fill};
 }
 
 // 초기 장치 대조와 실제 급수 중의 지연을 섞지 않는다.

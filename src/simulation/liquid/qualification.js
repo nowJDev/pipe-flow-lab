@@ -45,7 +45,7 @@ export function validateSupply(trace){
   if(invalid)errors.add(invalid);
   if(!Number.isFinite(start?.appliedAtMs)||!Number.isFinite(start.time)||!Number.isInteger(start.step))
     return {safe:false,pass:false,errors:[...errors,'급수 적용 시각 없음']};
-  if(start.jobId!==jobId||!['real','sim','audit','audit6'].includes(kind))errors.add('측정 작업 불일치');
+  if(start.jobId!==jobId||!['real','sim','audit','audit6','sweep'].includes(kind))errors.add('측정 작업 불일치');
   const plan=['precision','realtime'].includes(mode)?resolveMode(mode):null;
   if(!plan||mm!==plan.mm||capacity!==plan.capacity)
     errors.add('모드 설정 불일치');
@@ -63,8 +63,8 @@ export function validateSupply(trace){
     if(requested!==us*50000||rem<0||rem>=unitPL||requested!==a.created*unitPL+rem)errors.add('급수 수지');
     if(a.block||(a.unsent??0)!==0)errors.add(a.block||'미공급');
     if(a.flags!==0||!Number.isFinite(a.compression))errors.add('물리 계산 오류');
-    if(kind==='audit6'&&a.auditedSteps!==a.step-start.step)errors.add('관통 검사 스텝 누락');
-    if(a.leaks>0||['audit','audit6'].includes(kind)&&a.leaks!==0)errors.add(a.leaks>0?'고체 관통':'미측정 관통');
+    if(['audit6','sweep'].includes(kind)&&a.auditedSteps!==a.step-start.step)errors.add('관통 검사 스텝 누락');
+    if(a.leaks>0||['audit','audit6','sweep'].includes(kind)&&a.leaks!==0)errors.add(a.leaks>0?'고체 관통':'미측정 관통');
     if(a.created>0)firstMs??=a.approvedAtMs-start.appliedAtMs;
     peak=Math.max(peak,a.compression);
     timeUs=us;last=a;count++;
@@ -77,7 +77,7 @@ export function validateSupply(trace){
     if(!q.pace)errors.add('진행률');
     if(!q.quantity)errors.add('생성량');
     if(!display.basic)errors.add('화면 성능');
-  }else if(timeUs!==(kind==='audit'?250000:6000000))errors.add('모의 종료 시각');
+  }else if(timeUs!==(['audit','sweep'].includes(kind)?250000:6000000))errors.add('모의 종료 시각');
   return {kind,safe,pass:!errors.size,timeline:supplyTimeline(trace),errors:[...errors],time,progress:time/6,pace:q.pace,quantity:q.quantity,
     ml:q.ml,created:last.created,remainder:last.remainder,leaks:last.leaks,level:last.level,peak,firstMs,display,
     steps:last.step-start.step,count,elapsedMs:last.approvedAtMs-start.appliedAtMs,

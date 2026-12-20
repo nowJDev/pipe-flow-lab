@@ -1,5 +1,7 @@
 // 묶음마다 승인본을 보관하고 모든 하위 기록을 한 번에 검사한 후에만 공개한다.
 import {acceptedIndex,readSlots} from './resume.js';
+import {phaseOf} from './profile.js';
+import {verifySweep} from '../cup-sweep.js';
 import {disk} from '../emitter.js';
 import {timedPBF} from '../particles.js';
 import {verifyCommit,auditSegments,commitRow,decodeBatch,inletState,sameBatch} from './batch.js';
@@ -25,13 +27,17 @@ export function stepPlan(list,reuse,max,adaptive,linked=true){
 }
 
 export function supportsParallelRows(s){
-  return s.d===.004&&timedPBF(s)&&!s.cups.some(c=>c.shape);
+  if(s.parallelPBF===false||!timedPBF(s))return false;
+  return s.d===.004&&!s.cups.some(c=>c.shape)||
+    s.specialBatch===true&&(s.d===.0025||s.d===.002);
 }
 // 한 작업 그룹은 네 입자의 각 27개 셀을 나눠 처리한다.
 export function rowDispatch(s,size,linked,pipelines){
   if(!pipelines?.parallelRows||!pipelines.parallelDensity||!pipelines.parallelCorrect||!supportsParallelRows(s))return 0;
   // 후반부의 높은 점유율에서는 기존 1입자 1레인 경로가 더 빠르다.
-  if(!linked||s.n+size*8>2048||s.reuseSteps===false||s.adaptive===false||
+  const upper=s.n+size*8;
+  const limit=s.specialBatch&&s.d<=.0025&&!(s.rowPeak<24)?8192:2048;
+  if(!linked||upper>limit||s.reuseSteps===false||s.adaptive===false||
       s.indirect||s.stableCells||s.partialRows||s.cacheVisits===false)return 0;
   return Math.ceil(Math.min(s.capacity,s.n+size*8)/4);
 }
@@ -44,11 +50,26 @@ export function parallelStage(name,groups){
   }
   return null;
 }
+// 특수 용기도 스텝별 128단어 승인 헤더만 공통이다. 노즐 탐색용 임시 배열은 GPU에 둔다.
+export function readbackLayout(special,reserve){
+  if(!Number.isInteger(reserve)||reserve<0||reserve>1024)throw RangeError('GPU 사건 예약 오류');
+  return special?{stride:768+32*reserve,reserve}:{stride:512,reserve:0};
+}
+export function readbackEvents(rows,{stride,reserve}){
+  let peak=0;
+  for(const {w} of rows){
+    if(w.byteLength!==stride||w[14]>1024)throw RangeError('GPU 사건 기록 길이 오류');
+    peak=Math.max(peak,w[14]);
+  }
+  if(peak>reserve)throw Object.assign(Error('GPU 사건 예약 부족'),{reserve:Math.min(1024,Math.max(8,peak*2))});
+  return peak;
+}
 export function createSubmit({s,device,points,buffer,staging,stats,uniform,groups,pipelines,
   oldPosition,statsBytes,profile,valid,uniforms,accept,getRead}){
   const q=device.queue,bytes=s.capacity*64,spots=disk(s.d);
-  const stride=s.cups.some(c=>c.shape)?statsBytes:512;
-  const shadow=buffer(bytes),summaries=readSlots([staging(32*stride),staging(32*stride)]);
+  const special=s.cups.some(c=>c.shape),maxBytes=special?statsBytes:512;
+  let reserve=0;
+  const shadow=buffer(bytes),summaries=readSlots([staging(32*maxBytes),staging(32*maxBytes)]);
   const indirect=s.indirect?buffer(12,GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_DST):null;
   const controls=new Uint32Array(128+2*spots.length);
   const plans=new Map();
@@ -71,7 +92,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
   }
   // 측정 구간에는 스텝당 최대 8개만 태어난다. 검증 실행은 원래의 전 용량을 유지한다.
   let trajectory,motionUniform;
-  const certification=['audit','audit6'].includes(s.validation);
+  const certification=['audit','audit6','sweep'].includes(s.validation);
   let lastId=0;
   return async function runBatch(key,current,limit=4166){
     valid();
@@ -92,16 +113,27 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     const slot=summaries.take();
     if(!slot)throw Error('승인 슬롯 포화');
     const trace=profile.trace(s.n,true);
+    const begin=performance.now();
+    const row={phase:phaseOf(s),n:s.n,requested:key.requested??size,cap:key.cap??size,submitted:size};
     try{
-      return await execute(key,current,limit,slot,audit?trajectory:null,trace,auditedCount,auditStride);
+      const result=await execute(key,current,limit,slot,audit?trajectory:null,trace,auditedCount,auditStride,row);
+      row.accepted=result.journal.length;row.us=Math.round(result.dt*1e6);
+      return result;
+    }catch(e){
+      row.rejected=e.message;
+      throw e;
     }finally{
+      row.elapsed=performance.now()-begin;
+      profile.recordAttempt(key,row);
       trace.cancel();
       slot.cancel();
       if(audit)trajectory.unmap();
     }
   };
-  async function execute(key,current,limit,slot,audit,trace,auditedCount,auditStride){
+  async function execute(key,current,limit,slot,audit,trace,auditedCount,auditStride,row){
     const {size,budgetUs,motion}=key;
+    const layout=readbackLayout(special,s.fullEvents?1024:reserve);
+    const {stride}=layout;
     const summary=slot.buffer;
     if(summary.mapState!=='unmapped'||audit&&audit.mapState!=='unmapped')throw Error('GPU 승인 버퍼 사용 중');
     const t0=performance.now(),initial=getRead(),population=s.n;
@@ -115,7 +147,9 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     const linked=reuse&&!s.stableCells&&s.linkedGrid!==false;
     const max=key.extend||4;
     const rowsPerPass=rowDispatch(s,size,linked&&!motion,pipelines);
-    control[92]=Number(linked&&s.partialRows===true);
+    const sparse=linked&&!motion&&!rowsPerPass&&s.reuseSteps!==false&&s.adaptive!==false&&
+      s.partialRows===true;
+    control[92]=Number(sparse);
     control[97]=Number(!!motion);
     control[93]=Number(!!s.profile&&s.capacity<65536);
     control[73]=Number(reuse);control[74]=max;
@@ -134,24 +168,27 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     const stages=commands(s.useList!==false,reuse,max,s.adaptive!==false,linked);
     for(let k=0;k<size;k++){
       if(motion)enc.copyBufferToBuffer(motionUniform,k*288,uniform,0,288);
-      if(stride>512)enc.clearBuffer(stats,1040*4,64*4);
+      if(sparse)enc.clearBuffer(stats,640*4,(special?464:400)*4);
+      else if(stride>512)enc.clearBuffer(stats,1040*4,64*4);
       let pass;
       let bound;
       for(const {name,pipeline,reverse,flip,count} of stages){
-        pass??=trace.pass(enc,s.profile==='batch'?'step':name);
+        pass??=trace.pass(enc,s.profile==='kernels'?name:'step');
         const rows=parallelStage(name,rowsPerPass);
-        pass.setPipeline(rows?pipelines[rows[0]]:pipeline);
+        const local=sparse&&(name==='countCells'?'anchorCells':name==='candidates'?'localRows':null);
+        pass.setPipeline(local?pipelines[local]:rows?pipelines[rows[0]]:pipeline);
         const next=groups[reverse?1-read:read];
         if(next!==bound){pass.setBindGroup(0,next);bound=next;}
         if(indirect&&!count)pass.dispatchWorkgroupsIndirect(indirect,0);
         else pass.dispatchWorkgroups(rows?.[1]||count||width);
         if(flip)read=1-read;
         const args=indirect&&name==='selectDt';
-        if(s.profile&&s.profile!=='batch'||args){pass.end();pass=null;bound=null;}
+        if(s.profile==='kernels'||args){pass.end();pass=null;bound=null;}
         if(args)enc.copyBufferToBuffer(stats,80*4,indirect,0,12);
       }
       pass?.end();
-      enc.copyBufferToBuffer(stats,0,summary,k*stride,stride);
+      enc.copyBufferToBuffer(stats,0,summary,k*stride,512);
+      if(special)enc.copyBufferToBuffer(stats,1040*4,summary,k*stride+512,stride-512);
       if(audit){
         enc.copyBufferToBuffer(oldPosition,0,audit,k*auditStride,auditedCount*16);
         enc.copyBufferToBuffer(points[read],0,audit,k*auditStride+auditedCount*16,auditedCount*64);
@@ -159,14 +196,21 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     }
     trace.resolve(enc);
     const submit=performance.now();
+    row.encode=submit-t0;row.bytes=size*stride;
     q.submit([enc.finish()]);trace.read();
     let mapped;
     try{
       await Promise.all([summary.mapAsync(GPUMapMode.READ,0,size*stride),audit?.mapAsync(GPUMapMode.READ,0,size*auditStride)]);
       slot.map();mapped=performance.now();
+      row.wait=mapped-submit;
       valid();
       if(!sameBatch(key,current()))throw Error('취소된 GPU 묶음');
       const {rows,used}=decodeBatch(summary.getMappedRange(0,size*stride),stride,size,s,budgetUs);
+      row.events=rows.reduce((v,r)=>v+r.w[14],0);
+      if(special){
+        const peak=readbackEvents(rows,layout);
+        reserve=peak?Math.min(1024,Math.max(8,peak*2)):Math.floor(reserve/2);
+      }
       verifyCommit(key,current(),rows.length);
       if(motion&&(rows.length!==size||rows.some(({us},i)=>us!==motion.us||
         ((i?rows[i-1].f[8]:s.maxSpeed)+motion.wall)*us>250000*s.d)))
@@ -176,7 +220,9 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
         throw RangeError('GPU 승인 접두부 대조 실패');
       if(audit){
         if(rows.some(row=>row.n>auditedCount))throw RangeError('검증할 입자 수가 기록 길이를 초과합니다.');
-        const check=auditSegments(rows,audit.getMappedRange(0,size*auditStride),auditStride,{cups:s.cups,capacity:auditedCount,frames:motion?.frames});
+        const check=auditSegments(rows,audit.getMappedRange(0,size*auditStride),auditStride,
+          {cups:s.cups,capacity:auditedCount,frames:motion?.frames,d:s.d,guide:s.action?.guide,continuous:s.validation==='sweep'});
+        if(s.validation==='sweep')verifySweep(check,rows.reduce((sum,r)=>sum+r.n,0));
         s.checkedLeaks=(s.checkedLeaks||0)+check.leaks;s.level=check.level;
         s.auditedSteps=(s.auditedSteps||0)+rows.length;
       }
@@ -187,16 +233,22 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
       // 예산이 먼저 소진되면 이후의 빈 디스패치는 위치 버퍼를 쓰지 않는다.
       if(motion)Object.assign(s,motion.next);
       accept(acceptedIndex(initial,rows.length),rows,journal);
+      if(summaryRow[98])s.rowPeak=summaryRow[98];
       s.batchPeak=Math.max(...rows.map(row=>row.f[9]));
       const cost={fixed:submit-t0+performance.now()-mapped,variable:mapped-submit,count:rows.length};
       return {journal,dt:used/1e6,remainingS:(budgetUs-used)/1e6,cost};
     }catch(e){
-      const rollback=device.createCommandEncoder();
+      const start=performance.now(),rollback=device.createCommandEncoder();
+      if(e.reserve)reserve=e.reserve;
       if(activeBytes)rollback.copyBufferToBuffer(shadow,0,points[initial],0,activeBytes);
       q.submit([rollback.finish()]);
+      row.restore=performance.now()-start;
       throw e;
     }finally{
-      if(mapped)profile.add({encode:submit-t0,wait:mapped-submit,inspect:performance.now()-mapped},population);
+      if(mapped){
+        row.inspect=performance.now()-mapped-(row.restore||0);
+        profile.add({encode:row.encode,wait:row.wait,inspect:row.inspect},population);
+      }
     }
   }
 }

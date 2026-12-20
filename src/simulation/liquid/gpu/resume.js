@@ -79,13 +79,41 @@ export function frameQueue(){
   }
   return {request,close(){closed=true;next=null;}};
 }
+// 복구 후 다음 스텝이 같은 벽과 급수원을 사용하도록 승인 당시의 자세를 복제한다.
+function sameMotion(s,r){
+  const equal=(x,y)=>Number.isFinite(x)&&Number.isFinite(y)&&Math.abs(x-y)<1e-7;
+  const match=(a,b,keys)=>a==null||b==null?a==null&&b==null:
+    keys.every(k=>a[k]==null&&b[k]==null||equal(a[k],b[k]));
+  // 원형 용기의 생략된 회전축은 첫 CPU advance 후 명시적인 0이 된다.
+  const pose=(a,b)=>a?.type===b?.type&&match(a,b,['x','y','z'])&&
+    ['rx','ry','a'].every(k=>equal(a?.[k]??0,b?.[k]??0));
+  const poses=(a=[],b=[])=>a.length===b.length&&a.every((c,i)=>pose(c,b[i]));
+  const guide=(a,b)=>match(a,b,['x','y','z','top','neck','height','stem']);
+  const a=s.action,b=r.action;
+  return (s.layoutRevision??0)===(r.layoutRevision??0)&&!!s.pour===!!r.pour&&
+    s.streamId===r.streamId&&poses(s.cups,r.cups)&&poses(s.targets,r.targets)&&
+    match(a,b,['from','start','hold','duration','speed','planId'])&&
+    pose(a?.home,b?.home)&&poses(a?.points,b?.points)&&
+    guide(a?.guide,b?.guide)&&guide(a?.pendingGuide,b?.pendingGuide);
+}
 export function approval(s){
   const {step,created,drained,n,serial,lastSeq,cursor,time,remainder,requestedMl,unsent}=s;
   const {counts,events,flux,paths,leaks,transfer,returned}=s.inv;
   return {step,created,drained,n,serial,lastSeq,cursor,time,remainder,requestedMl,unsent,
+    ...structuredClone({cups:s.cups,targets:s.targets,action:s.action,pour:s.pour,
+      streamId:s.streamId,layoutRevision:s.layoutRevision,obstacle:s.obstacle,blockedUntil:s.blockedUntil}),
     id:s.id.slice(0,n),inv:structuredClone({counts,events,flux,paths,leaks,transfer,returned})};
 }
+// GPU가 입자 버퍼를 되돌린 단일 이동 스텝에만 적용한다. 새 입자가 생긴 구간은 재생으로 넘긴다.
+export function retryMotion(s,saved,error,dt,attempt){
+  if(!saved||!(error.refine||error.wallRetry)||s.pour||saved.pour||s.step!==saved.step||
+    s.time!==saved.time||s.n!==saved.n||s.lastSeq!==saved.lastSeq)return null;
+  const {cups,targets,action,obstacle,blockedUntil}=saved;
+  Object.assign(s,structuredClone({cups,targets,action,obstacle,blockedUntil}));
+  return attempt<6?Math.floor(Math.round(dt*1e6)/2)/1e6:0;
+}
 export function confirmReplay(s,r){
+  if(!sameMotion(s,r))throw RangeError('복구 자세·동작·급수·배치 불일치');
   for(const k of ['transfer','returned'])if(s.inv[k]!==r.inv[k])throw RangeError('복구 전달 누계 불일치');
   const ports=new Set([...Object.keys(s.inv.flux||{}),...Object.keys(r.inv.flux||{})]);
   for(const key of ports)for(const direction of ['positive','negative']){

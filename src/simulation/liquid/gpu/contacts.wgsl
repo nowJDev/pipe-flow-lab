@@ -20,9 +20,20 @@ struct Port {center:vec4f, normal:vec4f}
 @group(0) @binding(11) var<storage,read_write> oldPosition:array<vec4f>;
 
 fn turn(q:vec4f,v:vec3f)->vec3f{return v+2.*cross(q.xyz,cross(q.xyz,v)+q.w*v);}
+// 축대칭 유리컵의 옆벽과 바닥 원판에 CPU wallDistance와 같은 단면 거리를 적용한다.
+fn axialDistance(gap:vec2f)->f32{
+  return min(max(gap.x,gap.y),0.)+length(max(gap,vec2f(0.)));
+}
 fn field(k:u32,p:vec3f)->vec2f{
   let c=cfg.cups[k];
   let r=turn(vec4f(-c.q.xyz,c.q.w),p-c.pivot.xyz);
+  if(c.size.x==1.&&c.low.x>0.){
+    let radial=length(r.xz)-c.low.x;
+    let side=axialDistance(vec2f(abs(radial-.001)-.001,max(r.y-c.low.y,-r.y)));
+    let base=axialDistance(vec2f(radial-.002,max(r.y,-c.low.z-r.y)));
+    let inside=radial<=0.&&r.y>=0.&&r.y<=c.low.y;
+    return vec2f(min(side,base),select(0.,1.,inside));
+  }
   let uv=((r-c.low.xyz)/c.low.w+.5)/c.size.xyz;
   if(any(uv<vec3f(0.))||any(uv>vec3f(1.))){return vec2f(1.,0.);}
   if(k==0u){return textureSampleLevel(cupA,linearField,uv,0.).xy;}
@@ -261,6 +272,7 @@ fn candidates(@builtin(global_invocation_id) tid:vec3u){
     }
   }
   order[n+i]=count;
+  atomicMax(&stats[98],count);
   for(var k=0u;k<3u;k++){order[2u*n+4u*i+k]=bitcast<u32>(p[k]);}
 }
 fn blocked(a:Point,b:Point)->bool{
@@ -331,37 +343,40 @@ fn visit(i:u32,mode:u32)->vec4f{
 fn density(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i<particleCount()&&!settled()){
-    storeDensity(i,visit(i,0u).xy);
+    let excess=storeDensity(i,visit(i,0u).xy);
+    if(cfg.tap.w>0.){atomicMax(&stats[36],excess);}
   }
 }
-fn storeDensity(i:u32,data:vec2f){
+fn storeDensity(i:u32,data:vec2f)->u32{
   info[i]=data;
+  let excess=bitcast<u32>(max(0.,data.y-1.));
   if(cfg.tap.w>0.){
-    let excess=bitcast<u32>(max(0.,data.y-1.));
-    atomicMax(&stats[36],excess);
+    if(!(abs(data.x)<1e10&&data.y>=0.&&data.y<100.)){put(10u,1u);}
     if(word(93u)!=0u){
       let group=select(select(0u,1u,src[i].normal.w>0.),2u,i>=word(84u));
       let packed=(min(65535u,u32(max(0.,data.y-1.)*1e6))<<16u)|(65535u-i);
       atomicMax(&stats[94u+group],packed);
     }
   }
+  return excess;
 }
 @compute @workgroup_size(64)
 fn correct(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i>=particleCount()){return;}
   if(settled()){dst[i]=src[i];return;}
-  storeCorrection(i,visit(i,1u).xyz);
+  let shift=storeCorrection(i,visit(i,1u).xyz);
+  if(cfg.tap.w>0.){atomicMax(&stats[35],shift);}
+  else{atomicMax(&stats[15],shift);}
 }
-fn storeCorrection(i:u32,dx:vec3f){
+fn storeCorrection(i:u32,dx:vec3f)->u32{
   var a=src[i];
   a.p=vec4f(a.p.xyz+dx*cfg.fluid.y*min(.72,.23/max(length(dx),1e-8)),info[i].y);
   let next=projected(a);
   let shift=bitcast<u32>(distance(src[i].p.xyz,next.p.xyz)/cfg.fluid.y);
-  if(cfg.tap.w>0.){atomicMax(&stats[35],shift);}
-  else{atomicMax(&stats[15],shift);}
   if(listed()){displacement(i,next.p.xyz);}
   dst[i]=next;
+  return shift;
 }
 @compute @workgroup_size(64)
 fn velocity(@builtin(global_invocation_id) tid:vec3u){
@@ -375,6 +390,7 @@ fn velocity(@builtin(global_invocation_id) tid:vec3u){
 
 fn zone(k:u32,q:vec3f)->u32{
   let c=cfg.cups[k];
+  if(c.size.x==1.&&c.low.x>0.){return 0u;}
   let voxel=vec3i(round((q-c.low.xyz)/c.low.w));
   if(any(voxel<vec3i(0))||any(voxel>=vec3i(c.size.xyz))){return 0u;}
   var v=0.;
@@ -507,6 +523,7 @@ fn parallelRows(@builtin(local_invocation_index) id:u32,@builtin(workgroup_id) g
     let n=arrayLength(&src);
     if(i==0u){put(39u,1u);}
     order[n+i]=min(96u,atomicLoad(&rowCount[row]));
+    atomicMax(&stats[98],order[n+i]);
     for(var k=0u;k<3u;k++){order[2u*n+4u*i+k]=bitcast<u32>(src[i].p[k]);}
   }
 }
@@ -514,6 +531,7 @@ fn parallelRows(@builtin(local_invocation_index) id:u32,@builtin(workgroup_id) g
 // 이웃 행의 여덟 부분합을 모은 뒤 입자당 한 레인에서만 전역 상태를 변경한다.
 var<workgroup> vectors:array<vec4f,128>;
 var<workgroup> squares:array<f32,128>;
+var<workgroup> rowPeak:atomic<u32>;
 fn parallelVisit(i:u32,id:u32,correction:bool){
   let lane=id%8u;
   let run=i<particleCount()&&!settled();
@@ -555,14 +573,22 @@ fn parallelVisit(i:u32,id:u32,correction:bool){
   vectors[id]=sum;
   if(!correction){squares[id]=diag;}
   workgroupBarrier();
-  if(lane!=0u||i>=particleCount()){return;}
-  if(!run){if(correction){dst[i]=src[i];}return;}
-  for(var k=1u;k<8u;k++){
-    sum+=vectors[id+k];
-    if(!correction){diag+=squares[id+k];}
+  if(lane==0u&&i<particleCount()){
+    if(run){
+      for(var k=1u;k<8u;k++){
+        sum+=vectors[id+k];
+        if(!correction){diag+=squares[id+k];}
+      }
+      if(correction){atomicMax(&rowPeak,storeCorrection(i,sum.xyz));}
+      else{
+        let pressure=-max(0.,sum.w-1.)/(diag+dot(sum.xyz,sum.xyz)+.03);
+        atomicMax(&rowPeak,storeDensity(i,vec2f(pressure,sum.w)));
+      }
+    }else if(correction){dst[i]=src[i];}
   }
-  if(correction){storeCorrection(i,sum.xyz);}
-  else{storeDensity(i,vec2f(-max(0.,sum.w-1.)/(diag+dot(sum.xyz,sum.xyz)+.03),sum.w));}
+  // 마지막 불완전한 입자 행도 동기화한다. 그룹마다 전역 원자 갱신은 한 번이다.
+  workgroupBarrier();
+  if(id==0u){atomicMax(&stats[select(36u,35u,correction)],atomicLoad(&rowPeak));}
 }
 @compute @workgroup_size(128)
 fn parallelDensity(@builtin(global_invocation_id) tid:vec3u,@builtin(local_invocation_index) id:u32){

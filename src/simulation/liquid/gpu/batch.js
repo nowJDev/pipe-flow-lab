@@ -2,6 +2,16 @@
 import {add} from '../particles.js';
 import {local} from '../vessels.js';
 import {sweep} from '../boundaries.js';
+import {auditMoving} from '../cup-sweep.js';
+// 단일 스텝에서 노즐 후보가 넘치면 부분 목록 대신 다음 급수 전에 전체 위치를 읽는다.
+export function cacheInlet(s,counts,metrics){
+  s.inletOverflow=counts[13]>256;
+  if(s.inletOverflow)return;
+  s.x.fill(1,0,s.n);
+  for(let j=16;j<16+counts[13]*4;j+=4){
+    const i=counts[j];s.x[i]=metrics[j+1];s.y[i]=metrics[j+2];s.z[i]=metrics[j+3];
+  }
+}
 export function inletState(s,budgetUs,spots,limit=4166,words=new Uint32Array(128+2*spots.length)){
   const f=new Float32Array(words.buffer,words.byteOffset,words.length);
   words.fill(0,0,128);
@@ -20,6 +30,13 @@ export function dispatchCount(cap,budgetUs,previousUs){
   return Math.max(1,Math.min(cap,Math.ceil(budgetUs/step)));
 }
 export const batchCaps=[8,12,16,20,24,28,32];
+export function batchWindow(s,requested,budgetUs,previousUs,slots=32,automatic=false){
+  const moving=!!s.action;
+  const tilt=moving&&Math.abs(s.action.points[0]?.a||0)>.1;
+  const bound=moving?(tilt?8:16):!s.n||!s.pour?32:s.n<4096?24:16;
+  const cap=Math.min(requested,slots,s.specialBatch||moving?16:32,automatic?bound:32);
+  return {cap,count:budgetUs>0&&cap>0?dispatchCount(cap,budgetUs,previousUs):0};
+}
 export function chooseBatch(history,budgetUs,interactive,initial=16,previousUs){
   let cap=initial,best=0,reason='기본 상한';
   for(const value of batchCaps){
@@ -38,7 +55,11 @@ export function batchTuner(initial){
   reset();
   return {
     reset,
-    next(n){if(bin!==n>>10){reset();bin=n>>10;}return trial??cap;},
+    next(n,phase=''){
+      const key=phase+'/'+(n>>10);
+      if(bin!==key){reset();bin=key;}
+      return trial??cap;
+    },
     record(row){
       if(row.failed||row.p95>1000/30){
         cap=Math.max(8,cap-4);trial=previous=null;window=[];history=[];return;
@@ -82,7 +103,7 @@ export function batchBudget(time,pending,stop=Infinity){
   return Math.max(0,Math.min(Math.floor(pending*1e6+1e-7),500000-us%500000,Math.round(stop*1e6)-us));
 }
 export function sameBatch(a,b){
-  return ['jobId','epoch','batchId','baseStep','throughSeq','configRevision'].every(k=>a[k]===b[k]);
+  return ['jobId','epoch','batchId','baseStep','throughSeq','configRevision','layoutRevision'].every(k=>a[k]===b[k]);
 }
 export function verifyCommit(key,current,rows){
   if(!sameBatch(key,current))throw Error('취소된 GPU 묶음');
@@ -165,6 +186,7 @@ function crossesWall(c,a,b){
   return sweep(c,a,b);
 }
 export function auditSegments(rows,raw,stride,s){
+  if(s.continuous)return auditMoving(rows,raw,stride,s);
   let leaks=0,level=0;
   const a=[0,0,0],b=[0,0,0];
   for(const [k,{n}] of rows.entries()){

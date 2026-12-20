@@ -6,7 +6,7 @@ import {advance} from './motion.js';
 import {contains,wallDistance} from './boundaries.js';
 import {drain,measure,totals} from './inventory.js';
 import {local} from './vessels.js';
-import {solveMixed} from './mixed-pbf.js';
+import {mixedPasses} from './mixed-pbf.js';
 
 const unit=.015625;
 const attributes=[...fields,'phase','stream','id','child','parent','away'];
@@ -35,7 +35,7 @@ export function mixedExperiment(spec){
   const s={...spec,coarse,fine,levels:[coarse,fine],unit,d:.0025,initial,serial:coarse.n+fine.n,
     g:9.81,time:0,step:0,maxSpeed:0,created:0,drained:0,streamId:1,requestedMl:0,unsent:0,remainder:0,
     pour:false,lastSeq:0,targets:structuredClone(spec.cups),inv:{counts:[]},backend:'CPU',reason:'혼합 간격 시험 · 5 / 2.5 mm',
-    material:coarse.material,shortfall:0,compression:0,mixedStats:{gpuFamilies:0,splits:0,merges:0,peak:0,revision:0,retries:0,energyChange:0,maxCompression:0}};
+    material:coarse.material,shortfall:0,compression:0,mixedStats:{gpuPressure:0,gpuFamilies:0,gpuMerges:0,splits:0,merges:0,peak:0,revision:0,retries:0,energyChange:0,maxCompression:0}};
   updateCount(s);
   return s;
 }
@@ -130,7 +130,7 @@ export function mergeFamily(s,id){
   const {fine:a,coarse:b}=s,group=[];
   if(!id||b.n>=b.capacity)return false;
   for(let j=0;j<a.n;j++)if(a.parent[j]===id)group.push(j);
-  if(group.length!==8||new Set(group.map(i=>a.child[i])).size!==8)return false;
+  if(group.length!==8||group.some(i=>a.child[i]<1||a.child[i]>8)||new Set(group.map(i=>a.child[i])).size!==8)return false;
   const i=group[0];
   if(group.some(j=>a.inv.place[j]!==a.inv.place[i]||a.inv.origin[j]!==a.inv.origin[i]||
     a.phase[j]!==a.phase[i]||a.stream[j]!==a.stream[i]||!stable(a,j)))return false;
@@ -150,6 +150,10 @@ export function mergeFamily(s,id){
     for(let k=0;k<3;k++)L[k]+=(x[(k+1)%3]*v[(k+2)%3]-x[(k+2)%3]*v[(k+1)%3])/8;
   }
   if(Math.hypot(...L)>1e-5*a.d||!valid(s,point,b.d/2,a.inv.place[i],new Set(group.map(j=>a.id[j]))))return false;
+  if(s.auditGpu){
+    const children=group.map(j=>({id:a.id[j],index:a.child[j],point:XYZ.map(k=>a[k][j]),velocity:UVW.map(k=>a[k][j])}));
+    (s.pendingMerges??=[]).push({id,point,velocity,children,slot:b.n,revision:s.mixedStats.revision+1});
+  }
   transfer(s,a,i,b,point,velocity);
   a.inv.counts[a.inv.place[i]]-=8;
   for(const j of group.reverse())remove(a,j);
@@ -171,26 +175,27 @@ function adapt(s,dt,wall){
   const c=s.cups.find(c=>c.shape),g=s.action?.guide;
   const {coarse:a,fine:b}=s;
   const travel=(s.maxSpeed+wall)*dt+s.g*dt*dt/2;
-  const ids=new Set();
+  const families=new Map();
   for(let i=0;i<b.n;i++)if(b.parent[i]){
     if(clearance(c,g,b.x[i],b.y[i],b.z[i])>.055+travel)b.away[i]=Math.min(b.away[i]+1,8);
     else b.away[i]=0;
-    if(b.away[i]===8)ids.add(b.parent[i]);
+    if(b.away[i]===8)families.set(b.parent[i],(families.get(b.parent[i])??0)+1);
   }
-  for(const id of ids){
-    let ready=true;
-    for(let i=0;i<b.n;i++)if(b.parent[i]===id&&b.away[i]<8){ready=false;break;}
-    if(ready)mergeFamily(s,id);
-  }
+  for(const [id,ready] of [...families].sort((x,y)=>x[0]-y[0]))if(ready===8)mergeFamily(s,id);
   const marked=[];
   a.marked??=new Uint8Array(a.capacity);a.marked.fill(0,0,a.n);
   for(let i=0;i<a.n;i++){
     const gap=clearance(c,g,a.x[i],a.y[i],a.z[i]);
     if(gap<=.045+travel)marked.push({id:a.id[i],gap});
   }
+  const slots=new Map();
+  if(marked.length)for(let i=0;i<a.n;i++)slots.set(a.id[i],i);
   for(const {id,gap} of marked.sort((x,y)=>x.id-y.id)){
-    const i=a.id.indexOf(id);
-    if(splitFamily(s,i))continue;
+    const i=slots.get(id);
+    if(splitFamily(s,i)){
+      if(i<a.n)slots.set(a.id[i],i);
+      continue;
+    }
     a.marked[i]=1;
     if(gap<=travel)throw Error('세분화 공간 부족 · 균일 간격으로 다시 시작하세요.');
   }
@@ -228,6 +233,7 @@ export function mixedTotals(s){
   return out;
 }
 export function mixedSnapshot(s,buffer){
+  if(s.pendingSplits?.length||s.pendingMerges?.length)throw Error('혼합 GPU 확인 대기 중');
   if(!buffer||buffer.byteLength<s.n*64)throw RangeError('혼합 표본 버퍼 부족');
   const target=new Uint32Array(buffer),sizes=new Float32Array(buffer);
   let k=0;
@@ -242,7 +248,7 @@ export function mixedSnapshot(s,buffer){
   }
   const {n,d,step,time,cups,nozzle,height,pour,rate,maxSpeed,compression,created,initial,capacity,drained,
     remainder,block,obstacle,shortfall,lastSeq,unsent,backend,reason,model,material,streamId,nozzleZ,mixedStats}=s;
-  return {buffer,layout:3,strideBytes:64,n,d,step,time,cups,nozzle,height,pour,rate,maxSpeed,compression,created,initial,
+  return {buffer,layout:3,layoutRevision:mixedStats.revision,epoch:s.epoch??0,strideBytes:64,n,d,step,time,cups,nozzle,height,pour,rate,maxSpeed,compression,created,initial,
     capacity,drained,remainder,block,obstacle,shortfall,lastSeq,unsent,active:s.action?.from,backend,reason,model,material,
     streamId,nozzleZ,mixedStats,unit,totals:mixedTotals(s),guide:s.action?.guide,planId:s.action?.planId,
     supply:{createdMl:created*unit,remainderMl:remainder,unsentMl:unsent,requestedMl:s.requestedMl,block},
@@ -286,7 +292,15 @@ function backup(s){
     }
   };
 }
-export function mixedAdvance(s,budget=Infinity){
+function loseDevice(s){
+  s.epoch=(s.epoch??0)+1;
+  s.auditGpu=false;
+  s.reason='혼합 WebGPU 손실 · 같은 간격 CPU 복원';
+  s.backend='CPU';
+  // CPU가 독립적으로 전체 가족과 계보를 검증한 후보만 존재한다.
+  s.pendingSplits=[];s.pendingMerges=[];
+}
+function* advancePasses(s,budget,probe,usePressure){
   if(budget<1e-6)return 0;
   const moving=s.action||s.cups.some((c,i)=>['x','y','z','a','rx','ry'].some(k=>
     Math.abs((c[k]||0)-(s.targets[i][k]||0))>1e-8));
@@ -296,6 +310,13 @@ export function mixedAdvance(s,budget=Infinity){
   const dtFor=d=>stepMicros({d,maxSpeed:s.maxSpeed,g:s.g,pour:s.pour,rate:s.rate},wall,budget)/1e6;
   let dt=dtFor(hasFine?.0025:.005);
   adapt(s,dt,wall);
+  if(probe&&(s.pendingSplits?.length||s.pendingMerges?.length)){
+    try{yield probe.check(s);}
+    catch(e){
+      if(!probe.lost)throw e;
+      loseDevice(s);probe=null;
+    }
+  }
   if(s.fine.n||s.pour)dt=dtFor(.0025);
   const restore=backup(s);
   for(let attempt=0;attempt<=3;attempt++){
@@ -303,10 +324,14 @@ export function mixedAdvance(s,budget=Infinity){
       advance(s,dt);
       for(const a of s.levels){a.cups=s.cups;a.action=s.action;}
       inject(s,dt);
-      solveMixed(s,dt);
+      yield* mixedPasses(s,dt,usePressure?probe:null);
       break;
     }catch(e){
       restore();
+      if(probe?.lost){
+        loseDevice(s);probe=null;
+        attempt--;continue;
+      }
       const us=Math.floor(dt*5e5);
       if(!e.retry||attempt===3||!us)throw e;
       s.mixedStats.retries++;dt=us/1e6;
@@ -322,9 +347,28 @@ export function mixedAdvance(s,budget=Infinity){
   return dt;
 }
 
+export function mixedAdvance(s,budget=Infinity){
+  return advancePasses(s,budget).next().value;
+}
+export async function mixedAdvanceGpu(s,budget,probe,usePressure=true){
+  if(probe.lost){
+    loseDevice(s);
+    return mixedAdvance(s,budget);
+  }
+  const iterator=advancePasses(s,budget,probe,usePressure);
+  let stage=iterator.next();
+  while(!stage.done){
+    let value;
+    try{value=await stage.value;}
+    catch(error){stage=iterator.throw(error);continue;}
+    stage=iterator.next(value);
+  }
+  return stage.value;
+}
+
 // 이웃 목록·벽 거리 캐시는 좌표에서 재구축한다. 미승인 GPU 배치를 복구점에 넣지 않는다.
 export function mixedCheckpoint(s){
-  if(s.pendingSplits?.length)throw Error('혼합 GPU 확인 대기 중');
+  if(s.pendingSplits?.length||s.pendingMerges?.length)throw Error('혼합 GPU 확인 대기 중');
   const {coarse,fine,levels,...root}=s;
   const saved=levels.map(a=>({
     n:a.n,time:a.time,step:a.step,serial:a.serial,cursor:a.cursor,inv:a.inv,
@@ -335,7 +379,7 @@ export function mixedCheckpoint(s){
 }
 export function restoreMixed(input){
   const {version,root,saved}=structuredClone(input);
-  if(version!==1||saved?.length!==2||!root?.mixedStats||root.pendingSplits?.length)
+  if(version!==1||saved?.length!==2||!root?.mixedStats||root.pendingSplits?.length||root.pendingMerges?.length)
     throw Error('혼합 복구 형식 오류');
   const s=mixedExperiment({model:root.model,cups:root.cups,capacity:root.capacity,fill:0});
   Object.assign(s,root);
@@ -356,6 +400,16 @@ export function restoreMixed(input){
     }
   }
   updateCount(s);
+  const families=new Set();
+  for(const a of s.levels)for(let i=0;i<a.n;i++){
+    const parent=a.parent[i],child=a.child[i],key=parent*8+child;
+    if(parent===0&&child===0)continue;
+    if(a!==s.fine||!parent||parent>=a.id[i]||ids.has(parent)||child<1||child>8||families.has(key))
+      throw Error('혼합 복구 계보 오류');
+    families.add(key);
+  }
+  if(s.mixedStats.revision!==s.mixedStats.splits+s.mixedStats.merges)
+    throw Error('혼합 복구 계보 버전 오류');
   if(s.initial+s.created-s.drained!==s.coarse.n*8+s.fine.n||mixedTotals(s).residual||
      !(Math.abs(s.requestedMl-s.created*unit-s.remainder-s.unsent)<=1e-8))throw Error('혼합 복구 수지 오류');
   return s;

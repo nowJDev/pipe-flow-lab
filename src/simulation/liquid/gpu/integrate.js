@@ -1,23 +1,40 @@
 // 두 거리 격자와 승인 입자를 같은 장치에 유지해 PBF·계측·수면 렌더링에 공유한다.
 import {profiler} from './profile.js';
+import {cacheInlet} from './batch.js';
+import {auditMoving,verifySweep} from '../cup-sweep.js';
 import {planNeighbors,inactiveBit} from './neighbors.js';
 import {createSubmit,supportsParallelRows} from './submit.js';
 import {timedPBF} from '../particles.js';
 import stepSource from './step.wgsl?raw';
+import localRows from './local-rows.wgsl?raw';
 import source from './contacts.wgsl?raw';
 import {createDraw} from './draw.js';
 import {pointBytes,checkBudget,observeCandidate} from './resume.js';
-import {bounds,rotation} from '../pose.js';
+import {rotation} from '../pose.js';
+import {fieldSpec} from './field-cache.js';
 import {wallDistance,contains} from '../boundaries.js';
 import {local} from '../vessels.js';
 import {model} from '../geometry/compile.js';
 
-function field(device,c,d){
-  const step=Math.min(d/2,.002/3),pad=1.5*d+step*2;
-  const b=bounds(c),low=b.slice(0,3).map(x=>x-pad);
-  const size=low.map((x,k)=>Math.ceil((b[k+3]+pad-x)/step)+1);
+function field(device,c,d,cache){
+  const {key,step,low,size,analytic}=fieldSpec(c,d);
+  // 원통은 반경·높이·바닥 두께로 직접 평가한다. 공통 바인딩에는 빈 텍스처만 둔다.
+  if(analytic){
+    const texture=device.createTexture({size:[1,1,1],dimension:'3d',format:'rg16float',usage:GPUTextureUsage.TEXTURE_BINDING});
+    return {texture,view:texture.createView(),low:[c.R,c.H,c.base],step,size:[1,1,1],zones:new Map(),analytic:true};
+  }
   const [w,h,z]=size;
   if(w*h*z>16000000||Math.max(...size)>device.limits.maxTextureDimension3D)throw Error('GPU 벽 거리장 한도 초과');
+  const cached=cache?.get(key);
+  const {data,zones}=cached||buildField(c,step,low,w,h,z);
+  if(data.byteLength!==w*h*z*4)throw Error('거리장 격자 크기 불일치');
+  const texture=device.createTexture({size,dimension:'3d',format:'rg16float',
+    usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
+  device.queue.writeTexture({texture},data,{bytesPerRow:w*4,rowsPerImage:h},size);
+  if(!cached)cache?.put(key,{data,zones});
+  return {texture,view:texture.createView(),low,step,size,zones,hit:!!cached};
+}
+function buildField(c,step,low,w,h,z){
   const data=new Float16Array(w*h*z*2);
   const query={...c,x:0,y:0,z:0,a:0,rx:0,ry:0};
   const spec=model(c.type),zones=new Map();
@@ -33,19 +50,18 @@ function field(device,c,d){
     }
     data[index++]=zone?1+(zones.get(zone)||0)/256:0;
   }
-  const texture=device.createTexture({size,dimension:'3d',format:'rg16float',
-    usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
-  device.queue.writeTexture({texture},data,{bytesPerRow:w*4,rowsPerImage:h},size);
-  return {texture,view:texture.createView(),low,step,size,zones};
+  return {data,zones};
 }
 
 const statsBytes=(1104+8*1024)*4;
-export async function integrate(s,canvas,onLost,onMesh,study){
+export async function integrate(s,canvas,onLost,onMesh,study,cache){
+  const begin=performance.now();
   const adapter=study?null:await navigator.gpu?.requestAdapter();
   if(!study&&(!adapter||!canvas)||!globalThis.Float16Array)throw Error('WebGPU 상주 미지원');
   const device=study?.device??await adapter.requestDevice({requiredFeatures:
     s.profile&&adapter.features.has('timestamp-query')?['timestamp-query']:[]});
   const profile=profiler(s.profile,device);
+  const setup={deviceMs:performance.now()-begin};
   let fault;
   const valid=()=>{if(fault)throw Error(fault);};
   const resources=[];
@@ -64,16 +80,18 @@ export async function integrate(s,canvas,onLost,onMesh,study){
     ].map((entry,binding)=>({...entry,binding,visibility:GPUShaderStage.COMPUTE}))});
     const pipelineLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
     const mask=s.cacheVisits===false?0:inactiveBit;
-    const module=device.createShaderModule({code:`const inactiveBit:u32=${mask}u;\n`+source+'\n'+stepSource});
+    const module=device.createShaderModule({code:`const inactiveBit:u32=${mask}u;\n`+source+'\n'+stepSource+'\n'+localRows});
     const issues=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');
     if(issues.length)throw Error(issues.map(m=>m.lineNum+'행 '+m.message).join(' · '));
     const pipelines={};
     const entries=['selectDt','certify','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','sortCells','density','correct','velocity','finish'];
     if(supportsParallelRows(s))entries.push('parallelRows','parallelDensity','parallelCorrect');
+    if(timedPBF(s))entries.push('anchorCells','localRows');
     await Promise.all(entries.map(async entryPoint=>{
       pipelines[entryPoint]=await device.createComputePipelineAsync({layout:pipelineLayout,compute:{module,entryPoint}});
     }));
 
+    setup.pipelineMs=performance.now()-begin-setup.deviceMs;
     const U=GPUBufferUsage,cap=s.capacity,bytes=cap*pointBytes;
     const buffer=(size,usage=U.STORAGE|U.COPY_DST|U.COPY_SRC)=>{
       const b=device.createBuffer({size,usage});
@@ -87,10 +105,14 @@ export async function integrate(s,canvas,onLost,onMesh,study){
     if(plan&&!plan.listed)s.useList=false;
     const shared=[grid,buffer(plan?.orderBytes??4*cap),buffer(8*cap),stats,uniform];
     function makeMaps(){
-      const a=field(device,s.cups[0],s.d);
-      return [a,s.cups[1].type===s.cups[0].type?a:field(device,s.cups[1],s.d)];
+      const a=field(device,s.cups[0],s.d,cache);
+      const same=fieldSpec(s.cups[0],s.d).key===fieldSpec(s.cups[1],s.d).key;
+      return [a,same?a:field(device,s.cups[1],s.d,cache)];
     }
+    const fieldStart=performance.now();
     const maps=study?(study.maps??=makeMaps()):makeMaps();
+    setup.fieldMs=performance.now()-fieldStart;
+    setup.fieldHits=maps.map(m=>m.hit);
     // 0번 레코드는 탈착식 보조 깔때기의 중심·반경·높이다. 실제 단면은 1번부터다.
     const items=new Array(8).fill(0);
     const portBounds=s.cups.map(c=>{
@@ -106,7 +128,8 @@ export async function integrate(s,canvas,onLost,onMesh,study){
     const groups=[0,1].map(i=>device.createBindGroup({layout,entries:[
       ...[points[i],points[1-i],...shared].map(buffer=>({buffer})),maps[0].view,maps[1].view,sampler,{buffer:ports},{buffer:oldPosition},
     ].map((resource,binding)=>({resource,binding}))}));
-    const summary=staging(statsBytes),recovery=staging(bytes);
+    const sweep=s.validation==='sweep';
+    const summary=staging(statsBytes+(sweep?cap*80:0)),recovery=staging(bytes);
     const views=!study&&timedPBF(s)?[buffer(bytes),buffer(bytes)]:points;
     const renderer=study?{}:await createDraw(device,canvas,views,onMesh);
     const error=study?null:await device.popErrorScope();
@@ -137,6 +160,7 @@ export async function integrate(s,canvas,onLost,onMesh,study){
       try{
         valid();
         const words=new Float32Array(recovery.getMappedRange(0,bytes));
+        s.inletOverflow=false;
         for(let i=0;i<s.n;i++){
           const k=i*16;
           s.x[i]=words[k];s.y[i]=words[k+1];s.z[i]=words[k+2];s.rho[i]=words[k+3];
@@ -177,7 +201,7 @@ export async function integrate(s,canvas,onLost,onMesh,study){
       s.inv.zones={};
       maps.forEach((map,k)=>{
         for(const [id,code] of map.zones){
-          const count=rows.at(-1).w[1040+k*32+code-1];
+          const count=rows.at(-1).w[128+k*32+code-1];
           if(count)s.inv.zones[(k?'B.':'A.')+id]=count*s.unit;
         }
       });
@@ -185,7 +209,7 @@ export async function integrate(s,canvas,onLost,onMesh,study){
       s.time-=journal.reduce((sum,r)=>sum+r.dt,0);
       for(const {w,f,us} of rows){
         s.time+=us/1e6;
-        for(let j=1104;j<1104+w[14]*8;j+=8)
+        for(let j=192;j<192+w[14]*8;j+=8)
           observeCandidate(s,w[j+1],w[j],Array.from(f.subarray(j+2,j+5)),Array.from(f.subarray(j+5,j+8)),us/1e6);
       }
       s.time=end;
@@ -193,14 +217,15 @@ export async function integrate(s,canvas,onLost,onMesh,study){
     const runBatch=timedPBF(s)?createSubmit({s,device,points,buffer,staging,stats,uniform,groups,pipelines,
       oldPosition,statsBytes,profile,valid,uniforms,accept,getRead:()=>read}):null;
     const safe=timedPBF(s)?buffer(bytes):null;
-    async function step(dt,start,iterations=s.iterations){
-      try{return await attempt(dt,start,iterations);}
+    async function step(dt,start,iterations=s.iterations,row={},before){
+      try{return await attempt(dt,start,iterations,row,before);}
       catch(e){
         if(!e.refine||iterations>=16)throw e;
-        return step(dt,start,({4:6,6:8,8:12,12:16})[iterations]??16);
+        row.submitted=(row.submitted||1)+1;
+        return step(dt,start,({4:6,6:8,8:12,12:16})[iterations]??16,row,before);
       }
     }
-    async function attempt(dt,start,iterations){
+    async function attempt(dt,start,iterations,row,before){
       valid();
       if(!s.n){previous=poses();s.time+=dt;s.step++;return;}
       const startMs=performance.now(),trace=profile.trace();
@@ -226,27 +251,46 @@ export async function integrate(s,canvas,onLost,onMesh,study){
       }
       dispatch('finish');
       enc.copyBufferToBuffer(stats,0,summary,0,statsBytes);
+      if(sweep){
+        enc.copyBufferToBuffer(oldPosition,0,summary,statsBytes,s.n*16);
+        enc.copyBufferToBuffer(points[read],0,summary,statsBytes+s.n*16,s.n*64);
+      }
       trace.resolve(enc);
       const submitted=performance.now();
       q.submit([enc.finish()]);trace.read();
-      await summary.mapAsync(GPUMapMode.READ);
+      await summary.mapAsync(GPUMapMode.READ,0,statsBytes+(sweep?s.n*80:0));
       const mapped=performance.now();
       try{
         valid();
-        const raw=summary.getMappedRange();
+        const raw=summary.getMappedRange(0,statsBytes+(sweep?s.n*80:0));
         const counts=new Uint32Array(raw),metrics=new Float32Array(raw);
-        if(counts[10]===2)throw Error('거리장 정밀 검사 필요');
+        if(counts[10]===2){
+          if(!safe)throw Error('거리장 정밀 검사 필요');
+          rollback();
+          throw Object.assign(Error('거리장 정밀 검사 필요'),{wallRetry:true});
+        }
         if(counts[10]||counts[0]+counts[1]+counts[2]+counts[3]!==s.n)throw RangeError('GPU 수치 검사 실패 · 마지막 승인 표본에서 정지');
         // 단일 스텝의 마지막 보정량은 노즐 배열(16번 이후)과 분리한다.
-        if(safe&&!(metrics[9]<=.02&&metrics[15]<=.05)){
+        function rollback(){
           read=initial;
           const restore=device.createCommandEncoder();
           restore.copyBufferToBuffer(safe,0,points[read],0,s.n*pointBytes);
           q.submit([restore.finish()]);
+        }
+        if(safe&&!(metrics[9]<=.02&&metrics[15]<=.05)){
+          rollback();
           throw Object.assign(Error('이동 중 GPU 보정 기준 초과 · 직전 승인부터 CPU 재계산'),{refine:true});
         }
         if(counts[14]>1024)throw Error('GPU 단면 통과 후보 한도 초과');
-        if(counts[13]>256)throw Error('급수구 주변 입자 한도 초과');
+        row.events=counts[14];
+        if(sweep){
+          if(!before)throw RangeError('단일 스텝의 시작 자세 누락');
+          const check=auditMoving([{n:s.n}],raw,s.n*80,
+            {cups:before,frames:[s.cups],capacity:s.n,guide:s.action?.guide,d:s.d},statsBytes);
+          verifySweep(check,s.n);
+          s.auditedSteps=(s.auditedSteps||0)+1;
+          s.checkedLeaks=0;s.level=check.level;
+        }
         s.step++;s.time=timedPBF(s)?Math.round((s.time+dt)*1e6)/1e6:s.time+dt;
         previous=poses();
         s.inv.zones={};
@@ -264,14 +308,16 @@ export async function integrate(s,canvas,onLost,onMesh,study){
         s.inv.transfer+=counts[11];s.inv.returned+=counts[12];
         for(let k=0;k<4;k++)for(let j=0;j<counts[4+k];j++)s.inv.events.push([s.time,[-1,-2,1,2][k]]);
         while(s.inv.events.length&&s.inv.events[0][0]<s.time-.25)s.inv.events.shift();
-        // 다음 급수 후보의 근접 검사에 필요한 좌표만 보존한다.
-        s.x.fill(1,0,s.n);
-        for(let j=16;j<16+counts[13]*4;j+=4){
-          const i=counts[j];s.x[i]=metrics[j+1];s.y[i]=metrics[j+2];s.z[i]=metrics[j+3];
-        }
-      }finally{summary.unmap();profile.add({encode:submitted-startMs,wait:mapped-submitted,inspect:performance.now()-mapped});}
+        cacheInlet(s,counts,metrics);
+      }finally{
+        summary.unmap();
+        const timing={encode:submitted-startMs,wait:mapped-submitted,inspect:performance.now()-mapped};
+        profile.add(timing);
+        for(const [k,v] of Object.entries(timing))row[k]=(row[k]??0)+v;
+        row.bytes=(row.bytes??0)+statsBytes;
+      }
     }
-    return {profile,runBatch,step,readState,upload,camera:renderer.camera,complete:()=>q.onSubmittedWorkDone(),
+    return {profile,setup,runBatch,step,readState,upload,camera:renderer.camera,complete:()=>q.onSubmittedWorkDone(),
       draw(slot=0){
         valid();
         if(views===points)return renderer.draw(read,s);
