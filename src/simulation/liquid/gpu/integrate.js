@@ -1,7 +1,7 @@
 // 두 거리 격자와 승인 입자를 같은 장치에 유지해 PBF·계측·수면 렌더링에 공유한다.
 import {profiler} from './profile.js';
 import {planNeighbors,inactiveBit} from './neighbors.js';
-import {createSubmit} from './submit.js';
+import {createSubmit,supportsParallelRows} from './submit.js';
 import {timedPBF} from '../particles.js';
 import stepSource from './step.wgsl?raw';
 import source from './contacts.wgsl?raw';
@@ -68,7 +68,9 @@ export async function integrate(s,canvas,onLost,onMesh,study){
     const issues=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');
     if(issues.length)throw Error(issues.map(m=>m.lineNum+'행 '+m.message).join(' · '));
     const pipelines={};
-    await Promise.all(['selectDt','certify','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','sortCells','density','correct','velocity','finish'].map(async entryPoint=>{
+    const entries=['selectDt','certify','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','sortCells','density','correct','velocity','finish'];
+    if(supportsParallelRows(s))entries.push('parallelRows','parallelDensity','parallelCorrect');
+    await Promise.all(entries.map(async entryPoint=>{
       pipelines[entryPoint]=await device.createComputePipelineAsync({layout:pipelineLayout,compute:{module,entryPoint}});
     }));
 

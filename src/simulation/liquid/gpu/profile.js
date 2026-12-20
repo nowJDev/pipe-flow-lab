@@ -46,6 +46,7 @@ export function profiler(enabled,device){
       if(!Number.isFinite(x)||x<0)continue;
       if(!metrics.has(key))metrics.set(key,{hist:new Map(),count:0,worst:0,unit:0});
       const m=metrics.get(key);
+      m.total=(m.total??0)+x;
       if(m.hist.size>=2048){
         m.unit=m.unit?2*m.unit:.001;
         const next=new Map();
@@ -61,10 +62,10 @@ export function profiler(enabled,device){
     }
   }
   function stats(metrics){
-    return Object.fromEntries(Array.from(metrics||[],([name,{hist,count,worst,unit}])=>{
+    return Object.fromEntries(Array.from(metrics||[],([name,{hist,count,worst,unit,total}])=>{
       const a=Array.from(hist).sort((x,y)=>x[0]-y[0]);
       function at(i){for(const [v,k] of a){if(i<k)return v;i-=k;}}
-      return [name,{count,worst,unit,median:(at((count-1)>>1)+at(count>>1))/2,p95:at(Math.ceil(.95*count)-1)}];
+      return [name,{count,worst,unit,total,median:(at((count-1)>>1)+at(count>>1))/2,p95:at(Math.ceil(.95*count)-1)}];
     }));
   }
   const supported=enabled&&device?.features.has('timestamp-query');

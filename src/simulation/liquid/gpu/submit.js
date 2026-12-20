@@ -1,6 +1,7 @@
 // 묶음마다 승인본을 보관하고 모든 하위 기록을 한 번에 검사한 후에만 공개한다.
 import {acceptedIndex,readSlots} from './resume.js';
 import {disk} from '../emitter.js';
+import {timedPBF} from '../particles.js';
 import {verifyCommit,auditSegments,commitRow,decodeBatch,inletState,sameBatch} from './batch.js';
 
 export function stepPlan(list,reuse,max,adaptive,linked=true){
@@ -23,6 +24,26 @@ export function stepPlan(list,reuse,max,adaptive,linked=true){
   return stages;
 }
 
+export function supportsParallelRows(s){
+  return s.d===.004&&timedPBF(s)&&!s.cups.some(c=>c.shape);
+}
+// 한 작업 그룹은 네 입자의 각 27개 셀을 나눠 처리한다.
+export function rowDispatch(s,size,linked,pipelines){
+  if(!pipelines?.parallelRows||!pipelines.parallelDensity||!pipelines.parallelCorrect||!supportsParallelRows(s))return 0;
+  // 후반부의 높은 점유율에서는 기존 1입자 1레인 경로가 더 빠르다.
+  if(!linked||s.n+size*8>2048||s.reuseSteps===false||s.adaptive===false||
+      s.indirect||s.stableCells||s.partialRows||s.cacheVisits===false)return 0;
+  return Math.ceil(Math.min(s.capacity,s.n+size*8)/4);
+}
+
+export function parallelStage(name,groups){
+  if(groups){
+    if(name==='candidates')return ['parallelRows',groups];
+    if(name==='density')return ['parallelDensity',Math.ceil(groups/4)];
+    if(name==='correct')return ['parallelCorrect',Math.ceil(groups/4)];
+  }
+  return null;
+}
 export function createSubmit({s,device,points,buffer,staging,stats,uniform,groups,pipelines,
   oldPosition,statsBytes,profile,valid,uniforms,accept,getRead}){
   const q=device.queue,bytes=s.capacity*64,spots=disk(s.d);
@@ -84,6 +105,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     const reuse=s.useList!==false&&!key.rebuild;
     const linked=reuse&&!s.stableCells&&s.linkedGrid!==false;
     const max=key.extend||4;
+    const rowsPerPass=rowDispatch(s,size,linked&&!motion,pipelines);
     control[92]=Number(linked&&s.partialRows===true);
     control[93]=Number(!!s.profile&&s.capacity<65536);
     control[73]=Number(reuse);control[74]=max;
@@ -107,11 +129,12 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
       let bound;
       for(const {name,pipeline,reverse,flip,count} of stages){
         pass??=trace.pass(enc,s.profile==='batch'?'step':name);
-        pass.setPipeline(pipeline);
+        const rows=parallelStage(name,rowsPerPass);
+        pass.setPipeline(rows?pipelines[rows[0]]:pipeline);
         const next=groups[reverse?1-read:read];
         if(next!==bound){pass.setBindGroup(0,next);bound=next;}
         if(indirect&&!count)pass.dispatchWorkgroupsIndirect(indirect,0);
-        else pass.dispatchWorkgroups(count||width);
+        else pass.dispatchWorkgroups(rows?.[1]||count||width);
         if(flip)read=1-read;
         const args=indirect&&name==='selectDt';
         if(s.profile&&s.profile!=='batch'||args){pass.end();pass=null;bound=null;}

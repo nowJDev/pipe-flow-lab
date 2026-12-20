@@ -292,16 +292,18 @@ fn visit(i:u32,mode:u32)->vec4f{
 fn density(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i<particleCount()&&!settled()){
-    let data=visit(i,0u).xy;
-    info[i]=data;
-    if(cfg.tap.w>0.){
-      let excess=bitcast<u32>(max(0.,data.y-1.));
-      atomicMax(&stats[36],excess);
-      if(word(93u)!=0u){
-        let group=select(select(0u,1u,src[i].normal.w>0.),2u,i>=word(84u));
-        let packed=(min(65535u,u32(max(0.,data.y-1.)*1e6))<<16u)|(65535u-i);
-        atomicMax(&stats[94u+group],packed);
-      }
+    storeDensity(i,visit(i,0u).xy);
+  }
+}
+fn storeDensity(i:u32,data:vec2f){
+  info[i]=data;
+  if(cfg.tap.w>0.){
+    let excess=bitcast<u32>(max(0.,data.y-1.));
+    atomicMax(&stats[36],excess);
+    if(word(93u)!=0u){
+      let group=select(select(0u,1u,src[i].normal.w>0.),2u,i>=word(84u));
+      let packed=(min(65535u,u32(max(0.,data.y-1.)*1e6))<<16u)|(65535u-i);
+      atomicMax(&stats[94u+group],packed);
     }
   }
 }
@@ -310,7 +312,9 @@ fn correct(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i>=particleCount()){return;}
   if(settled()){dst[i]=src[i];return;}
-  let dx=visit(i,1u).xyz;
+  storeCorrection(i,visit(i,1u).xyz);
+}
+fn storeCorrection(i:u32,dx:vec3f){
   var a=src[i];
   a.p=vec4f(a.p.xyz+dx*cfg.fluid.y*min(.72,.23/max(length(dx),1e-8)),info[i].y);
   let next=projected(a);
@@ -427,4 +431,104 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
       atomicStore(&stats[j+3u],bitcast<u32>(p.z));
     }
   }
+}
+
+// 정지 정밀 급수의 연결 목록을 32개 레인으로 분할한다. 각 셀은 한 레인만 순회한다.
+var<workgroup> rowCount:array<atomic<u32>,4>;
+@compute @workgroup_size(128)
+fn parallelRows(@builtin(local_invocation_index) id:u32,@builtin(workgroup_id) group:vec3u){
+  let row=id/32u;
+  let lane=id%32u;
+  let i=group.x*4u+row;
+  let run=refresh()&&i<particleCount();
+  if(run&&lane<27u){
+    let p=src[i].p.xyz;
+    let k=i32(lane);
+    let key=cell(p)+vec3i(k%3,k/3%3,k/9)-vec3i(1);
+    let pitch=2.401*cfg.fluid.y;
+    let reach=2.4001*cfg.fluid.y;
+    let gap=max(abs(p-(vec3f(key)+.5)*pitch)-.5*pitch,vec3f(0.));
+    if(dot(gap,gap)<=pitch*pitch){
+      var cursor=atomicLoad(&offsets[hash(key)]);
+      while(cursor>0u){
+        let j=cursor-1u;
+        cursor=order[j];
+        let b=src[j].p.xyz;
+        let delta=p-b;
+        if(j==i||dot(delta,delta)>reach*reach||any(cell(b)!=key)){continue;}
+        let at=atomicAdd(&rowCount[row],1u);
+        if(at>=96u){put(10u,6u);break;}
+        order[location(i,at)]=j;
+      }
+    }
+  }
+  workgroupBarrier();
+  if(run&&lane==0u){
+    let n=arrayLength(&src);
+    if(i==0u){put(39u,1u);}
+    order[n+i]=min(96u,atomicLoad(&rowCount[row]));
+    for(var k=0u;k<3u;k++){order[2u*n+4u*i+k]=bitcast<u32>(src[i].p[k]);}
+  }
+}
+
+// 이웃 행의 여덟 부분합을 모은 뒤 입자당 한 레인에서만 전역 상태를 변경한다.
+var<workgroup> vectors:array<vec4f,128>;
+var<workgroup> squares:array<f32,128>;
+fn parallelVisit(i:u32,id:u32,correction:bool){
+  let lane=id%8u;
+  let run=i<particleCount()&&!settled();
+  var sum=vec4f(0.);
+  var diag=0.;
+  if(run){
+    let a=src[i];
+    let n=order[arrayLength(&src)+i];
+    var lambda=0.;
+    if(correction){lambda=info[i].x;}
+    if(lane==0u){
+      let grad=-2.*a.normal.w*a.normal.xyz;
+      sum=select(vec4f(grad,.193939394+a.normal.w),vec4f(grad*lambda,0.),correction);
+    }
+    for(var k=lane;k<n;k+=8u){
+      let pos=location(i,k);
+      let prior=order[pos];
+      if(correction&&(prior&inactiveBit)!=0u){continue;}
+      let j=prior&(~inactiveBit);
+      let b=src[j];
+      let dp=(a.p.xyz-b.p.xyz)/cfg.fluid.y;
+      let r2=dot(dp,dp);
+      if(!correction){
+        let skip=r2>=4.||blocked(a,b);
+        let marked=select(j,j|inactiveBit,skip);
+        if(marked!=prior){order[pos]=marked;}
+        if(skip){continue;}
+      }
+      let r=sqrt(max(r2,1e-10));
+      let g=dp*(-.44762328*(1.-.5*r)*(1.-.5*r)/r);
+      if(correction){sum+=vec4f((lambda+info[j].x)*g,0.);}
+      else{
+        let q=1.-r2*.25;
+        sum+=vec4f(g,.193939394*q*q*q);
+        diag+=dot(g,g);
+      }
+    }
+  }
+  vectors[id]=sum;
+  if(!correction){squares[id]=diag;}
+  workgroupBarrier();
+  if(lane!=0u||i>=particleCount()){return;}
+  if(!run){if(correction){dst[i]=src[i];}return;}
+  for(var k=1u;k<8u;k++){
+    sum+=vectors[id+k];
+    if(!correction){diag+=squares[id+k];}
+  }
+  if(correction){storeCorrection(i,sum.xyz);}
+  else{storeDensity(i,vec2f(-max(0.,sum.w-1.)/(diag+dot(sum.xyz,sum.xyz)+.03),sum.w));}
+}
+@compute @workgroup_size(128)
+fn parallelDensity(@builtin(global_invocation_id) tid:vec3u,@builtin(local_invocation_index) id:u32){
+  parallelVisit(tid.x/8u,id,false);
+}
+@compute @workgroup_size(128)
+fn parallelCorrect(@builtin(global_invocation_id) tid:vec3u,@builtin(local_invocation_index) id:u32){
+  parallelVisit(tid.x/8u,id,true);
 }

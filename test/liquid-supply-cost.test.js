@@ -64,9 +64,37 @@ test('진단은 입자 수 구간별 대기 시간과 패스 시간을 합치지
   assert.equal(p.report().byPopulation?.[0]?.wait?.median,4);
   assert.equal(p.report().byPopulation?.[1024]?.wait?.median,9);
   assert.equal(p.report().wait.median,6.5);
+  assert.equal(p.report().wait.total,13);
 });
 
 test('이웃 행의 상위 비트는 동일 위치의 차단 표시로 예약한다',()=>{
   assert.equal(neighbors.inactiveBit,2**31);
   assert.equal(neighbors.location(4999,95,5000),509999);
+});
+
+test('정밀 모드의 병렬 후보 행은 한 묶음 출생 상한까지 포함하고 직렬 대체 경로를 유지한다',()=>{
+  assert.equal(typeof submit.rowDispatch,'function');
+  const args={capacity:5000,n:301,d:.004,mode:'precision',model:'pbf',cups:[{},{}]};
+  const pipelines={parallelRows:{},parallelDensity:{},parallelCorrect:{}};
+  const dispatch=(s,n,linked)=>submit.rowDispatch(s,n,linked,pipelines);
+  for(const key of Object.keys(pipelines)){
+    assert.equal(submit.rowDispatch(args,16,true,{...pipelines,[key]:null}),0);
+  }
+  assert.equal(dispatch(args,16,true),108);
+  assert.equal(dispatch({...args,n:1792},32,true),512);
+  assert.equal(dispatch({...args,n:1793},32,true),0);
+  assert.equal(dispatch({...args,n:4999},32,true),0);
+  for(const extra of [{model:'dfsph'},{mode:'legacy'},{cups:[{shape:true},{}]},{indirect:true},{partialRows:true},{stableCells:true},{d:.005},{reuseSteps:false},{adaptive:false},{cacheVisits:false}]){
+    assert.equal(dispatch({...args,...extra},16,true),0);
+  }
+  assert.equal(dispatch(args,16,false),0);
+});
+
+test('후보 행을 병렬 처리해도 밀도와 위치 보정은 입자마다 한 번씩 확정한다',()=>{
+  assert.equal(typeof submit.parallelStage,'function');
+  assert.deepEqual(submit.parallelStage('candidates',108),['parallelRows',108]);
+  assert.deepEqual(submit.parallelStage('density',109),['parallelDensity',28]);
+  assert.deepEqual(submit.parallelStage('correct',109),['parallelCorrect',28]);
+  assert.equal(submit.parallelStage('density',0),null);
+  assert.equal(submit.parallelStage('finish',108),null);
 });
