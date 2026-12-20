@@ -73,7 +73,8 @@ export function gridSummary(info){
   if(info.fallbackLinks)text.push('경계 보간 대체  '+info.fallbackLinks+'개');
   if(info.allocatedBytes){
     const mb=x=>(x/2**20).toFixed(1)+' MiB';
-    text.push('GPU 메모리  '+mb(info.allocatedBytes)+(info.sparse?' · 희소 저장 (조밀 '+mb(info.denseBytes)+')':''));
+    const device=info.applied?.backend==='cpu'?'CPU':'GPU';
+    text.push(device+' 메모리  '+mb(info.allocatedBytes)+(info.sparse?' · 희소 저장 (조밀 '+mb(info.denseBytes)+')':''));
   }
   const {applied,blockStats,timing,surfaceStudy:s}=info;
   if(applied)text.push('세대 '+info.planEpoch+' · '+(applied.population==='shifted'?'이동 분포':'기본 분포')+

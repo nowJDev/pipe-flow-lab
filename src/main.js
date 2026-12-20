@@ -27,7 +27,7 @@ function createPipe() {
   const evidence=confidencePanel('pipe');
   const buttons = [...panel.querySelectorAll('[data-metric]')];
   const view = createPipeView($('pipe-view'), $('pipe-marker'), grid, setSource, point => {
-    if(research.active)return research.probe(point?.x??$('length').valueAsNumber/100);
+    if(research.active)return research.probe(point?.x);
     hover = point;
     if (point) {
       state().probe = { u: point.x, v: point.y, via: 'pointer' };
@@ -43,9 +43,13 @@ function createPipe() {
   const format = value => value.toFixed(2) + ' ' + metrics[field].unit;
   const send = (type, data = {}) => worker?.postMessage({ type, jobId, field, ...data });
 
-  const research=pipeResearch(panel,view,grid,send);
+  const research=pipeResearch(panel,view,grid,send,event=>{
+    if(!panel.hidden)$('guide-confidence').textContent=event.status;
+    guide.update(event);
+  });
   let lengthM, failure;
   function publish(kind) {
+    if(research.active)return;
     const { revision, source, time, done, delayed, running, probe, ready } = state();
     if(kind!=='probe'){
       evidence(assess({channel:'pipe',jobId,revision,backend:'cpu',source,ready,field,running,done,error:failure,
@@ -75,7 +79,7 @@ function createPipe() {
   }
 
   function probe() {
-    const u = hover?.x ?? $('length').valueAsNumber / 100;
+    const u = hover?.x ?? ($('coordinates').matches(':valid') ? $('length').valueAsNumber / 100 : NaN);
     const v = hover?.y ?? $('angle').valueAsNumber / 360;
     $('probe-value').textContent = Number.isFinite(u + v)
       ? format(sample(grid, state().values, u, v)) : '—';
@@ -131,8 +135,9 @@ function createPipe() {
 
   function coordinates() {
     const { u, v } = state().source ?? { u: 0.5, v: 0.25 };
-    $('length').value = +(100 * u).toFixed(5);
-    $('angle').value = +(360 * v).toFixed(5) % 360;
+    // 끝점과 인접한 소스도 Worker에 전달한 위치를 그대로 조회한다.
+    $('length').value = 100 * u;
+    $('angle').value = Math.min(360 * v % 360, Number($('angle').max));
   }
   function setSource(u, v) {
     if(research.active)return research.select(u,v);
@@ -216,6 +221,7 @@ function createPipe() {
     failure = error.message;
     publish('error');
     $('pipe-status').textContent = '계산 실패 · ' + error.message;
+    if(research.active&&!panel.hidden)$('guide-confidence').textContent=$('pipe-status').textContent;
     $('pipe-retry').hidden = false;
   }
   function configure(retry = false) {
@@ -257,12 +263,14 @@ function createPipe() {
   $('diffusion').onchange = () => {
     if($('diffusion').value==='transport'){
       options.open=false;
+      guide.select('transport');
       research.setActive(true,field);
       sync();
       return;
     }
     if(research.active){
       research.setActive(false);
+      guide.select('pipe');
       if(settings[field].mode===$('diffusion').value)return choose(field);
     }
     settings[field].mode = $('diffusion').value;
@@ -285,7 +293,7 @@ function createPipe() {
   };
   $('pipe-retry').onclick = () => configure(true);
   $('coordinates').oninput = () => {
-    if(research.active)return research.probe($('length').valueAsNumber/100);
+    if(research.active)return research.probe();
     hover = null;
     state().probe = $('coordinates').matches(':valid') ? {
       u: $('length').valueAsNumber / 100, v: $('angle').valueAsNumber / 360, via: 'keyboard',
@@ -483,7 +491,7 @@ function createFlow() {
         text.push('교점 없음 · '+missing.join(', '));
       }
       const info = Object.entries(data.hitsById).map(([id,n])=>id+' '+n);
-      if (data.allocatedBytes) info.unshift('GPU '+(data.allocatedBytes/2**20).toFixed(1)+' MiB');
+      if (data.allocatedBytes) info.unshift((data.backend==='cpu'?'CPU ':'GPU ')+(data.allocatedBytes/2**20).toFixed(1)+' MiB');
       if (data.blockCounts) for (const g of data.blockCounts) info.push(g.D+'셀 활성 '+g.active+' / '+g.allocated);
       if(data.fluxVariant) info.unshift('격자면 '+data.fluxVariant);
       meshNote.title = info.join(' · ');
@@ -501,22 +509,28 @@ function createFlow() {
       else localStorage.removeItem(cacheKey);
     } catch { /* 저장 차단 시에도 현재 세션에서 재사용 */ }
   }
+  const grid=$('grid');
+  let preferredGrid=grid.value, uniformQuality=resolution.value;
   function options(note) {
     const cpu = backend.value === 'cpu';
-    const local = !parts.hidden && $('grid').value!=='uniform';
+    const limited = cpu || Boolean(blocked);
+    // 비활성화된 선택에는 실제 요청값을 보이고, 제약이 풀릴 때 이전 선택을 복원한다.
+    if(!grid.disabled)preferredGrid=grid.value;
+    if(!resolution.disabled)uniformQuality=resolution.value;
+    grid.value=limited?'uniform':preferredGrid;
+    grid.disabled=limited;
+    const local = !parts.hidden && grid.value!=='uniform';
+    resolution.value=limited?'basic':local?'high':uniformQuality;
+    resolution.disabled=limited||local;
     $('flow-population-label').hidden=local;
     $('surface-label').hidden=parts.hidden;
     $('wall-study').hidden=parts.hidden||$('surface-mode').value!=='wall'||cpu||Boolean(blocked);
     $('surface-distance-label').hidden=parts.hidden||$('surface-mode').value!=='offset';
-    $('block-label').hidden=!local||cpu||Boolean(blocked)||$('grid').value==='256';
-    $('grid').disabled = cpu || Boolean(blocked);
-    $('sparse-label').hidden=!local||cpu||Boolean(blocked);
-    resolution.disabled = local && !cpu && !blocked;
+    $('block-label').hidden=!local||grid.value==='256';
+    $('sparse-label').hidden=!local;
     $('measure').disabled = cpu;
-    for (const option of resolution.options) {
-      if (['medium', 'high', 'veryHigh'].includes(option.value)) option.disabled = cpu || Boolean(blocked);
-    }
-    $('device-note').textContent = cpu ? 'CPU는 기본 품질로 계산합니다.' : note || '';
+    $('device-note').textContent = cpu ? 'CPU는 균일 격자와 기본 품질로 계산합니다.' : note || '';
+    return local;
   }
   function sync() {
     view.resetQuality();
@@ -616,6 +630,8 @@ function createFlow() {
       if (data.unavailable) {
         cache(null);
         blocked = data.reason + ' 다시 측정으로 GPU를 재시도할 수 있습니다.';
+        // 국소 격자에서는 숨겨진 균일 격자 분포가 CPU 대체 계산과 다를 수 있다.
+        if(data.applied.population!==$('flow-population').value)return start(angle,true,false,blocked);
       }
       options(blocked || data.reason || (data.appliedGrid==='local' ? '국소 격자는 계산에 수십 초가 걸릴 수 있습니다.' : data.quality==='veryHigh' ? '24셀 계산은 3초 이상 걸릴 수 있습니다.' : ''));
       $('engine').textContent = (data.backend === 'cpu' ? 'CPU' : 'WebGPU') + ' · ' + labels[data.quality]
@@ -710,13 +726,12 @@ function createFlow() {
     const detail = !finish.hidden && geometry.value === 'detail';
     parts.hidden = !detail;
     $('grid-label').hidden = !detail;
-    const local = detail && $('grid').value!=='uniform';
+    const local = options(blocked);
     meshNote.hidden = finish.hidden;
     meshNote.title = '';
     meshNote.textContent = detail ? '삼각형 경계 준비 중' : '기존 외피';
     show(detail ? selectedParts() : undefined);
     view.update(null);
-    options(blocked);
     sync();
     $('elapsed').textContent = '';
     $('engine').textContent = '장치 확인 중';
@@ -742,7 +757,7 @@ function createFlow() {
         requestedBackend: backend.value, requestedGrid:local?'local':'uniform',
         gridPolicy:local&&$('grid').value==='adaptive'?'adaptive':'fixed',
         sparse:local&&$('sparse').checked,
-        maxD:study?study.levels.at(-1):local?($('grid').value==='adaptive'?128:Number($('grid').value)):undefined, requestedQuality:local?'high':resolution.value, cachedProfile: profile,
+        maxD:study?study.levels.at(-1):local?($('grid').value==='adaptive'?128:Number($('grid').value)):undefined, requestedQuality:resolution.value, cachedProfile: profile,
         remeasure, recovery: Boolean(blocked) });
   }
 
@@ -832,8 +847,9 @@ function activate(active) {
     $(tab.getAttribute('aria-controls')).hidden = !selected;
   }
   const key = active.id.split('-')[0];
-  guide.select(key);
-  $('guide-confidence').textContent=$(key+'-confidence')?.querySelector('summary')?.title??'';
+  const transport=key==='pipe'&&$('diffusion').value==='transport';
+  guide.select(transport?'transport':key);
+  $('guide-confidence').textContent=transport?$('pipe-status').textContent:$(key+'-confidence')?.querySelector('summary')?.title??'';
   if (key === 'flow' && !$('flow-play').disabled) flow ??= createViewer($('flow-panel'), createFlow);
   if (key === 'liquid' && !liquid && !loading) {
     loading = import('./simulation/liquid/index.js').then(({createLiquid}) => {

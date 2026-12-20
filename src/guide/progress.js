@@ -52,7 +52,13 @@ function pipePath(p) {
     p.error || (p.source ? (full ? '전체 · ' : '국소 · 모의 시간 ') + timing + (p.delayed ? ' · 지연' : '') : '표면에 소스를 지정하세요.'));
 }
 
-export function projectProgress({ pipe, flow:f, draft, liquid }) {
+export function projectProgress({ pipe, transport, flow:f, draft, liquid }) {
+  if(transport){
+    const {stage,status,detail}=transport;
+    const steps=['PInlet','PSolve','PResult'];
+    const i=stage==='done'?2:stage==='solve'?1:0;
+    return [path('transport',[steps[i]],steps.slice(0,i),[],status,detail)];
+  }
   if(liquid){
     const loop=['LStep','LSolve','LWall','LMeasure'];
     const active=liquid.error?['LError']:!liquid.backend?['LDevice']:liquid.playing?loop:['LPause'];

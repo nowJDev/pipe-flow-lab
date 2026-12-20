@@ -1,5 +1,5 @@
 // 정상 관내 해석의 작업 번호·표시 범위·지점 선택을 확산 시계와 별도로 관리한다.
-export function pipeResearch(panel,view,grid,send){
+export function pipeResearch(panel,view,grid,send,publish){
   const $=id=>document.getElementById(id);
   const select=$('diffusion');
   select.add(new Option('정상 관내 해석','transport'));
@@ -28,13 +28,15 @@ export function pipeResearch(panel,view,grid,send){
   const convert=x=>x==null?null:metric==='temperature'?x-273.15:x/1000;
   const unit=()=>metric==='temperature'?'°C':'kPa';
   function read(u){
-    if(!result?.stations.length||!Number.isFinite(u))return '—';
-    const pos=Math.min(1,Math.max(0,u))*grid.ns;
+    if(!result?.stations.length||!Number.isFinite(u)||u<0||u>1)return '—';
+    const pos=u*grid.ns;
     const a=result.stations[Math.floor(pos)],b=result.stations[Math.ceil(pos)],key=quantity();
     if(a[key]==null||b[key]==null)return '—';
     return digits(convert(a[key]+(b[key]-a[key])*(pos%1)))+' '+unit();
   }
-  function probe(u){$('probe-value').textContent=read(u);}
+  function probe(u=$('coordinates').matches(':valid')?$('length').valueAsNumber/100:NaN){
+    $('probe-value').textContent=read(u);
+  }
   function render(){
     const rows=result?.stations??[];
     const visible=rows.length&&rows.at(-1)[quantity()]!=null;
@@ -53,16 +55,23 @@ export function pipeResearch(panel,view,grid,send){
     }));
     $('pipe-marker').textContent=read(point.u);
     $('pipe-reading').textContent=read(1);
-    probe(point.u);
+    probe();
     $('pipe-status').textContent=!result?'정상 계산 중':result.reason??'정상 계산 완료 · 표면을 눌러 조회하세요.';
     summary.textContent=rows.length?'Re '+digits(rows[1].re)+' · 마찰 손실 '+digits(result.losses.frictionPa)+
       ' Pa · 총손실 '+(result.losses.totalPa==null?'미정':digits(result.losses.totalPa)+' Pa')+
       ' · 열손실 '+(result.heatW==null?'미정':digits(result.heatW)+' W')+' · '+(result.reason??'직관'):'';
+    publish({channel:'transport',jobId:revision,stage:!result?'solve':rows.length?'done':'input',
+      status:$('pipe-status').textContent,detail:summary.textContent});
     view.update(values,{base:0,peak:1},visible?point:null,'transport:'+revision+':'+metric+':'+Boolean(result));
   }
   function calculate(){
     if(!active)return;
     revision++;
+    if(!form.checkValidity()){
+      result={stations:[],reason:'입력 범위를 확인하고 정상 계산을 눌러 주세요.'};
+      render();
+      return;
+    }
     result=null;
     render();
     const input=form.elements;

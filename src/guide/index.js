@@ -52,13 +52,15 @@ export function createGuide(root, readProbe) {
     root.querySelector('h2').textContent = content.title;
     root.querySelector('#guide-lead').textContent = content.lead;
     const back = root.querySelector('#guide-back');
-    back.href = '#' + tab + '-tab';
+    const tabId = (tab === 'transport' ? 'pipe' : tab) + '-tab';
+    back.href = '#' + tabId;
     back.onclick = event => {
       event.preventDefault();
-      document.getElementById(tab + '-tab').focus({ preventScroll: true });
+      document.getElementById(tabId).focus({ preventScroll: true });
       window.scrollTo(0, 0);
     };
-    chapters.forEach(([id, title, mount], i) => {
+    const sections = tab === 'transport' ? chapters.slice(0, 2) : chapters;
+    sections.forEach(([id, title, mount], i) => {
       const part = el('section');
       part.id = 'guide-' + id;
       part.tabIndex = -1;

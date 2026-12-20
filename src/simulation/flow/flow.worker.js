@@ -409,7 +409,9 @@ async function solvePlan(job,choice) {
       planId:job.study?wallPlanId(sim.levels?.map(l=>l.grid)??[sim.grid]):undefined, wakeD:wallIndex<0?undefined:sim.levels.at(-1).grid.D, planEpoch:job.planEpoch,requested:{...job.requested,maxD:job.maxD,backend:job.requestedBackend,
         quality:job.requestedQuality,grid:job.requestedGrid,gridPolicy:job.gridPolicy,sparse:job.sparse,
         geometry:job.requestedGeometry,enabledParts:job.enabledParts},applied,reason,blockStats:sim.blockStats,
-      allocation:{gpuBytes:sim.allocatedBytes,hostPlanBytes:sim.performanceStats?.hostBytes??sim.grid.hostPlanBytes},sparse:Boolean(sim.sparse), denseBytes:sim.denseBytes??sim.allocatedBytes,
+      allocation:{gpuBytes:backend==='webgpu'?sim.allocatedBytes:0,cpuBytes:backend==='cpu'?sim.allocatedBytes:undefined,
+        hostPlanBytes:sim.performanceStats?.hostBytes??sim.grid.hostPlanBytes},
+      sparse:Boolean(sim.sparse), denseBytes:sim.denseBytes??sim.allocatedBytes,
       pressureRefinement:job.pressureSummary,flowRefinement:job.focus,lowSampleIds:b?inspectShape(finest.grid).low:[],planHistory:job.history,
       appliedConditions,geometryKey:key, fluxVariant:sim.fluxVariant, appliedGeometry:b?'detail':'standard', appliedGrid:sim.levels?'local':'uniform',
       minD:D, maxD:finest.grid.D, activeCells:sim.activeCells ?? sim.grid.size,
@@ -596,7 +598,7 @@ async function solvePlan(job,choice) {
               return;
             }
           }
-          detail.allocation.peakGpuBytes=(sim.allocatedBytes??0)+(summary.gpu?.allocatedBytes??0);
+          detail.allocation.peakGpuBytes=(detail.allocation.gpuBytes??0)+(summary.gpu?.allocatedBytes??0);
           diagnostics.vertex={...diagnostics};
           Cp=study.Cp;
           surfaceValid=study.surfaceValid;

@@ -25,6 +25,7 @@ export async function renderDiagram(host, key, current, redraw) {
   const sources = {
     liquid: () => import('./diagrams/liquid.mmd?raw'),
     pipe: () => import('./diagrams/pipe.mmd?raw'),
+    transport: () => import('./diagrams/transport.mmd?raw'),
     flow: () => import('./diagrams/flow.mmd?raw'),
     device: () => import('./diagrams/device.mmd?raw'),
   };
@@ -124,7 +125,8 @@ export function mount(host, tab, current, state) {
     for (const {target} of entries) center(target, false);
   });
   function redraw() {
-    const paths = projectProgress(tab==='liquid' ? {liquid:state.liquid || {}} : tab === 'pipe' ? {pipe:state.pipe} : {flow:state.flow, draft:state.draft});
+    const paths = projectProgress(tab==='flow' ? {flow:state.flow, draft:state.draft}
+      : tab==='liquid' ? {liquid:state.liquid || {}} : {[tab]:state[tab]});
     for (const result of paths) highlight(containers[result.diagram], result);
     for (const graph of host.querySelectorAll('.guide-scroll > svg')) {
       const figure = graph.parentElement;
