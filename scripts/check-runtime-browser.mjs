@@ -50,13 +50,15 @@ try{
       await p.click('#l-apply');
       await has('status','800입자');
       if((await get('status')).includes('WebGPU')){
-        await p.click('#l-play');
+        // 복구본 저장과 화면 요청이 겹칠 수 있게 각 해상도에서 정지 직후 바로 전환한다.
         for(const n of [32,64,96]){
+          if(n!==32)await p.click('#l-play');
+          await p.click('#l-play');
           await select('display','mesh'+n);
           await has('note',n+'³ 적용');
           console.log(await get('note'));
+          await select('display','surface');
         }
-        await select('display','surface');
       }else console.log('GPU 정지 메시 미측정',await get('reason'));
     }
     await select('device','wasm');

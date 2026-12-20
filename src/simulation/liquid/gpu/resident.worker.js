@@ -254,7 +254,8 @@ async function tick(){
         }
       }
       timerState.accept(dt);report();
-      if(!fast)present();
+      // 정지 요청과 함께 도착한 메시 판독은 마지막 표본이 전달된 뒤 시작한다.
+      if(!fast&&!paused)present();
       if(gpu&&s.time-log.slots.at(-1).data.time>=.5-1e-9)await checkpoint();
       if(s.time>=deadline-1e-9){paused=true;break;}
       if(gpu&&lose)throw Error(lose);
@@ -263,7 +264,10 @@ async function tick(){
     // 정지·숨김 경계에서 남은 승인 기록을 정확한 위치와 함께 확정한다.
     if(paused&&gpu&&timedPBF(s)&&!lose&&s.step>log.slots.at(-1).data.step)await checkpoint();
     ms=performance.now()-start;
-    if(paused||performance.now()-lastSample>=16){
+    if(paused){
+      publish();
+      present();
+    }else if(performance.now()-lastSample>=16){
       present();
       publish();
     }
@@ -333,7 +337,12 @@ onmessage=({data:m})=>{
     if(m.jobId!==jobId||m.epoch!==epoch)return;
     frame=m;
     if(gpu){
-      try{gpu.camera(frame);if(!busy)draw();}
+      try{
+        gpu.camera(frame);
+        // 복구본을 저장하는 동안 바뀐 화면은 물리 스텝이 같아도 다시 그린다.
+        if(busy)lastRendered=-1;
+        else draw();
+      }
       catch(e){lose=e.message;schedule();}
     }
     return;
