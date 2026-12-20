@@ -19,7 +19,7 @@
 
 ## 적용 결과
 
-`wall-pressure.js`와 `wall-pressure-gpu.js`로 계산했다. CPU와 GPU 간 일치와 격자 간 차이를 따로 기록했다. 표면 계산은 격자별 마지막 장에서 실행한다. [실측과 한계](results-21-35.md) · [측정값 CSV](measurements-21-35.csv)
+`wall-pressure.js`와 `wall-pressure-gpu.js`로 계산했다. CPU와 GPU 간 일치와 격자 간 차이를 따로 기록했다. 표면 계산은 격자별 마지막 장에서 실행한다. [상세 형상 실측](results-21-35.md#3033단계-상세-형상) · [표면 자료 JSON](surfaces-21-35.json)
 
 ## 검증 절차
 

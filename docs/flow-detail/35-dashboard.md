@@ -26,10 +26,10 @@
 
 ## 적용 결과
 
-일반 해석과 원통의 진단 JSON을 각각 저장할 수 있다. 과거 실측과 현재 검증은 계산 원리 화면에서 구분한다. [실측과 한계](results-21-35.md) · [측정값 CSV](measurements-21-35.csv)
+일반 해석과 원통의 진단 JSON을 각각 저장할 수 있다. 과거 실측과 현재 검증은 계산 원리 화면에서 구분한다. [당시 화면 시험](results-21-35.md#3435단계-성능과-화면-검증) · [후속 계산 근거 표시](../improvements/05-confidence.md)
 
 ## 검증 절차
 
 - `test/flow-dashboard.test.js`, `test/guide-evidence.test.js`, `test/guide-progress.test.js`에 판정 혼동, 부품 결측, 세대 역전과 저장 형식 호환 시험을 추가한다.
 - 기존 `scripts/check-flow-browser.mjs`를 확장해 인수 시나리오를 실행하고 수치 실패와 자동화 실패를 구별한다. 전체 회귀와 배포 빌드를 실행한다.
-- `docs/flow-detail/results-21-35.md`와 `docs/flow-detail/measurements-21-35.csv`를 실측 후 작성한다. 브라우저·장치 등급·소스 리비전과 원자료, 한계, 보류 이유를 기록하고 진행표와 두 상위 문서의 상태를 갱신한다.
+- [원통 측정값](measurements-21-35.csv)과 [표면 압력 자료](surfaces-21-35.json)는 서로 다른 조건의 기록이다. 재시험은 브라우저·장치 등급·소스 리비전, 판정 기준과 보류 이유를 함께 남긴다.

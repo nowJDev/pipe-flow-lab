@@ -2,7 +2,7 @@
 
 [전체 순서](README.md) · [오차 기반 재배치](../flow-detail/48-error-amr.md) · [벽면 비교](../flow-detail/52-wall-series.md) · [기존 실측](../flow-detail/results-36-55.md)
 
-[구현 결과와 검증 범위](results.md)
+이전 통합 개선 4순위 · [구현 결과와 검증 범위](results.md) · 후속 [P09](../roadmap/airflow.md#p09-동일-표본에서-벽면-cp-차이-줄이기) · [P10](../roadmap/airflow.md#p10-수치-검증에서-실험-대조까지)
 
 **설계 목표.** 작은 부품의 벽이 실제 계산에 포함됐는지 확인하고 압력계수의 격자 민감도를 줄인다. 화면에 삼각형이 보이는 것, 격자가 벽과 교차하는 것, Cp를 신뢰할 수 있는 것은 각각 따로 확인한다.
 

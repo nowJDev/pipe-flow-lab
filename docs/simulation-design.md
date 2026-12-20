@@ -1,23 +1,27 @@
 # Pipe Flow Lab 시뮬레이션 개발 상세 설계
 
-[알고리즘 검토](simulation-algorithms.md)의 결정을 구현 계약으로 옮긴다. 배관은 CPU Worker, 설비 유동은 CPU 또는 WebGPU를 선택하는 별도 Worker에서 계산한다. Windows의 `start.bat`과 WebGL 2 렌더링은 유지한다. 실제 수치는 [브라우저 실측](../README.md#브라우저-실측)에서 확인한다.
+[문서 안내](README.md) · [알고리즘 검토](simulation-algorithms.md) · [후속 1~12순위](roadmap/README.md) · [실행과 조작](usage.md)
 
-| 구분 | 범위 |
-| --- | --- |
-| 통합 개선 1~6순위 · 구현 | [개발 순서와 인수 조건](#17-통합-개선-개발-설계) · [분야별 상세 문서](improvements/README.md) |
-| 현재 구현 | 배관 전체·국소 확산, 모델 7종, 360° 나침반, CPU 기본 격자와 점진적 초기화 |
-| 독립 실험 | [WebGPU 시제품 측정 결과](simulation-algorithms.md#독립-실험에서-확인한-범위). 앱과 분리한 브라우저 시험이다. |
-| 통합 구현 | 계산 장치·품질 선택, 성능 측정과 저장, GPU 해석기, 장애 복구, 외부 노출면 판정 |
-| 세부 형상 | [공통 설계](#7-세부-형상-유동-해석-설계), [단계별 구현](flow-detail/README.md), [브라우저 검증](flow-detail/results.md) |
-| 공력 계산 | [5~7단계 공력 계산과 검증](#8-공력-계산과-검증-설계)에서 최적화·물리 단위·검증기 계약을 정의한다. |
-| 설비 주변 유동 8~20단계 | [정확도 개선 설계](#14-설비-주변-유동-정확도-개선-설계)와 [단계별 계획](flow-detail/README.md#8단계부터-20단계까지의-설계). [검증기·해석기·격자·화면의 구현 결과](flow-detail/results-08-20.md)를 함께 확인한다. |
-| 설비 주변 유동 21~35단계 | [정밀 해석과 표면 검증](#15-설비-주변-유동-정밀-해석과-표면-검증)과 [단계별 개발 계획](flow-detail/README.md#21단계부터-35단계까지의-설계)을 구현했다. [실측과 한계](flow-detail/results-21-35.md)를 참조한다. |
-| 설비 주변 유동 36~55단계 | [벽면 정확도와 WebGPU 성능](#16-설비-주변-유동의-벽면-정확도와-webgpu-성능)과 [단계별 개발 계획](flow-detail/README.md#36단계부터-55단계까지의-설계)의 [구현 결과와 남은 목표](flow-detail/results-36-55.md)를 확인한다. |
-| 해설 1~7단계 | [3D 화면 아래 알고리즘 해설](#9-알고리즘-해설-화면-설계)과 [분야별 개발 순서](algorithm-guide/README.md)를 구현했다. |
-| 액체 유동 1~10단계 | [세 번째 탭의 공통 계약](#10-액체-유동-개발-설계)과 [8종 용기 및 해석기별 구현·검증 결과](liquid/results.md) |
-| 액체 유동 11~20단계 | [특수 용기 개발 설계](#11-특수-용기-개발-설계), [단계별 계획](liquid/README.md#특수-용기-확장-계획), [구현 차이와 실측](liquid/results-11-20.md) |
-| 액체 유동 21~33단계 | [실시간 급수와 수면 개발 설계](#12-실시간-급수와-수면-개발-설계), [구현 결과와 검증 범위](liquid/results-21-33.md) |
-| 액체 유동 34~45단계 | [WebGPU 실시간 급수 개발 설계](#13-webgpu-실시간-급수-개발-설계), [단계별 구현 계획](liquid/README.md#webgpu-실시간-급수-개발-계획) |
+## 후속 개발의 변경 경계
+
+**설계 기준은 `8c7aebf`다.** 아래는 다음 구현에서 지킬 계약이다. 본문 1~6절은 기존 화면과 계산 구조, 7~16절은 분야별 확장 당시의 설계, 17절은 기존 통합 개선의 적용 범위다. 제안된 메시지와 시험을 현재 지원 기능으로 해석하지 않는다. 각 행의 링크가 해당 작업의 재현 절차와 인수 기준이다.
+
+| 순위 | 입력과 담당 모듈 | 출력과 실패 처리 |
+| --- | --- | --- |
+| [P01](roadmap/liquid.md#p01-첫-실행의-급수량과-용량) | `controls.js → gallery.js → backend.js`에서 초기 배치, 통로 폭과 6초 필요량을 확인한다. | 최초 설정은 빈 컵과 실시간 5 mm로 제안한다. 명시한 초기량은 보존하고 부족량을 안내한다. |
+| [P02](roadmap/liquid.md#p02-장치-비교의-572입자-차이) | `gpu/probe.js`에서 같은 초기 상태의 CPU·GPU 승인 기록을 정렬한다. | `gpu/resident.worker.js`가 최초 불일치와 거부 이유를 남긴다. 검증에 실패한 장치를 자동 채택하지 않는다. |
+| [P03](roadmap/pipe-display.md#p03-소스와-끝단을-독립적으로-계산하기) | `pipe/solver.js → pipe.worker.js`에서 표본 위치, 계산값과 경계별 검사를 만든다. | `scenes.js`와 수치 조회가 같은 표본열을 읽는다. 다른 소스의 버퍼는 폐기한다. |
+| [P04](roadmap/pipe-display.md#p04-해석-갱신과-그리기-부하-분리) | `display-quality.js`에서 계산 도착과 연속 그리기 요청을 따로 집계한다. | 원인을 모르면 유지한다. 비교 중 수동 설정을 저장하고 성공·오류·취소 때 복원한다. |
+| [P05](roadmap/liquid.md#p05-4-mm-실시간-급수와-전-구간-검사) | `gpu/profile.js → gpu/batch.js → gpu/submit.js`에서 구간 비용으로 묶음을 제한한다. | 승인된 상태만 `qualification.js`에 넣는다. 계산 지연과 실제 미생성량을 공개한다. |
+| [P06](roadmap/liquid.md#p06-첫-유출각과-젖음) | `cases.js`의 기하 기준에 `ports.js`의 통과 기록과 `wetting.js`의 측정각을 대조한다. | 재진입, 지속 유출, 접촉선 표본 부족을 분리한다. |
+| [P07](roadmap/liquid.md#p07-특수-용기의-공기-유입과-실제-이송) | `pockets.js`와 `phases.js`가 구역과 기체 연결을 갱신한다. | `ports.js`에서 구역별 수지를 검사한다. 미해결 통로는 검증 범위에서 명시한다. |
+| [P08](roadmap/liquid.md#p08-수면과-물줄기-복원) | `view.js`와 `gpu/draw.js`가 같은 승인 상태를 읽는다. | 요청·적용 수면 방식과 해상도를 기록한다. 재구성 실패 시 대체 표시와 이유를 남긴다. |
+| [P09](roadmap/airflow.md#p09-동일-표본에서-벽면-cp-차이-줄이기) | `block-plan.js → wall-pressure.js → wall-series.js`에서 배치와 복원의 네 조합을 비교한다. | 예비 해와 정식 해를 분리한다. 비교 면적·하중·비용 중 하나라도 근거가 부족하면 기존 정책을 유지한다. |
+| [P10](roadmap/airflow.md#p10-수치-검증에서-실험-대조까지) | `validation.js`의 수치 검증과 `reference-cases.js`의 독립 실험 검증을 분리한다. | `validation-panel.js`에서 실험 조건과 일치한 범위만 공개한다. 새 난류 해석기는 별도 연구 경로다. |
+| [P11](roadmap/verification.md#p11-저사양-pc와-공개-배포의-실행-경로) | `runner.js`와 `wasm/pool.js`에서 실행 환경·계산 모드별 지원 여부를 검사한다. | 기존 PBF 병렬 처리 실패 시 JS로 전환한다. 장치 손실 시 승인 상태가 없으면 재시작을 안내한다. |
+| [P12](roadmap/verification.md#p12-실행-근거와-문서의-일치) | `guide/confidence.js`와 `guide/evidence.js`에서 조건·실행별 근거와 판정 버전을 읽는다. | 원자료, 화면, 내보내기와 두 README를 대조한다. 누락·중단·미달을 구분한다. |
+
+액체 모듈의 기준 경로는 `src/simulation/liquid/`, 설비는 `src/simulation/flow/`다. 배관 모듈은 `src/simulation/pipe/`, 공통 UI는 `src/` 아래다. 각 단계는 재현 시험 → 최소 변경 → 동일 입력 재검사 → 결과 기록 순으로 진행한다. 다음 작업이 실패한 앞 단계의 출력에 의존하면 그 결과의 판정을 보류한다.
 
 ## 1. 화면과 상태
 
@@ -85,6 +89,8 @@ q = 1 − x − Σ(n≥1) 2 sin(nπx) exp(−n²π²τ) / (nπ)
 초기 프레임은 소스 보간 셀만 고정한다. 계산 중 지수항이 10⁻¹⁰보다 작아지면 합산을 끝내고 마지막 프레임은 정상해 `1−x`를 사용한다. 시간 정규화는 길이가 다른 배관의 전체 분포를 같은 재생 시간에 보여 주기 위한 것이다. 둘레 방향은 클릭점 부근에 `(0.12+0.88 exp(−12p)) q⁵ sin²(π(v−v₀))`를 빼서 차이를 표시한다. 기준값과 최대값 사이로 환산한 뒤 클릭을 보간하는 셀을 다시 최대값으로 고정한다. 압력 모드에도 같은 분포 규칙을 적용한다.
 
 확산 방식과 수치 설정은 온도·압력별로 기억한다. 설정 적용 시 현재 소스에서 재시작한다. 전체 확산은 완료 시 작업을 멈추며 다시 재생할 수 있다.
+
+**경계 예외.** 현재 소스와 끝 행이 같은 셀을 쓸 수 있다. [P03](roadmap/pipe-display.md#p03-소스와-끝단을-독립적으로-계산하기)에서는 전체 확산의 표본 위치와 값 배열을 한 세대로 전달한다. 국소 모드에 아래의 고정 간격 계산을 유지한다.
 
 #### 국소 확산의 계산 방정식과 재생
 
@@ -161,7 +167,8 @@ D3Q19 방향은 정지 1개, 축 방향 6개, 면 대각선 12개다. 가중치�
 - 셀마다 격자 압력 `p = cs²ρ`에서 `Cp = 2cs²(ρ−ρ_ref)/(ρ_ref U²)`를 구한다. 기본 `ρ_ref=1`은 출구 기준 밀도이며, `Cp`는 무차원이다. UI는 비교용 고정 범위 `[−2, 2]`를 사용하고 양 끝의 색을 포화한다. 포인터로 읽는 수치는 실제 계산값을 유지하고, 포화된 표본 수를 진단에 기록한다. `Pa` 출력은 실치수·기준 압력·유속·유체 물성이 일치하는 후속 해석에서만 제공한다.
 - 표면 정점을 바람 좌표로 옮기고 각 외향 법선으로 `0.75, 1.25, 2.0, 2.5` 셀 간격의 후보를 순서대로 시험한다. 삼선형 보간에서는 고체와 도메인 밖 코너의 가중치를 제거하고, 남은 원래 가중치 합이 0.5 이상인 첫 후보를 재정규화한다. 유효 후보가 없으면 결과 마스크에 결측을 표시한다. 파이프 안쪽 면은 법선이 유체 통로를 향해야 한다. 메시의 모든 값이 준비되면 같은 세대의 색상 배열과 유선 스냅샷을 함께 적용한다.
 - 압력 조회는 적중 삼각형의 세 정점에서 보간한다. 결측 정점이 영향을 주는 점은 `계산 범위 밖`으로 표시한다. 유효 정점 비율이 85% 미만이면 해상도 낮음 안내를 표시한다. 표면 샘플이 전혀 없으면 색칠 결과 없이 진단을 보여 준다.
-- 유입면 안쪽에서 seed를 6×6으로 놓고, 유체 셀에서만 삼선형 보간한 속도로 2차 Runge–Kutta 중점법을 적용한다. 각 단계 이동거리는 최대 0.5셀이며, 중점 또는 다음 점이 고체·도메인 밖이면 선을 끝낸다. 균일 격자는 최대 640점, 국소 격자는 최대 `640 × d_max / 16`점, 또는 속도 크기 `10⁻⁴` 미만이 종료 조건이다. 유선은 해당 스냅샷의 속도장에서 다시 만든다. 유선 재생 버튼은 표시 입자만 제어한다.
+- 유입면 안쪽에서 선택한 격자에 유선 시작점을 놓고, 유체 셀에서만 삼선형 보간한 속도로 2차 Runge–Kutta 중점법을 적용한다. 각 단계 이동거리는 최대 0.5셀이며, 중점 또는 다음 점이 고체·도메인 밖이면 선을 끝낸다. 균일 격자는 최대 640점, 국소 격자는 최대 `640 × d_max / 16`점, 또는 속도 크기 `10⁻⁴` 미만이 종료 조건이다. 유선은 해당 스냅샷의 속도장에서 다시 만든다. 유선 재생 버튼은 표시 입자만 제어한다.
+- `arrow-time.js`의 시작점 격자와 선당 화살표는 6×6×3, 6×6×6, 8×8×5, 10×10×6이다. 자동 초기 상한은 320개다. 108·216·320·600개는 상한이며 실제 그리는 수는 유효 경로에 따라 달라진다. `flow.worker.js`는 재추적할 속도장이 96 MiB 이내일 때만 보관한다. [표시 정책](improvements/01-arrows.md)과 [P04](roadmap/pipe-display.md#p04-해석-갱신과-그리기-부하-분리)에 선택과 성능 검사를 구분했다.
 
 #### 외부 노출면 판정
 
@@ -204,7 +211,7 @@ D3Q19 방향은 정지 1개, 축 방향 6개, 면 대각선 12개다. 가중치�
 
 ## 5. Worker 계약과 수명
 
-아래는 메시지 형식이다. 각 메시지의 `type`은 왼쪽 이름이다. 기존 배관 경로는 그대로 유지한다. CPU 복구는 `recovery=true`로 전달한다.
+기본 메시지와 유선 확장을 요약한다. 장치 복구는 `recovery=true`로 전달한다. 상세 형상과 벽면 시험의 추가 필드는 7·8·14~16절에서 다룬다. [P03](roadmap/pipe-display.md#p03-소스와-끝단을-독립적으로-계산하기)의 새 경계 진단 필드는 아래 기존 계약에 아직 없다.
 
 ```text
 Main → PipeWorker
@@ -221,21 +228,24 @@ PipeWorker → Main
 
 Main → FlowWorker
   start { jobId, modelId, airFromDeg, visible, requestedBackend, requestedQuality,
-          cachedProfile?, remeasure?, recovery? }
+          seedCount, lineRevision, cachedProfile?, remeasure?, recovery? }
+  traceLines { jobId, planEpoch, lineRevision, seedCount }
   setVisible { jobId, visible }
   cancel { jobId }
-  recycle { jobId, arrays: { Cp, surfaceValid, linePositions, lineOffsets } }
+  recycle { jobId, planEpoch, arrays: { Cp, surfaceValid, linePositions, lineOffsets, lineSpeedRatio } }
 
 FlowWorker → Main
   measuring { jobId, stage }
   selected { jobId, backend, quality, nx, ny, nz, maxSteps, reason?, profile?, unavailable?, invalidate? }
   progress { jobId, stage, steps, maxSteps, elapsedMs, residual?, fluxImbalance? }
-  flowSnapshot { jobId, steps, maxSteps, status, residual, fluxImbalance, elapsedMs,
-                 Cp: Float32Array, surfaceValid: Uint8Array, linePositions: Float32Array,
-                 lineOffsets: Uint32Array, diagnostics }
+  flowSnapshot { jobId, planEpoch, steps, maxSteps, status, residual, fluxImbalance, elapsedMs,
+                 Cp, surfaceValid, linePositions, lineOffsets, lineSpeedRatio, seedCount, lineRevision, diagnostics }
+  newLines { jobId, planEpoch, steps, seedCount, lineRevision, linePositions, lineOffsets, lineSpeedRatio }
+  linesUnavailable { jobId, lineRevision }
   error { jobId, code, message, recoverable }
 ```
 
+- `Cp`와 유선 위치·속력비는 Float32, 정점 유효성은 Uint8, 유선 시작 오프셋은 Uint32 배열이다. 같은 속도장을 재사용할 때는 작업·격자 세대·스텝·유선 버전과 시작점 수를 확인한다. 재추적할 자료가 없으면 계산 중인 다음 속도장을 기다리거나 재계산이 필요함을 알린다.
 - 요청 장치는 `auto | cpu | webgpu`, 요청 품질은 `auto` 또는 4.2절의 ID다. `selected`의 실제 장치와 품질에는 `auto`를 쓰지 않는다. 적용값과 `maxSteps`로 현재 화면의 고정 문구와 진행률 분모를 대체한다. `profile`은 성공한 측정 결과만 포함한다.
 - `measuring → selected → initializing → running → converged | limit` 순서로 진행한다. 측정을 생략하면 `selected`부터 시작한다. 상태 메시지와 스냅샷은 최신 `jobId`에만 반영한다. 화면을 숨기면 새 계산 제출을 멈추고 복귀 시 재개한다. 중단된 측정 표본은 버리고 기본 품질 또는 명시한 품질을 적용한다.
 - `jobId`는 모델·방위·장치·품질의 변경, 재측정, 재시도와 CPU 재시작마다 증가한다. `await` 뒤에도 활성 작업을 다시 확인한다. 종료된 작업은 도착한 순서와 무관하게 새 작업의 진행률, 캐시, 색상, 유선 및 오류 상태를 변경할 수 없다. 배관은 필드별 `revision`을 추가로 확인한다.
@@ -356,11 +366,7 @@ flowSnapshot + { geometryKey, diagnostics: { ...diagnostics, boundaryLinks,
 
 **상태.** [실측 기록](flow-detail/engineering-results.md)과 함께 5~7단계를 구현했다. 1~7절의 기본 동작을 유지한다. [알고리즘 근거](simulation-algorithms.md#공력-계산과-검증에-쓰는-알고리즘)와 아래 세 문서가 이번 구현의 기준이다. 각 문서의 수치 목표는 프로젝트의 초기 제안값이다.
 
-| 단계 | 입력과 책임 | 다음 단계에 제공하는 값 |
-| --- | --- | --- |
-| [5. 격자면 교환](flow-detail/05-webgpu-flux.md) | 국소 격자 WGSL의 방향 합산만 교체하고 기존 경로와 짝지어 시험한다. | 실제 선택된 셰이더, 실행 시간, 수치 차이, 복구 사유 |
-| [6. 단위와 하중](flow-detail/06-physical-loads.md) | 물성·격자 변환, 벽 운동량, 공력계수와 구간 통계를 CPU·GPU에 적용한다. | 적용 Re, 축과 기준량, 구간 평균 하중, 안정성, 결측 사유 |
-| [7. 표준 사례](flow-detail/07-validation.md) | 지정 조건으로 같은 해석기를 실행하고 외부 기준값과 측정값을 비교한다. | 사례별 수치 오차, 격자 불확실성, 판정과 재현 조건 |
+격자면 교환 → 단위와 하중 → 표준 사례의 순서와 단계별 시험은 [설비 개발 이력](flow-detail/README.md)에 모았다.
 
 ### 8.1 화면과 작업 흐름
 
@@ -471,7 +477,7 @@ check  { kind, jobId, caseId, label, backend?, caseVersion?, steps?,
 
 [알고리즘 선정](simulation-algorithms.md#액체-자유표면-유동의-알고리즘) · [구현 순서와 검증 기준](liquid/README.md)
 
-이 절은 `9448f14` 이후의 목표 설계다. [현재 구현과 검증 결과](liquid/results.md)에서 실제 지원 조합과 목표에서 달라진 부분을 확인한다.
+이 절은 `9448f14` 이후 1~10단계의 목표 설계다. [초기 구현 결과](liquid/results.md)와 [현행 모드별 차이](liquid/modes-34-45.md)를 구분한다.
 
 현재 버전은 한 실험당 전용 Worker를 만든다. 새 실험에서 이전 Worker를 종료하고 `jobId`를 올린다. PBF의 GPU 경로는 매 스텝 예측 위치와 접촉면을 전송하고 GPU의 이웃 탐색과 제약 계산이 끝난 뒤 승인된 입자를 CPU에 보존한다. 장치 손실 시 같은 작업에서 미완료 스텝만 CPU로 다시 계산한다. 이 방식에서는 주기적인 복원점과 입력 재생이 필요하지 않다. Three.js WebGL 2 수면 렌더러와 두 개의 표본 버퍼를 두 경로에서 공유한다. 별도 장치 내 렌더링과 아래 10.3의 복구용 세대 교체는 후속 최적화 대상이다.
 
@@ -748,9 +754,7 @@ frame   { jobId, epoch, step, viewRevision, submittedAtMs, completedAtMs }
 
 ### 13.5 검증 순서와 배포
 
-34단계에서 현행 경로를 먼저 재현한다. 37단계에서 한 스텝과 여러 스텝의 생성·수지·복구를 대조한다. 40단계에서 일반 탐색과 이웃 목록의 누락 여부를 검사한다. 41~42단계에서는 같은 물리 시각의 수치 차이를 남긴다. 43~45단계에서는 실제 앱의 장치 선택과 실패 경로까지 검증한다. 성능과 정확성은 각각 통과해야 자동 후보가 된다.
-
-기존 로컬 Vite·Three.js·WebGPU·CPU Worker 구성을 유지한다. 진단은 선택 사항이며 계측을 위해 외부 전송, 새 브라우저 권한이나 필수 의존성을 추가하지 않는다. 외부 자료는 설계 근거로만 인용한다. [공통 완료 기준](liquid/README.md#단계별-완료-기준)과 [45단계 결과 양식](liquid/45-realtime-validation.md)에 따라 실제 시험한 환경과 미측정 범위를 남긴다.
+[34~45단계 시험](liquid/validation-34-45.md)에서 묶음, 탐색, 복구와 장치 대조를 확인한다. [통합 개선 이후의 명령과 실측](improvements/results.md#재현-방법)을 재현할 때는 초기량과 실제 장치를 기록한다. 최초 설정 시험과 고정 시험은 [P01](roadmap/liquid.md#p01-첫-실행의-급수량과-용량)·[P05](roadmap/liquid.md#p05-4-mm-실시간-급수와-전-구간-검사)에서 별도로 판정한다.
 
 ## 14. 설비 주변 유동 정확도 개선 설계
 
@@ -807,7 +811,7 @@ row        { d, applied, shape, conditions, steps, first, converged, loads, samp
 
 ### 14.4 후보 비교와 구현 완료 조건
 
-1. 단계별 문서의 실패 시험부터 실행한다. `node --test test/validation.test.js`와 같이 대상 파일을 지정한다. 기존 동작에 새 조건이 빠져 실패하는지 확인하고 최소한의 변경 뒤 같은 시험을 통과시킨다. 각 단계에서 `npm test`, `npm run build`와 `npm run preview`의 Chrome 검증을 수행한다.
+1. [단계별 개발 이력](flow-detail/README.md)의 대상 시험과 아래 수치 대조를 함께 수행한다.
 2. 구현 동등성 시험은 같은 형상, 물리 조건, 격자, 스텝과 평균창에서 수행한다. 마스크와 필수 링크 개수는 동일해야 한다. 동일 수치 모델의 초기 비교 예산은 Cd·Cl·Δp 각각의 [기존 절대 허용폭](flow-detail/08-accuracy.md#허용값과-목표)의 10%다. 상대 허용폭은 기준값 절댓값을 곱해 환산한다. 이 예산을 넘으면 차이의 발생 단계를 찾아 기록한다. 물리 모델이 다른 후보는 각각 독립 기준해로 평가한다.
 3. DFG 10·20·40셀, 평판, 정지·균일장, 풍향 반전, CPU·WebGPU 대조를 먼저 실행한다. 정밀 격자와 차량·항공기 부품 비교는 지원 조합만 실행한다. 고정 검증은 요청 항목을 임의로 줄이지 않는다. 일반 CPU 사용자는 기존 예제와 해설을 계속 사용할 수 있어야 한다.
 4. 수치 재현은 동일 조건 세 번, 성능 비교는 예열 한 쌍을 제외하고 실행 순서를 바꾼 다섯 쌍으로 정한다. 별도 지정한 탐색 시험은 채택 성적으로 쓰지 않는다. 원자료에 커밋, 브라우저와 장치 등급, 조건, 실제 해상도, 최초 수렴과 종료, 구간 표본 수, 하중·압력·오차, 시간·최대 메모리, 실패와 복구를 기록한다. 외부 전송이나 개인 식별값 저장은 필요하지 않다.
@@ -868,7 +872,7 @@ surfaceStudy              sampleVersion, mode, distanceOverD, count, areaD2, com
 
 ### 15.4 구현 인수 절차
 
-각 단계의 첫 확인란은 변경 전 실패를 재현할 시험이다. `node --test test/파일명.test.js` 형식으로 해당 문서의 대상 시험을 먼저 실행하고 최소 구현 후 다시 실행한다. `npm test`와 `npm run build`를 거쳐 `npm run preview`의 실제 Chrome에서 같은 입력으로 확인한다. `scripts/check-flow-browser.mjs`는 빌드 후 Chrome과 `playwright-core`가 준비된 환경에서 직접 실행한다. 장치 오류 주입과 실제 하드웨어 시험을 구분한다.
+[21~35단계 결과](flow-detail/results-21-35.md)와 [후속 벽면 검사](improvements/results.md#128256셀-재검사)를 격자 쌍과 측정 시점별로 구분한다.
 
 [기존 동등성 예산](#144-후보-비교와-구현-완료-조건)을 유지한다. 새 제조해·표본 유효율·성능 기준은 단계별 제안값이다. 본시험 전에 고정하고 다른 버전으로 바꾸면 변경 이유와 이전 결과를 함께 남긴다. 매 단계 코드·시험·설계 차이와 재현 근거를 한 변경 단위로 관리한다. 기능 구현, 수치 목표, 자동 채택 여부는 별개로 기록한다.
 
@@ -963,15 +967,8 @@ flowchart TD
 
 ## 17. 통합 개선 개발 설계
 
-**2026-12-20 구현 및 검증.** [분야별 설계](improvements/README.md)와 [실행 결과 및 제한](improvements/results.md)을 함께 확인한다. 설비 유동 55단계와 액체 유동 45단계 이후의 통합 개선이며 기존 계산 기준을 유지한다.
+[기존 여섯 과제](improvements/README.md)에 기능별 구현 경계와 데이터 흐름을 모았다. [검증 기록](improvements/results.md)에서 브라우저 동작과 수치 목표를 구분한다.
 
-| 순위와 설계 | 구현 경계 | 인수 시 확인할 동작 |
-| --- | --- | --- |
-| [1. 유선과 화살표](improvements/01-arrows.md) | 유동 Worker가 유선 위치와 국소 속도 정보를 같은 스냅샷으로 전달한다. 장면은 유입 속도 대비 비율로 진행 거리를 정하고 카메라 거리에 맞춰 크기를 조절한다. | 108·216·320·600개 설정과 사용자 조절을 비교한다. 고급 기본은 320개다. 밀도만 바꿔도 압력장과 선택점이 유지되고, 느린 구간에서 화살표가 느려져야 한다. |
-| [2. 용기별 입자 간격](improvements/02-vessels.md) | 종류 확정 전에 A·B의 통로와 입자 용량을 함께 검사한다. 고정 간격과 충돌하면 두 용기를 지원하는 ‘기존 설정’의 자동 간격으로 전환하는 방법을 제시한다. | 전환을 취소하면 현재 실험이 유지된다. 적용하면 마지막으로 요청한 조합만 한 번 초기화되고 실제 간격과 모드가 표시된다. |
-| [3. WebGPU 급수](improvements/03-supply.md) | 승인된 생성량과 실제 경과 시간, 모의 시간, 표시 지연을 분리한다. 묶음 처리 비용과 대기 시간을 같은 급수 조건에서 대조한다. | 50 mL/s에서 실제 6초 동안 300 mL 생성을 목표로 한다. 모의 6초 시험과 실제 6초 시험을 각각 판정하고 재시도 시 중복 생성을 검사한다. |
-| [4. 부품 주변 국소 세분화](improvements/04-refinement.md) | 부품별 교점 누락과 보간 대체를 추적한다. 정점의 유효 비율과 공통 면적에서의 벽면 Cp 오차를 별도로 계산한다. | 격자 변경 전후 부품별 누락과 대체율을 비교한다. 벽면 판정에는 [16.4절](#164-판정-계약)의 공통 면적과 MAE 조건을 유지한다. |
-| [5. 해석 신뢰도](improvements/05-confidence.md) | 수렴, 표면 표본, 격자 간 차이, 기준 사례와의 비교를 독립적으로 표시한다. 화면·해설·저장 자료에 같은 판정과 사유를 쓴다. | 수렴한 자동차에서도 표면 결측이나 벽면 기준 미달이 드러나야 한다. 중단·미측정·비교 불가를 통과와 구분한다. |
-| [6. 자동 표시 품질](improvements/06-quality.md) | 장면 표시 비용에 따라 그리기 부담을 조절한다. [해석 장치와 격자 선택](#44-계산-장치와-품질-선택)과 표시 품질의 제어를 분리한다. | 부하 증가와 회복 때 수동 선택, 카메라와 재생 의도가 보존돼야 한다. 자동 표시 조절로 격자·입자 간격·시간 간격이나 검증 조건이 바뀌지 않아야 한다. |
-
-**작업 수명과 회귀 검사.** 표시만 바꿀 때는 현재 물리 작업을 유지한다. 새 실험이나 격자 재배치 뒤에는 이전 작업·세대에서 늦게 온 응답을 폐기한다. 각 순위에서 대상 시험과 기존 회귀를 실행한 뒤 브라우저에서 연속 입력, 정지·탭 복귀, 장치 미지원과 재시도를 확인한다. 기능 동작, 수치 목표 달성, 자동 설정 채택은 각각 근거가 있는 범위만 기록한다.
+- **화면과 작업 수명.** 유선 밀도와 수면 해상도는 표시 상태다. 형상·해석 간격 변경은 새 물리 작업을 만든다. [P04](roadmap/pipe-display.md#p04-해석-갱신과-그리기-부하-분리)의 표시 부하 측정은 물리 작업을 다시 시작하지 않는다.
+- **급수와 형상.** 용기 쌍의 통로·초기 배치·입자 예산을 먼저 검사한다. 고정 장치의 수치 통과와 자동 선택의 안전성은 [P01](roadmap/liquid.md#p01-첫-실행의-급수량과-용량)·[P02](roadmap/liquid.md#p02-장치-비교의-572입자-차이)에서 따로 확인한다.
+- **설비와 신뢰도.** 벽면 표본과 정점의 유효 범위를 따로 기록한다. [P09](roadmap/airflow.md#p09-동일-표본에서-벽면-cp-차이-줄이기)의 격자 비교와 [P10](roadmap/airflow.md#p10-수치-검증에서-실험-대조까지)의 실험 대조가 같은 근거로 표시되지 않도록 [P12](roadmap/verification.md#p12-실행-근거와-문서의-일치)에서 출처를 대조한다.

@@ -2,7 +2,7 @@
 
 [전체 순서](README.md) · [화살표 표시](01-arrows.md) · [기존 장치 정책](../flow-detail/54-device-policy.md) · [결과 신뢰도](05-confidence.md)
 
-[구현 결과와 검증 범위](results.md)
+이전 통합 개선 6순위 · [구현 결과와 검증 범위](results.md) · 후속 [P04](../roadmap/pipe-display.md#p04-해석-갱신과-그리기-부하-분리) · [P11](../roadmap/verification.md#p11-저사양-pc와-공개-배포의-실행-경로)
 
 **설계 목표.** 세 탭에서 화면 부하에 따라 표시 품질을 낮추고 여유가 지속될 때 복구한다. WebGPU 사용 가능 여부만으로 기기 성능을 추정하지 않는다. 기존 해석 장치 선택, 장치 손실 처리와 표시 품질 제어의 책임을 분리한다.
 

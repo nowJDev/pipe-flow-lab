@@ -2,7 +2,7 @@
 
 [전체 순서](README.md) · [기존 근거 표시](../algorithm-guide/04-evidence.md) · [설비 판정](../flow-detail/55-quality-report.md) · [액체 판정](03-supply.md)
 
-[구현 결과와 검증 범위](results.md)
+이전 통합 개선 5순위 · [구현 결과와 검증 범위](results.md) · 후속 [P03](../roadmap/pipe-display.md#p03-소스와-끝단을-독립적으로-계산하기) · [P12](../roadmap/verification.md#p12-실행-근거와-문서의-일치)
 
 **설계 목표.** 세 탭의 결과 옆에서 현재 실행의 진행 상태, 데이터가 있는 범위, 검증 결과와 적용 한계를 함께 읽는다. 예를 들어 ‘수렴 · 유효 정점 84.6% · 벽면 비교 미실행’이 한 화면에 나타난다. 각 수치의 의미가 다르므로 단일 신뢰도 점수로 평균하지 않는다.
 

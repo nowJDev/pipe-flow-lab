@@ -17,7 +17,7 @@
 
 ## 적용 결과
 
-`surface-samples.js`와 `surface-study.js`를 연결했다. 자동차 45°의 스포일러 윗판에서 기존 정점으로 읽지 못했던 면을 복원했다. [실측과 한계](results-21-35.md) · [측정값 CSV](measurements-21-35.csv)
+`surface-samples.js`와 `surface-study.js`를 연결했다. 자동차 45°의 스포일러 윗판에서 기존 정점으로 읽지 못했던 면을 복원했다. [상세 형상 실측](results-21-35.md#3033단계-상세-형상) · [표면 자료 JSON](surfaces-21-35.json)
 
 ## 검증 절차
 

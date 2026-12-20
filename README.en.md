@@ -40,7 +40,7 @@ npm run dev
 
 ### Your first run
 
-The app interface is in Korean. Use these labels to find each control.
+Use these Korean labels to find each control.
 
 1. Open **배관 온도·압력** (pipe), choose **코일 배관** (coil) and click its wall. Heat travels along the tube without jumping between adjacent turns. Hover over another spot to compare temperatures.
 2. Open **설비 주변 유동** (airflow) and choose **자동차** (car). Turn the compass from 270° to 45°. Once the solver finishes, click the body to read Cp. The needle points **into the wind**.
@@ -57,7 +57,7 @@ The app interface is in Korean. Use these labels to find each control.
 | Left-drag a vessel · `Shift` + drag | Move · tilt |
 | `Space` in the liquid viewport | Pause or resume |
 
-Switching tabs pauses the previous scene and preserves its camera and selection. Changing the vessel type resets the liquid experiment.
+Switching tabs pauses the previous scene and preserves its camera and selection. Confirming a vessel change resets the liquid experiment.
 
 </details>
 
@@ -65,7 +65,7 @@ Switching tabs pauses the previous scene and preserves its camera and selection.
 
 ![A tilted boot pours into a beaker as some drops fall onto the tray](docs/media/transfer.gif)
 
-The animation shows **automatic transfer**. To isolate orientation, open **A와 B 독립 비교** (independent comparison), choose **부츠 앞코 세 방향 · 150 mL** and press **비교 실행** (run comparison). This separate experiment tilts the same rounded boot to 60° in three orientations.
+The animation shows **automatic transfer**. To isolate orientation, open **용기와 해석기 독립 비교** (independent comparison), choose **부츠 앞코 세 방향 · 150 mL** and press **비교 실행** (run comparison). This separate experiment tilts the same rounded boot to 60° in three orientations.
 
 | Toe | First spill | Left (mL) | Out (mL) |
 | --- | ---: | ---: | ---: |
@@ -98,8 +98,8 @@ The diagram covers the basic experiments. Open **계산 원리 보기** (calcula
 ### WebGPU and CPU
 
 - **Pipes** run in a CPU worker. Compare full-length diffusion with a local model that accounts for curvature.
-- **Airflow** benchmarks both backends in automatic mode and selects a device and grid. If the GPU disconnects, the solver restarts on the basic CPU grid with your settings preserved.
-- **Liquid** compares backends for single-phase position-based fluids (PBF). [GPU-resident mode](docs/liquid/modes-34-45.md) keeps particle state in GPU memory. Some research modes require the CPU.
+- **Airflow** benchmarks both backends in automatic mode and selects a device and grid. If the GPU disconnects, basic experiments restart on the CPU grid. GPU-only wall studies stop.
+- **Liquid** checks speed and particle counts when choosing a backend for single-phase position-based fluids (PBF). [GPU-resident mode](docs/liquid/modes-34-45.md) keeps particle state in GPU memory. Some research modes require the CPU.
 
 ### Original 3D models
 
@@ -119,9 +119,9 @@ npm run build
 
 Use **화살표 밀도** in the airflow tab to choose automatic density or cap the arrows at 108, 216, 320 or 600. The liquid tab asks before switching to automatic particle spacing for narrow vessels. Expand **계산 근거** below each view to see convergence, errors and missing measurements.
 
-The [latest test report](docs/improvements/results.md) covers display performance, wall pressure comparisons and both liquid modes.
-
 ### Browser measurements
+
+**How much water is emitted in six seconds of wall time?** In the [integrated supply tests](docs/improvements/results.md), 5 mm spacing met the 294–306 mL target in all five runs (median 298.375 mL). At 4 mm, all five fell short (median 228.672 mL). These tests used an empty vessel A, 50 mL/s, GPU-resident computation and normal surface quality. The app opens with 100 mL in A and legacy settings. To try the test setup, open **실험 설정과 계산 장치**, select **실시간 5 mm** or **정밀 4 mm**, **WebGPU 상주 실험** and **일반** surface quality, set **초기 A** to 0 and press **새 실험 적용**. [See the procedure in Korean](docs/usage.md#실제-6초-급수-따라-하기).
 
 These are **previously recorded** results on Windows with Chrome 159 and an RTX 3070. Hardware, resolution and solver settings affect the results.
 
@@ -130,16 +130,15 @@ These are **previously recorded** results on Windows with Chrome 159 and an RTX 
 | Pipe temperature | 20 → 50 → 80 → 50 → 20 °C | [Full-length mode, both ends, two intermediate probes and the source](docs/usage.md#브라우저-실측) |
 | DFG cylinder | Absolute lift error at 10 cells fell from 0.003853 to 0.001318 | [TRT with compensated summation passed the original limits at 10, 20 and 40 cells](docs/flow-detail/results-08-20.md) |
 | Airflow | All 14 cases converged | [7 original shells × 270° and 45°, high WebGPU grid](docs/usage.md#브라우저-실측) |
-| Six seconds of wall time | 261 mL at 5 mm and 192.384 mL at 4 mm | [GPU-resident mode, 50 mL/s, median of five runs each](docs/liquid/results-34-45.md) |
+| Earlier six-second supply test | 261 mL at 5 mm and 192.384 mL at 4 mm | [GPU-resident mode, 50 mL/s, median of five runs each](docs/liquid/results-34-45.md) |
 
-**Limits.** Pipe pressure is an illustrative distribution. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. The [stricter cylinder checks and car surface pressure grid comparison](docs/flow-detail/results-08-20.md) missed their targets. Do not use these results to predict real vehicle or aircraft performance. Water production includes all emitted water, including spills. In the latest tests, 5 mm spacing met the 294–306 mL target in six seconds of wall time. The 4 mm mode fell short.
+**Limits.** Pipe pressure is an illustrative distribution. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. Some [stricter cylinder checks](docs/flow-detail/results-36-55.md) and all four [vehicle wall pressure grid comparisons](docs/improvements/results.md) missed their targets. These results cannot predict the performance of real vehicles or aircraft.
 
 ## Technical notes
 
 The detailed guides and measurements are in Korean.
 
+- [Documentation index](docs/README.md) · [Next 12 development priorities](docs/roadmap/README.md)
 - [User guide and historical results](docs/usage.md) · [In-app algorithm guide](docs/algorithm-guide/README.md)
 - [Numerical methods and boundary conditions](docs/simulation-algorithms.md) · [Implementation design](docs/simulation-design.md)
-- [Airflow geometry and loads, stages 1–20](docs/flow-detail/README.md) · [Liquid flow, stages 1–45](docs/liquid/README.md)
-
-Further validation focuses on [grid sensitivity of aerodynamic loads](docs/flow-detail/engineering-results.md) and [water production rate and volume error](docs/liquid/validation-34-45.md).
+- [Airflow geometry and loads, stages 1–55](docs/flow-detail/README.md) · [Liquid flow, stages 1–45](docs/liquid/README.md)

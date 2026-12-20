@@ -4,9 +4,9 @@
 
 **설계 목표.** 두 격자의 우연한 일치와 연속 세분화에서 유지되는 개선을 구분한다.
 
-**[현재 구현과 검증 범위](results-36-55.md).** `src/simulation/flow/wall-series.js`에서 반복별 인접 쌍과 세 격자 전체의 공통 마스크를 분리한다. `node scripts/benchmark-flow.mjs --series`로 재실행한다.
+**[36~55단계의 고정 격자 대조](results-36-55.md#고정-격자에서-세-번-반복한-결과).** `src/simulation/flow/wall-series.js`에서 반복별 인접 쌍과 세 격자 전체의 공통 마스크를 분리한다. `node scripts/benchmark-flow.mjs --series`로 재실행한다.
 
-관련 회귀 시험은 `test/flow-wall-series.test.js`에서 확인한다.
+후속 [부품 보호·반경 확장 시험](../improvements/results.md)과 기존 고정 격자 시험은 별도 계열로 둔다. 정책 간 표본 교집합과 면적 부족 판정은 [회귀 시험](../../test/flow-wall-series.test.js)에서 확인한다.
 
 ## 계산과 구현 경계
 
