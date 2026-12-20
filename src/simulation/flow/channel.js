@@ -120,3 +120,22 @@ export async function verifyChannelGPU(device,row){
     return {status:maxRelative<=1e-5?'pass':'fail',cells:row.cells,maxRelative};
   }finally{for(const b of buffers)b.destroy();}
 }
+
+// 채널 양쪽 벽에서 같은 거리의 점에 동일한 1차원 해를 지정한다.
+export function initialFields(mesh,reference){
+  const {velocity,h,halfHeightM,bulkMs,k,omega,gradientPaM,pressurePa=0,periodic=false}=reference;
+  if(mesh.geometryId!=='channel'||!reference.converged||!(halfHeightM>0&&h>0&&bulkMs>0))
+    throw RangeError('수렴한 채널 기준해 필요');
+  const end=mesh.faces.find(f=>f.type==='outlet').center[0];
+  const fields=mesh.cells.map(({wallDistance:y,center})=>{
+    if(!(y>0&&y<=halfHeightM))throw RangeError('채널 반폭·격자 불일치');
+    const r=Math.max(0,Math.min(velocity.length-1,y/h-.5)),i=Math.floor(r);
+    const at=a=>a[i]+(r-i)*((a[i+1]??a[i])-a[i]);
+    return {u:[at(velocity),0,0],p:pressurePa+(periodic?0:gradientPaM*(end-center[0])),
+      ...(k?{k:at(k),omega:at(omega)}:{})};
+  });
+  const scale=bulkMs*mesh.cells.reduce((s,c)=>s+c.V,0)/
+    mesh.cells.reduce((s,c,i)=>s+c.V*fields[i].u[0],0);
+  for(const a of fields)a.u[0]*=scale;
+  return fields;
+}

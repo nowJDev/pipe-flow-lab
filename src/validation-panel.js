@@ -93,6 +93,7 @@ export function validationPanel(run,stop,observe) {
   function note(text) {
     const p=document.createElement('p');
     p.textContent=text;
+    p.style.overflowWrap='anywhere';
     out.append(p);
   }
   function display(r) {
@@ -105,7 +106,7 @@ export function validationPanel(run,stop,observe) {
     state.dataset.error=String((r.suiteStatus??r.status)!=='pass');
     state.textContent=[r.observation?'표본 검사':'검증',gradeLabel(r),r.reason,r.interrupted?'일시정지 포함 · 시간 비교 제외':'',
       r.applied?.backend,r.caseVersion?'v'+r.caseVersion:'',r.timing?fmt(r.timing.totalMs/1000)+' s':''].filter(Boolean).join(' · ');
-    note([record.testId,record.codeVersion??'버전 미확인',record.appliedDevice].filter(Boolean).join(' · '));
+    note(['현재 실행',record.testId,record.codeVersion??'버전 미확인',record.appliedDevice,'실행 ID '+record.runId].filter(Boolean).join(' · '));
     notify(r.status==='cancelled'?'cancel':'validationResult',r);
     if(r.suiteStatus&&r.rows?.length)return showDfg(r);
     if(r.geometryStatus) {
@@ -168,6 +169,12 @@ export function validationPanel(run,stop,observe) {
     if(['3.0','4.0'].includes(opts?.schemaVersion))table(['셀/D','τ','짝 이완율','홀 이완율','GPU 버퍼 (MiB)','실행 (s)'],
       r.rows.map(a=>[a.d,value(a.relaxation?.tau),value(a.relaxation?.shear),value(a.relaxation?.odd),
         value(a.allocatedBytes/2**20),value(a.ms/1000)]));
+    const stress=r.rows.filter(a=>a.stress);
+    if(stress.length){
+      note('독립 원호 적분은 종료 시각의 단일 장에서 계산합니다. 판정에는 시간창의 운동량 교환법을 유지합니다.');
+      table(['셀/D','원점 이동 (셀)','원호 수','응력 Cd','응력 Cl','벽 링크','대체 교점'],
+        stress.map(a=>[a.d,a.originShift,a.stress.count,value(a.stress.Cd),value(a.stress.Cl),a.geometry.links,a.geometry.fallback]));
+    }
     const balances=r.rows.filter(a=>a.massBalance);
     if(balances.length)table(['셀/D','영역 변화','외부 순유입','벽 순유입','질량원','수지 잔차','보정 이전 벽','보정량'],
       balances.map(a=>[a.d,...['deltaMass','boundary','wall','source','residual','wallRaw','correction'].map(k=>value(a.massBalance[k]))]));

@@ -231,7 +231,7 @@ export async function gpuD2(context,grid,config) {
       }
       if(inspect){
         mass?.read(data,budget.header);
-        raw=d2Force(b,new Float32Array(data,20,wallBytes/4),2);
+        raw=d2Force(b,new Float32Array(data,20,wallBytes/4),2,end===config.maxSteps);
         return metrics(new Float32Array(data,4,4));
       }
     }finally{staging.unmap();}

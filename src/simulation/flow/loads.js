@@ -134,3 +134,51 @@ export function integrateTraction(faces,{dynamicPressurePa,areaM2,dragAxis,liftA
   const coefficient=axis=>dot(forceN,axis)/(dynamicPressurePa*areaM2);
   return {pressureN,viscousN,forceN,Cd:coefficient(dragAxis),Cl:coefficient(liftAxis)};
 }
+
+// 2차원, 단위 폭에서 정지 벽의 접선 미분은 0이다. gradient는 유체 쪽 법선 미분이다.
+export function integrateCylinderStress(samples,{rho,U,D,nu}){
+  const scale=rho*U*U*D/2;
+  if(![rho,U,D,nu,scale].every(v=>Number.isFinite(v)&&v>0))throw Error('원통 기준량 오류');
+  const ids=new Set(),pressure=[0,0],viscous=[0,0],upper=[0,0],lower=[0,0];
+  let arc=0;
+  for(const {id,normal:n,ds,pressure:p,gradient:g} of samples){
+    if(id==null||ids.has(id))throw Error('원통 호 누락 또는 중복');
+    ids.add(id);
+    if(!(ds>0)||n?.length!==2||g?.length!==2||![...n,...g,ds,p].every(Number.isFinite)||
+        Math.abs(Math.hypot(...n)-1)>1e-8)throw Error('원통 응력 표본 오류');
+    arc+=ds;
+    const dot=g[0]*n[0]+g[1]*n[1];
+    for(let j=0;j<2;j++){
+      const f=-p*n[j]*ds,t=rho*nu*(g[j]+dot*n[j])*ds;
+      pressure[j]+=f;viscous[j]+=t;
+      (n[1]>=0?upper:lower)[j]+=f+t;
+    }
+  }
+  if(Math.abs(arc-Math.PI*D)>1e-8*D)throw Error('원통 호 길이 불일치');
+  const [Cd,Cl]=pressure.map((x,j)=>(x+viscous[j])/scale);
+  return {pressure,viscous,upper,lower,Cd,Cl,count:ids.size};
+}
+
+// 마지막 장에서 독립 원호 적분을 수행한다. 링크 수에 따른 원주 길이 편향을 피한다.
+export function cylinderStress({grid:g,rho,velocity},U,nu){
+  const D=g.D,count=8*D,ds=Math.PI*D/count;
+  const samples=Array.from({length:count},(_,id)=>{
+    const a=(id+.5)*2*Math.PI/count,normal=[Math.cos(a),Math.sin(a)];
+    function sample(t){
+      const x=2*D+.5-(g.solver.originShift??0)+(D/2+t)*normal[0];
+      const y=2*D-.5+(D/2+t)*normal[1];
+      const X=Math.floor(x),Y=Math.floor(y),v=[0,0,0];
+      for(let i=0;i<2;i++)for(let j=0;j<2;j++){
+        const k=g.index(X+i,Y+j,0),w=(1-Math.abs(X+i-x))*(1-Math.abs(Y+j-y));
+        if(g.solid[k])throw Error('원통 응력 표본에 고체 포함');
+        v[0]+=w*(rho[k]-1)/3;
+        v[1]+=w*velocity[3*k];v[2]+=w*velocity[3*k+1];
+      }
+      return v;
+    }
+    const b=sample(1.5),c=sample(2.5),e=sample(3.5);
+    return {id,normal,ds,pressure:4.375*b[0]-5.25*c[0]+1.875*e[0],
+      gradient:[1,2].map(j=>2.5*b[j]/1.5-1.5*c[j]/2.5)};
+  });
+  return integrateCylinderStress(samples,{rho:1,U,D,nu});
+}

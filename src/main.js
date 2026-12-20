@@ -10,6 +10,7 @@ import { validationPanel } from './validation-panel.js';
 import { engineering, fmt } from './engineering.js';
 import {densities} from './simulation/flow/arrow-time.js';
 import { createFlowView, createPipeView } from './scenes.js';
+import { pipeResearch } from './simulation/pipe/research.js';
 import { metrics, sample, fullDuration } from './simulation/pipe/solver.js';
 import { choices, geometryKey } from './simulation/flow/models.js';
 import { normalize } from './simulation/flow/domain.js';
@@ -26,6 +27,7 @@ function createPipe() {
   const evidence=confidencePanel('pipe');
   const buttons = [...panel.querySelectorAll('[data-metric]')];
   const view = createPipeView($('pipe-view'), $('pipe-marker'), grid, setSource, point => {
+    if(research.active)return research.probe(point?.x??$('length').valueAsNumber/100);
     hover = point;
     if (point) {
       state().probe = { u: point.x, v: point.y, via: 'pointer' };
@@ -41,6 +43,7 @@ function createPipe() {
   const format = value => value.toFixed(2) + ' ' + metrics[field].unit;
   const send = (type, data = {}) => worker?.postMessage({ type, jobId, field, ...data });
 
+  const research=pipeResearch(panel,view,grid,send);
   let lengthM, failure;
   function publish(kind) {
     const { revision, source, time, done, delayed, running, probe, ready } = state();
@@ -57,6 +60,10 @@ function createPipe() {
   }
   function sync() {
     view.resetQuality();
+    if(research.active){
+      send('setRunning',{running:false,visible:false});
+      return;
+    }
     publish('setRunning');
     const { running, source, done } = state();
     send('setRunning', { running: running && Boolean(source) && !done, visible: visible(panel) });
@@ -91,6 +98,7 @@ function createPipe() {
   function message({ data }) {
     if (data.jobId !== jobId) return;
     if (data.type === 'error') return fail(data);
+    if (data.type === 'transportResult') return research.receive(data);
     if (data.type === 'geometryReady') {
       lengthM = data.lengthM;
       runtime.worker='생성 확인';
@@ -113,7 +121,7 @@ function createPipe() {
     current.time = data.simulationTimeS;
     current.delayed = data.delayed;
     current.done = data.done;
-    if (data.field === field) {
+    if (data.field === field && !research.active) {
       publish('pipeSnapshot');
       render();
       if (data.done) sync();
@@ -127,6 +135,7 @@ function createPipe() {
     $('angle').value = +(360 * v).toFixed(5) % 360;
   }
   function setSource(u, v) {
+    if(research.active)return research.select(u,v);
     const current = state();
     current.revision++;
     current.time = 0;
@@ -169,6 +178,7 @@ function createPipe() {
       ? '최댓값은 최솟값보다 커야 합니다.' : '');
   }
   function choose(key) {
+    if(research.active)return research.choose(key);
     field = key;
     const { label, unit } = metrics[key];
     const { base, peak, mode, rate, reach } = settings[key];
@@ -237,13 +247,24 @@ function createPipe() {
           send('setSource', { field: key, settings: settings[key], ...current.source, revision: current.revision });
         }
       }
-      choose(field);
+      if(research.active){sync();research.calculate();}
+      else choose(field);
     } catch (error) { fail(error); }
   }
 
   buttons.forEach(button => button.onclick = () => choose(button.dataset.metric));
   $('preset').onchange = () => configure();
   $('diffusion').onchange = () => {
+    if($('diffusion').value==='transport'){
+      options.open=false;
+      research.setActive(true,field);
+      sync();
+      return;
+    }
+    if(research.active){
+      research.setActive(false);
+      if(settings[field].mode===$('diffusion').value)return choose(field);
+    }
     settings[field].mode = $('diffusion').value;
     applySettings();
   };
@@ -264,6 +285,7 @@ function createPipe() {
   };
   $('pipe-retry').onclick = () => configure(true);
   $('coordinates').oninput = () => {
+    if(research.active)return research.probe($('length').valueAsNumber/100);
     hover = null;
     state().probe = $('coordinates').matches(':valid') ? {
       u: $('length').valueAsNumber / 100, v: $('angle').valueAsNumber / 360, via: 'keyboard',

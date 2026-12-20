@@ -1,6 +1,7 @@
 // 동위치 3차원 유한체적 격자에서 정상 SIMPLE과 SSTm 수송을 결합한다.
+import {solveCorrection} from './fvm-mg.js';
 import {fvmConditions} from './conditions.js';
-import {boxMesh,dot} from './fvm-mesh.js';
+import {boxMesh,dot,leastSquares} from './fvm-mesh.js';
 import {integrateTraction} from './loads.js';
 import {sst,wallFrequency} from './sst.js';
 
@@ -19,7 +20,8 @@ export function fluxBalance(n,faces){
   return balance;
 }
 
-function gradient({cells,faces},field,boundary){
+function gradient({cells,faces,nonOrthogonal},field,boundary){
+  if(nonOrthogonal)return leastSquares({cells,faces},field,boundary);
   const grad=cells.map(zero);
   for(const f of faces){
     const {owner:a,neighbour:b,areaVector:S}=f;
@@ -62,14 +64,31 @@ function updateSst(mesh,c){
 }
 
 // 면마다 하나의 확산계수와 상류 대류항을 두고 동일한 행렬을 잔차와 반복에 쓴다.
-function transport({cells,faces},field,diffusion,source,sink,boundary,relax,sweeps=5){
+function transport({cells,faces,nonOrthogonal,order},field,diffusion,source,sink,boundary,relax,sweeps=5){
   const diag=cells.map((c,i)=>c.V*(sink?.[i]??0));
   const rhs=cells.map((c,i)=>c.V*source[i]);
+  const gradients2=order===2?gradient({cells,faces,nonOrthogonal},field,boundary):null;
   const neighbours=cells.map(()=>[]);
+  const gradients=nonOrthogonal?leastSquares({cells,faces},field,boundary):null;
   for(const f of faces){
     const {owner:a,neighbour:b,massFlux:m}=f;
+    const geometry=f.scale??f.area/f.distance;
+    if(gradients&&(b!=null||boundary(f)!=null)){
+      const g=axes.map(d=>mix(f,gradients[a][d],gradients[b??a][d]));
+      const gamma=b!=null?mix(f,diffusion[a],diffusion[b]):f.type==='wall'?diffusion.wall??diffusion[a]:diffusion[a];
+      const flux=gamma*dot(g,f.perp)-m*dot(g,f.skew);
+      rhs[a]+=flux;
+      if(b!=null)rhs[b]-=flux;
+    }
+    if(gradients2&&b!=null&&m){
+      const up=m>0?a:b,delta=f.center.map((x,d)=>x-cells[up].center[d]);
+      const extrapolated=field[up]+dot(gradients2[up],delta);
+      const limited=Math.max(Math.min(field[a],field[b]),Math.min(Math.max(field[a],field[b]),extrapolated));
+      const extra=m*(limited-field[up]);
+      rhs[a]-=extra;rhs[b]+=extra;
+    }
     if(b!=null){
-      const D=mix(f,diffusion[a],diffusion[b])*f.area/f.distance;
+      const D=mix(f,diffusion[a],diffusion[b])*geometry;
       const left=D+Math.max(m,0),right=D+Math.max(-m,0);
       diag[a]+=left;diag[b]+=right;
       neighbours[a].push([b,right]);neighbours[b].push([a,left]);
@@ -77,7 +96,7 @@ function transport({cells,faces},field,diffusion,source,sink,boundary,relax,swee
       const value=boundary(f);
       if(value==null)diag[a]+=m;
       else{
-        const D=(f.type==='wall'&&diffusion.wall!=null?diffusion.wall:diffusion[a])*f.area/f.distance;
+        const D=(f.type==='wall'&&diffusion.wall!=null?diffusion.wall:diffusion[a])*geometry;
         diag[a]+=D;rhs[a]+=(D-m)*value;
       }
     }
@@ -124,7 +143,7 @@ function momentum(mesh,c,velocity){
   let residual2=0;
   for(const d of axes){
     const field=cells.map(a=>a.u[d]);
-    const result=transport(mesh,field,gamma,grad.map(g=>-g[d]),null,f=>prescribed(f,c,d),.65);
+    const result=transport(mesh,field,gamma,grad.map(g=>-g[d]+(d===0?c.drive:0)),null,f=>prescribed(f,c,d),.65*c.relax);
     residual2+=result.residual2;
     for(const [i,a] of cells.entries()){
       a.u[d]=field[i];
@@ -146,16 +165,27 @@ function predict(mesh,c){
         const scale=c.densityKgM3*f.areaVector[d];
         const ua=a.u[d]+a.mobility[d]*grad[i][d],ub=b.u[d]+b.mobility[d]*grad[j??i][d];
         f.flux0+=scale*mix(f,ua,ub);
-        f.coeff+=scale*normal[d]*mix(f,a.mobility[d],b.mobility[d])/f.distance;
+        const mobility=mix(f,a.mobility[d],b.mobility[d]);
+        if(f.perp){
+          const g=mix(f,grad[i][d],grad[j??i][d]);
+          f.flux0-=c.densityKgM3*mobility*g*f.perp[d];
+          f.coeff+=c.densityKgM3*mobility*f.parallel[d]*f.d[d]/dot(f.d,f.d);
+        }else f.coeff+=scale*normal[d]*mobility/f.distance;
       }
       f.delta=a.p-(f.pressure??b.p);
     }
   }
 }
 
-export function pressureCpu({cells,faces,sweeps}){
+export function pressureCpu({cells,faces,sweeps,pressure,mg}){
   for(const f of faces)f.massFlux=f.flux0+f.coeff*f.delta;
   const b=fluxBalance(cells.length,faces);
+  let fallback;
+  if(pressure==='multigrid'){
+    const {correction,reason,...info}=solveCorrection({cells,faces,rhs:b.map(v=>-v)},mg);
+    if(correction)return {correction,continuity:info.residuals[0],pressure:{method:pressure,...info}};
+    fallback=reason;
+  }
   const diag=cells.map(a=>a.links.reduce((s,l)=>s+faces[l.face].coeff,0));
   let x=new Float64Array(cells.length),next=x.slice();
   for(let s=0;s<sweeps;s++){
@@ -166,16 +196,16 @@ export function pressureCpu({cells,faces,sweeps}){
     }
     [x,next]=[next,x];
   }
-  return {correction:x,continuity:Math.sqrt(sumSquares(b))};
+  return {correction:x,continuity:Math.sqrt(sumSquares(b)),pressure:{method:'jacobi',sweeps,fallback}};
 }
 
-function correct(mesh,correction){
+function correct(mesh,correction,c,corrected){
   const grad=gradient(mesh,correction,f=>f.pressure==null?null:0);
   for(const [i,a] of mesh.cells.entries()){
-    a.p+=.25*correction[i];
+    a.p+=.25*c.relax*(correction[i]-(c.drive?correction[0]:0));
     for(const d of axes)a.u[d]-=a.mobility[d]*grad[i][d];
   }
-  for(const f of mesh.faces)f.massFlux+=f.coeff*(correction[f.owner]-(correction[f.neighbour]??0));
+  if(!corrected)for(const f of mesh.faces)f.massFlux+=f.coeff*(correction[f.owner]-(correction[f.neighbour]??0));
 }
 
 function turbulence(mesh,c){
@@ -184,17 +214,18 @@ function turbulence(mesh,c){
     const field=cells.map(a=>a[key]),gamma=cells.map(a=>a[diff]*c.densityKgM3);
     gamma.wall=c.muPaS;
     const solved=transport(mesh,field,gamma,cells.map(a=>a[src]*c.densityKgM3),
-      cells.map(a=>a[sink]*c.densityKgM3),f=>scalarWall(f,c,key),.55);
+      cells.map(a=>a[sink]*c.densityKgM3),f=>scalarWall(f,c,key),.55*c.relax);
     result[key]=Math.sqrt(solved.residual2);
     for(const [i,a] of cells.entries())a[key]=field[i];
   }
   return result;
 }
 
-function diagnostics({faces,cells},c){
+export function diagnostics({faces,cells},c){
   const walls=[],wallShearPa=[],yPlus=[];
   let inlet=0,outlet=0;
   for(const f of faces){
+    if(f.periodic){inlet+=f.massFlux;outlet+=f.massFlux;}
     if(f.type==='inlet')inlet-=f.massFlux;
     if(f.type==='outlet')outlet+=f.massFlux;
     if(f.type!=='wall')continue;
@@ -217,13 +248,54 @@ function validate(cells,iteration){
   }
 }
 
-export function* fvmSteps(mesh,input,{iterations=400,turbulent=true,initial=[],signal}={}){
-  const c=fvmConditions(input);
+function periodicMesh(mesh){
+  const key=i=>mesh.cells[i].center.slice(1).join();
+  const starts=new Map(mesh.faces.filter(f=>f.type==='inlet').map(f=>[key(f.owner),f]));
+  const cells=mesh.cells.map(c=>({...c,links:[]}));
+  const faces=mesh.faces.filter(f=>f.type!=='inlet').map((f,i)=>{
+    if(f.type==='outlet'){
+      const peer=starts.get(key(f.owner));
+      if(!peer||Math.abs(f.area-peer.area)>f.area*1e-8)throw RangeError('주기 면 불일치');
+      starts.delete(key(f.owner));
+      f={...f,type:'internal',neighbour:peer.owner,periodic:true,
+        weight:f.distance/(f.distance+peer.distance),distance:f.distance+peer.distance};
+    }
+    cells[f.owner].links.push({face:i,sign:1,other:f.neighbour});
+    if(f.neighbour!=null)cells[f.neighbour].links.push({face:i,sign:-1,other:f.owner});
+    return f;
+  });
+  if(starts.size)throw RangeError('주기 면 누락');
+  return {cells,faces};
+}
+
+export function* fvmSteps(mesh,input,options={}){
+  const {iterations=400,turbulent=true,initial=[],signal,pressure,mg,periodic,adaptive=false,secondOrder=false}=options;
+  if(secondOrder){
+    if(periodic||mesh.nonOrthogonal)throw RangeError('2차 대류항은 개방 직교 격자 전용');
+    const base=yield* fvmSteps(mesh,input,{...options,secondOrder:false});
+    if(base.numericalStatus!=='pass')return base;
+    const advanced=yield* iterate(mesh,input,{...options,initial:base.cells},2);
+    advanced.firstOrder={status:base.numericalStatus,history:base.history};
+    return advanced;
+  }
+  return yield* iterate(mesh,input,{iterations,turbulent,initial,signal,pressure,mg,periodic,adaptive},1);
+}
+
+function* iterate(mesh,input,{iterations=400,turbulent=true,initial=[],signal,pressure,mg,periodic,adaptive=false},order){
+  const conditions=fvmConditions(input),c={...conditions};
   if(!Number.isInteger(iterations)||iterations<1||iterations>10000)throw RangeError('반복 한도 오류');
   const closed=mesh.geometryId==='closed';
   if(closed&&(turbulent||initial.length||c.inletPressurePa!=null))throw RangeError('폐영역은 정지 상태 보존 시험만 지원');
+  c.drive=0;c.relax=1;
+  if(mesh.nonOrthogonal&&(periodic||pressure==='multigrid'))throw RangeError('비직교는 개방 Jacobi 전용');
+  if(periodic){
+    if(mesh.geometryId!=='channel'||c.inletPressurePa!=null||!Number.isFinite(periodic.gradientPaM)||
+      periodic.gradientPaM<=0||c.dragAxis[0]!==1)throw RangeError('축 방향 주기 채널 구동 구배 필요');
+    c.drive=periodic.gradientPaM;
+    mesh=periodicMesh(mesh);
+  }
   const start=closed?zero():c.inflow;
-  const cells=mesh.cells.map((a,i)=>({...a,u:(initial[i]?.u??start).slice(),p:initial[i]?.p??c.pressurePa,
+  const cells=mesh.cells.map((a,i)=>({...a,u:(initial[i]?.u??start).slice(),p:periodic?c.pressurePa:initial[i]?.p??c.pressurePa,
     k:initial[i]?.k??c.k,omega:initial[i]?.omega??c.omega,mobility:zero(),nut:0}));
   const faces=mesh.faces.map(f=>{
     if(f.type==='slip'&&!f.normal.some(x=>Math.abs(x)>1-1e-8))throw RangeError('축과 평행한 대칭 경계만 지원');
@@ -231,17 +303,32 @@ export function* fvmSteps(mesh,input,{iterations=400,turbulent=true,initial=[],s
     const massFlux=['wall','slip'].includes(f.type)?0:c.densityKgM3*dot(start,f.areaVector);
     return {...f,pressure,massFlux};
   });
-  const state={cells,faces},history=[],base={};
-  let converged=false,last;
+  if(initial.length===cells.length)for(const f of faces)if(f.neighbour!=null||fixedPressure(f,c)){
+    const a=cells[f.owner],b=cells[f.neighbour]??a;
+    f.massFlux=c.densityKgM3*dot(axes.map(d=>mix(f,a.u[d],b.u[d])),f.areaVector);
+  }
+  const state={cells,faces,order,nonOrthogonal:mesh.nonOrthogonal},history=[],base={};
+  let converged=false,last,stopped,retries=0;
   validate(cells,0);
   let velocity=turbulent?updateSst(state,c):null;
   for(let step=1;step<=iterations;step++){
     signal?.throwIfAborted();
+    const previous=adaptive&&history.length?{
+      fields:cells.map(({u,p,k,omega})=>({u:u.slice(),p,k,omega})),flux:faces.map(f=>f.massFlux)
+    }:null;
     const momentumL2=momentum(state,c,velocity);
     predict(state,c);
-    const {correction,continuity}=yield {cells,faces,sweeps:64};
-    correct(state,correction);
+    const {correction,continuity,corrected,pressure:report}=yield {cells,faces,sweeps:64,pressure,mg};
+    correct(state,correction,c,corrected);
     const residuals={momentum:momentumL2,continuity,...(turbulent?turbulence(state,c):{})};
+    if(previous&&Object.keys(residuals).some(key=>residuals[key]>Math.max(1e-16,history.at(-1).residuals[key]))){
+      cells.forEach((a,i)=>Object.assign(a,previous.fields[i]));
+      faces.forEach((f,i)=>f.massFlux=previous.flux[i]);
+      if(retries>=4||c.relax<=1/16){stopped='잔차 증가 · 완화 한도';break;}
+      c.relax*=.5;
+      retries++;step--;
+      continue;
+    }
     validate(cells,step);
     if(turbulent)velocity=updateSst(state,c);
     const relative={};
@@ -254,7 +341,9 @@ export function* fvmSteps(mesh,input,{iterations=400,turbulent=true,initial=[],s
     const {imbalance,loads,yPlus}=last;
     const stable=loads!=null&&imbalance!=null&&imbalance<=criteria.imbalance&&
       Object.values(relative).every(v=>v<=criteria.relative)&&(!turbulent||yPlus.every(y=>y>0&&y<=1));
-    history.push({step,residuals,relative,imbalance,Cd:loads?.Cd,Cl:loads?.Cl,stable});
+    const correctedContinuity=Math.sqrt(sumSquares(fluxBalance(cells.length,faces)));
+    history.push({step,retries,relax:c.relax,pressure:report,correctedContinuity,residuals,relative,imbalance,Cd:loads?.Cd,Cl:loads?.Cl,stable});
+    retries=0;
     const window=history.slice(-criteria.window);
     if(window.length===criteria.window&&window.every(r=>r.stable)&&['Cd','Cl'].every(key=>{
       const x=window.map(r=>r[key]);
@@ -266,7 +355,7 @@ export function* fvmSteps(mesh,input,{iterations=400,turbulent=true,initial=[],s
   }
   if(last.loads)last.loads.provisional=!converged;
   const bulkMs=cells.reduce((s,a)=>s+a.V*dot(a.u,c.dragAxis),0)/cells.reduce((s,a)=>s+a.V,0);
-  return {...state,...last,history,bulkMs,criteria,conditions:c,meshId:mesh.meshId,geometryId:mesh.geometryId,
+  return {...state,...last,stopped,boundary:periodic?'periodic':closed?'closed':'open',history,bulkMs,criteria,conditions,meshId:mesh.meshId,geometryId:mesh.geometryId,
     model:turbulent?'Menter-1994-SSTm':'laminar',numericalStatus:!last.loads?'incomparable':converged?'pass':'fail'};
 }
 

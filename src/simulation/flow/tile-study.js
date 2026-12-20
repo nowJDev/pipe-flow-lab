@@ -10,6 +10,36 @@ const page=x=>Math.floor(x/8);
 export { tileDirectory } from './block-plan.js';
 
 const cap=768*2**20;
+// 준비·해석·읽기 단계에 살아 있는 할당을 객체 식별자로 합산한다. 풀은 직접 반환 전까지 live에 둔다.
+export function estimatePeak(oldPlan={},newPlan={},limits={}){
+  let hostBytes=0,gpuBytes=0,peakBuffer=0,peakBinding=0;
+  const phases={};
+  for(const phase of ['prepare','solve','read']){
+    const allocations=new Set([...(oldPlan.live??[]),...(newPlan.live??[]),...(newPlan[phase]??[])]);
+    let host=0,gpu=0;
+    for(const {space,bytes,binding=true,aggregate=false} of allocations){
+      if(!['host','gpu'].includes(space)||!Number.isSafeInteger(bytes)||bytes<0)
+        throw RangeError('격자 메모리 할당 오류');
+      if(space==='host')host+=bytes;
+      else{
+        gpu+=bytes;
+        if(!aggregate){
+          peakBuffer=Math.max(peakBuffer,bytes);
+          if(binding)peakBinding=Math.max(peakBinding,bytes);
+        }
+      }
+    }
+    if(!Number.isSafeInteger(host)||!Number.isSafeInteger(gpu))throw RangeError('격자 메모리 주소 오류');
+    phases[phase]={host,gpu};
+    hostBytes=Math.max(hostBytes,host);gpuBytes=Math.max(gpuBytes,gpu);
+  }
+  const reason=peakBuffer>(limits.maxBufferSize??Infinity)?'개별 버퍼 한도 초과':
+    peakBinding>(limits.maxStorageBufferBindingSize??Infinity)?'저장 바인딩 한도 초과':
+    hostBytes>Math.min(cap,limits.hostBudget??cap)?'호스트 메모리 예산 초과':
+    gpuBytes>Math.min(cap,limits.gpuBudget??cap)?'GPU 메모리 예산 초과':null;
+  return {hostBytes,gpuBytes,peakBuffer,peakBinding,phases,reason,fits:!reason};
+}
+
 export function estimatePlanBytes({levels,hostLive=0,gpuLive=0,sampleBytes=0,temporaryBytes=0,maxSteps=2128},limits={}) {
   const align=Math.max(32,limits.minUniformBufferOffsetAlignment??256);
   let hostBytes=hostLive+sampleBytes+temporaryBytes,gpuBytes=gpuLive,peakBuffer=0,peakBinding=0;
@@ -284,8 +314,10 @@ export function wallOwners(grid,parts,previous,record,maxD){
     const r=byPart[id];
     r.mae=r.area?r.absolute/r.area:null;
   }
-  for(const key of ['absolute','peak']){
-    const first=ids.slice().sort((x,y)=>byPart[y][key]-byPart[x][key])[0];
+  const ranking={};
+  for(const key of ['absolute','peak','missing','curvature','turn','fallback']){
+    ranking[key]=ids.slice().sort((x,y)=>byPart[y][key]-byPart[x][key]);
+    const first=ranking[key][0];
     if(byPart[first]?.[key]>0)selected.add(first);
   }
   if(!selected.size)throw Error('정련할 벽면 오차 없음');
@@ -300,7 +332,21 @@ export function wallOwners(grid,parts,previous,record,maxD){
     for(const {id,box} of bounds)if(!selected.has(id)&&bounds.some(p=>selected.has(p.id)&&box.intersectsBox(p.box)))selected.add(id);
   }while(count!==selected.size);
   const owners=Object.fromEntries(parts.map(({id})=>[id,selected.has(id)?maxD:128]));
-  return {byPart,owners};
+  return {byPart,owners,ranking};
+}
+
+// 후류와 구별하여 표본별 실제 벽 소유 레벨을 점검한다.
+export function auditWallOwners(rows,owners,epoch){
+  const seen=new Set(),parts=new Set(),area={};
+  for(const {sampleId,partId,localD,ownerLevel,areaD2,planEpoch} of rows){
+    if(sampleId==null||seen.has(sampleId)||!Object.hasOwn(owners,partId)||localD!==owners[partId]||
+        planEpoch!==epoch||!Number.isInteger(ownerLevel)||16*2**ownerLevel!==localD||
+        !(areaD2>0&&Number.isFinite(areaD2)))throw Error('벽 표본 소유권 불일치');
+    seen.add(sampleId);parts.add(partId);
+    area[localD]=(area[localD]??0)+areaD2;
+  }
+  if(!seen.size||parts.size!==Object.keys(owners).length)throw Error('벽 표본 소유 누락');
+  return area;
 }
 
 // 계면 수지는 바깥 16셀 기준으로 환산된 질량과 운동량의 최대 잔차를 사용한다.

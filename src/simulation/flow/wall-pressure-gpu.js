@@ -70,25 +70,67 @@ fn main(@builtin(global_invocation_id) gid:vec3u,@builtin(local_invocation_index
   if(lane==0u){sums[group.x]=partial[0];}
 }`;
 
+// 세대별 격자가 수명을 소유한다. 밀도장은 매번 새로 바인딩하고 입력 세 배열만 보관한다.
+export function deviceWeights(){
+  const batches=new Map();
+  let bytes=0,hits=0;
+  function release(key){
+    const entry=batches.get(key);
+    if(!entry)return;
+    entry.buffers.forEach(b=>b.destroy());
+    batches.delete(key);
+    bytes-=entry.size;
+  }
+  function get(key,input,allocate,cap){
+    const old=batches.get(key);
+    if(old&&old.data.length===input.length&&input.every((a,i)=>a.length===old.data[i].length&&
+       a.every((x,j)=>x===old.data[i][j]))){
+      hits++;
+      return old.buffers;
+    }
+    release(key);
+    const size=input.reduce((s,a)=>s+a.byteLength,0);
+    if(bytes+size>cap)return null;
+    const buffers=[];
+    try{
+      const data=input.map(a=>a.slice());
+      for(const a of data)buffers.push(allocate(a));
+      batches.set(key,{size,data,buffers});
+      bytes+=size;
+      return buffers;
+    }catch(e){
+      buffers.forEach(b=>b.destroy());
+      throw e;
+    }
+  }
+  return {get,clear(){for(const key of batches.keys())release(key);},
+    get bytes(){return bytes;},get hits(){return hits;}};
+}
+
 // 한 해석 세대에서만 두 슬롯을 사용한다. 매핑이 끝나기 전에는 슬롯을 재할당하지 않는다.
-export function pressureSession(context,budget){
+export function pressureSession(context,budget,levels=[]){
   const {device}=context,{limits}=device,B=GPUBufferUsage;
   const buffers=new Map(),busy=new Set();
-  let bytes=0,peak=0,reads=0,submits=0,allocations=0;
+  let bytes=0,peak=0,reads=0,submits=0,allocations=0,gpuCacheHits=0;
+  const caches=levels.filter(l=>l.wallResources).map(l=>l.wallResources.cache??=deviceWeights());
+  const cacheCap=Math.floor(Math.min(8*2**20,budget/8)/Math.max(1,caches.length));
+  for(const cache of caches)if(cache.bytes>cacheCap)cache.clear();
+  const cacheBytes=()=>caches.reduce((s,c)=>s+c.bytes,0);
+  peak=cacheBytes();
   function buffer(key,size,usage){
     const old=buffers.get(key);
     if(old?.size>=size) return old;
     if(old){bytes-=old.size;old.destroy();buffers.delete(key);}
-    if(bytes+size>budget||size>Math.min(limits.maxBufferSize,limits.maxStorageBufferBindingSize))
+    if(bytes+cacheBytes()+size>budget||size>Math.min(limits.maxBufferSize,limits.maxStorageBufferBindingSize))
       throw Error('벽면 압력 GPU 예산 초과');
     const b=device.createBuffer({size,usage});
     buffers.set(key,b);
     allocations++;
     bytes+=size;
-    peak=Math.max(bytes,peak);
+    peak=Math.max(bytes+cacheBytes(),peak);
     return b;
   }
-  async function run(slot,shader,key,inputs,n,field,Type,groups=Math.ceil(n/64)){
+  async function run(slot,shader,key,inputs,n,field,Type,groups=Math.ceil(n/64),cache,batchId){
     if(busy.has(slot)) throw Error('결과 읽기 슬롯 중복');
     if(groups>limits.maxComputeWorkgroupsPerDimension) throw Error('벽면 작업 그룹 한도 초과');
     busy.add(slot);
@@ -100,7 +142,20 @@ export function pressureSession(context,budget){
       // 동시 실행 사이의 오류 범위가 섞이지 않도록 제출 직후 동기적으로 닫는다.
       const pipeline=context[key]??=device.createComputePipeline({
         layout:'auto',compute:{module:device.createShaderModule({code:shader}),entryPoint:'main'}});
+      const savedHits=cache?.hits;
+      const resident=cache?.get(batchId,inputs,data=>{
+        if(data.byteLength>Math.min(limits.maxBufferSize,limits.maxStorageBufferBindingSize))
+          throw RangeError('장치 가중치 크기 초과');
+        const buffer=device.createBuffer({size:data.byteLength,usage:B.COPY_DST|B.STORAGE});
+        try{device.queue.writeBuffer(buffer,0,data);}
+        catch(error){buffer.destroy();throw error;}
+        allocations++;
+        return buffer;
+      },Math.min(cacheCap,budget-bytes-cacheBytes()+cache.bytes-2*size));
+      if(cache?.hits>savedHits)gpuCacheHits++;
+      peak=Math.max(peak,bytes+cacheBytes());
       const resources=inputs.map((data,i)=>{
+        if(resident)return {buffer:resident[i],size:data.byteLength};
         const b=buffer(slot+'in'+i,data.byteLength,B.COPY_DST|B.STORAGE);
         device.queue.writeBuffer(b,0,data);
         return {buffer:b,size:data.byteLength};
@@ -131,7 +186,7 @@ export function pressureSession(context,budget){
     }
   }
   async function neighbors(g,samples,radius){
-    if(!(radius>0&&radius<=8))throw RangeError('GPU 탐색 반경 오류');
+    if(!(radius>0&&radius<=12.8))throw RangeError('GPU 탐색 반경 오류');
     const reach=Math.floor(radius+.5),words=Math.ceil((2*reach+1)**3/32);
     const points=new Float32Array(samples.length*8);
     samples.forEach((p,i)=>{
@@ -148,11 +203,14 @@ export function pressureSession(context,budget){
       return list;
     };
   }
-  function apply(level,batch,slot){
+  function apply(level,batch,slot,batchId){
     const n=validateRows(batch,level.field.size/16);
     const {offsets,cells,weights}=batch;
+    const cache=level.wallResources?.cache;
+    const reusable=batchId!=null&&caches.includes(cache);
     return run(slot,level.deltaRho?code.replace('.x-1.0','.x'):code,
-      level.deltaRho?'wallDelta':'wallPipeline',[offsets,cells,weights],n,level.field,Float32Array);
+      level.deltaRho?'wallDelta':'wallPipeline',[offsets,cells,weights],n,level.field,Float32Array,Math.ceil(n/64),
+      reusable?cache:undefined,batchId);
   }
   async function reduce(data){
     const groups=Math.ceil(data.length/128);
@@ -165,9 +223,10 @@ export function pressureSession(context,budget){
   function dispose(){
     for(const b of buffers.values()) b.destroy();
     buffers.clear();
-    return {allocatedBytes:peak,readBytes:reads,submissions:submits,allocations};
+    return {allocatedBytes:peak,readBytes:reads,submissions:submits,allocations,
+      gpuCacheHits,retainedBytes:cacheBytes()};
   }
-  return {neighbors,apply,reduce,dispose,get bytes(){return bytes;}};
+  return {neighbors,apply,reduce,dispose,get bytes(){return bytes+cacheBytes();}};
 }
 
 export async function gpuPressure(context,level,batch,budget) {

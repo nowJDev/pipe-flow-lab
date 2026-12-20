@@ -5,7 +5,7 @@ import { loadMonitor } from './loads.js';
 import { wallApplication } from './wall-series.js';
 import { surfaceStudy } from './surface-study.js';
 import { pressureRefinement, stepBatch, runOptions, inspectShape, flowRefinement, compareResolution, sampleResolution, schedule, comparisonStep } from './adaptive.js';
-import { displayOnlyParts, acceptRefinement, wallOwners, wallPlanId, planOwnedBlocks, studyRefinement, errorFocus, missingWalls, reduceOptionalTiles } from './tile-study.js';
+import { auditWallOwners, displayOnlyParts, acceptRefinement, wallOwners, wallPlanId, planOwnedBlocks, studyRefinement, errorFocus, missingWalls, reduceOptionalTiles } from './tile-study.js';
 import { planBlocks } from './blocks.js';
 import { multigrid } from './multigrid.js';
 import { domain } from './domain.js';
@@ -199,6 +199,9 @@ async function prepare(job, choice) {
         const padding=Math.max(5,(job.study?.radiusOverD??0)*maxD,(job.study?.tangentOverD??0)*maxD);
         const owned=job.study?.refinement==='owned'&&maxD>=256;
         if(owned&&!job.owners?.[maxD])throw Error('벽 정련 예비 해 미수렴 또는 후보 없음');
+        if(owned&&maxD===512&&(!job.acceptedOwners||
+           Object.entries(job.owners[512]).some(([part,d])=>d===512&&job.acceptedOwners[part]!==256)))
+          throw Error('512셀 후보의 256셀 벽 소유 검증 누락');
         const pressure=job.protection?.[maxD]??job.pressureFocus;
         const grids=nested?planOwnedBlocks(root,cached.tree.parts,
           job.owners?.[maxD]??Object.fromEntries(cached.tree.parts.map(p=>[p.id,maxD])),{padding,wakeD:wakeD||undefined,planEpoch:job.planEpoch,
@@ -517,12 +520,18 @@ async function solvePlan(job,choice) {
           }
           if(job.study?.refinement==='owned'&&finest.grid.D>=256){
             detail.wallOwners=job.owners[finest.grid.D];
+            const row=study.record.rows[0];
+            const ownership=study.record.samples.map(({id:sampleId,areaD2,partId},i)=>({
+              sampleId,partId,areaD2,localD:row.localD[i],ownerLevel:row.owner[i],planEpoch:job.planEpoch}));
+            study.summary.ownerAreas=auditWallOwners(ownership,detail.wallOwners,job.planEpoch);
+            if(job.study.exportPairs)study.summary.owners=ownership;
             if(!acceptRefinement(job.rows?.at(-1),{stable:converged,wallStatus:study.summary.status,
               mae:study.summary.mae,coverage:study.summary.coverage,...loads?.coefficients,interfaceBalance:sim.interfaceBalance})){
               send(job,'studyRejected',{rows:job.rows,reason:finest.grid.D+'셀 정련 미채택 · 벽면·하중·수렴 기준 미달',
                 candidate:{d:finest.grid.D,owners:detail.wallOwners,mae:study.summary.mae,coverage:study.summary.coverage,accuracy:detail.accuracy}});
               return;
             }
+            job.acceptedOwners=detail.wallOwners;
           }
           if(job.study?.planD>128&&job.previousStudy?.d===64&&finest.grid.D===128){
             detail.refinementPlan=studyRefinement(finest.grid,job.previousStudy,study.record,

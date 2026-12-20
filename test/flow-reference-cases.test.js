@@ -58,6 +58,20 @@ test('실험은 형상·좌표·단위·오차 예산·독립 검증 조건이 �
     conditions:input.conditions,values:structuredClone(input.values),meshId:'fine',
     yPlus:[.1,.4,.8],gridChange:.001,numericalStatus:'pass',
     coarse:{meshId:'coarse',values:structuredClone(input.values)}};
+  const history=Array.from({length:10},(_,i)=>({step:i+1,relative:{momentum:0,continuity:0,k:0,omega:0},
+    Cd:.3,Cl:0,imbalance:0,stable:true}));
+  const series=['a','b','c'].map((meshId,i)=>({...structuredClone(measured),history,meshId,cellCount:i+1,supports:4}));
+  const compare=()=>cases.compareExperimentSeries(r,{...input,kind:'synthetic'},series);
+  assert.equal(compare().status,'pass');
+  assert.equal(compare().physicalStatus,'incomparable');
+  series[1].meshId='a';
+  assert.equal(compare().status,'incomparable');
+  series[1].meshId='b';
+  series[1].supports=3;
+  assert.equal(compare().status,'incomparable');
+  series[1].supports=4;
+  series[1].history=history.slice(1);
+  assert.equal(compare().status,'incomparable');
   const trial=()=>cases.compareExperiment(r,input,measured);
   assert.equal(trial().status,'pass');
   for(const change of [
@@ -128,4 +142,15 @@ test('표면 압력과 벽 전단으로 계산한 힘의 축과 부호를 보존
   assert.equal(r.Cd,2);
   assert.equal(r.Cl,-.25);
   assert.throws(()=>loads.integrateTraction([face],{...c,liftAxis:[1,0,0]}));
+});
+
+test('실제 격자의 하중 벽에서 등록 탐침만 추출하고 다른 좌표를 거절한다',()=>{
+  const check=checkReference('ahmed25',buildReference('ahmed25'));
+  const samples=[{id:'Cd',unit:'1'},{id:'Cp',unit:'1',point:check.geometry.probes[0]}];
+  const result={cells:[{p:3}],faces:[{load:true,center:samples[1].point,owner:0}],
+    conditions:{pressurePa:1,dynamicPressurePa:4},loads:{Cd:.3},geometryId:check.reference.geometryId};
+  const row=cases.probeSolution(check,samples,result);
+  assert.equal(row.values[1].value,.5);
+  result.faces[0].center=check.geometry.probes[1];
+  assert.throws(()=>cases.probeSolution(check,samples,result));
 });

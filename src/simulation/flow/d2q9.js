@@ -28,11 +28,11 @@ function cylinder({D:d,nx,ny,size,solid},solver) {
       const slot=map[k]+j-2;
       distances[slot]=q;
       // 기준점은 원통 중심이다. 방향과 평행한 q 성분은 외적에서 사라진다.
-      links.push({slot,j,arm:(dx*cy[j]-dy*cx[j])/d});
+      links.push({slot,j,k,point:[dx+q*cx[j],dy+q*cy[j]],arm:(dx*cy[j]-dy*cx[j])/d});
     }
   }
   const qGeom=Cast.from(distances),q=solver.wallRule==='half'?qGeom.map(x=>x ? .5 : 0):qGeom;
-  return {map,qGeom,q,links};
+  return {map,qGeom,q,links,fallback:0};
 }
 
 export function buildD2Case(d,options={}) {
@@ -68,11 +68,22 @@ export function d2Budget({size:n,boundary:b},limits) {
   return {distributions,params,stride,batch,header,wallBytes,staging,total};
 }
 
-export function d2Force(boundary,impulses,stride=1) {
+export function d2Force(boundary,impulses,stride=1,audit=false) {
   let x=0,y=0,m=0;
   for(const {slot,j,arm} of boundary.links){
     const z=impulses[stride*slot];
     x+=z*cx[j];y+=z*cy[j];m+=z*arm;
+  }
+  if(audit){
+    const upper=[0,0],lower=[0,0],slots=new Set();
+    const links=boundary.links.map(({slot,j,k,point})=>{
+      if(slots.has(slot))throw Error('원통 링크 중복');
+      slots.add(slot);
+      const z=impulses[stride*slot],side=point[1]>=0?upper:lower;
+      side[0]+=z*cx[j];side[1]+=z*cy[j];
+      return {slot,j,k,point,impulse:z};
+    });
+    boundary.exchange={upper,lower,links};
   }
   return [x,y,0,0,0,m];
 }
@@ -179,7 +190,7 @@ function cpuD2(grid,config) {
     steps++;
   }
   return {massBalance:mass&&(()=>mass.read(input)),get populations(){return input;},grid,rho,velocity,step,check:createCheck(rho,velocity,ends),
-    takeLoads(){const raw=d2Force(b,force);force.fill(0);return raw;},
+    takeLoads(){const raw=d2Force(b,force,1,steps===config.maxSteps);force.fill(0);return raw;},
     allocatedBytes:2*input.byteLength+rho.byteLength+2*velocity.byteLength+b.map.byteLength+b.q.byteLength+force.byteLength+(mass?.allocatedBytes??0)};
 }
 

@@ -4,7 +4,7 @@ import { U } from './lbm.js';
 import { interpolate } from './sample.js';
 import { localFallback } from './mesh-boundary.js';
 import { estimateCurvature, surfaceSamples, projectSurface } from './surface-samples.js';
-import { wallStencil } from './wall-pressure.js';
+import { wallStencil, planSupport } from './wall-pressure.js';
 import { gpuQR } from './wall-qr.js';
 import { pressureSession } from './wall-pressure-gpu.js';
 
@@ -169,16 +169,30 @@ function offset(levels,tree,p,r,row,i) {
 
 // 격자 인스턴스가 수명을 소유한다. 주소·경계·표본 버전이 바뀌면 재사용하지 않는다.
 const caches=new WeakMap();
-function weightsCache(level,geometry,study,epoch,version){
-  const key=JSON.stringify([epoch,version,study.support,study.radiusOverD,study.tangentOverD,study.normalized,
+export function prepareWeights(level,samples,study,epoch,geometry,version,device){
+  const {grid}=level;
+  const key=JSON.stringify([epoch,version,grid.D,grid.angle,grid.offset,grid.shiftD,grid.planEpoch,
+    level.packed?.addressVersion,grid.solver?.storage,study.support,study.radiusOverD,study.tangentOverD,study.normalized,
     study.frame,study.expand,study.regularization,study.wallBackend,study.audit]);
   const old=caches.get(level);
-  if(old?.key===key&&old.geometry===geometry&&old.boundary===level.grid.boundary&&old.map===level.packed?.map)
+  if(old?.key===key&&old.device===device&&old.geometry===geometry&&old.boundary===grid.boundary&&old.map===level.packed?.map){
+    for(const p of samples){
+      const st=old.rows.get(p.id);
+      if(!st)continue;
+      if(st.signature===signature(p)&&st.indices.every((k,i)=>!grid.solid[k]&&!grid.hidden?.[k]&&(!grid.active||grid.active[k])&&
+          (old.map?.[k]??k)===st.addresses[i]))continue;
+      old.rows.delete(p.id);
+      old.bytes-=st.bytes;
+    }
     return old;
-  const cache={key,geometry,map:level.packed?.map,boundary:level.grid.boundary,rows:new Map(),bytes:0};
+  }
+  level.wallResources?.cache?.clear();
+  const cache={key,device,geometry,map:level.packed?.map,boundary:grid.boundary,rows:new Map(),bytes:0};
   caches.set(level,cache);
   return cache;
 }
+
+const signature=p=>JSON.stringify([p.partId,p.side,p.pointD,p.normal,p.curvature]);
 
 export function sameStencil(a,b){
   if(!a||!b) return !a&&!b;
@@ -218,23 +232,25 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
   }
   if(study.wallBackend==='cpu') info.reason='CPU 기준 경로';
   else if(!gpu?.device||[...byOwner.keys()].some(l=>!l.field)) info.reason='GPU 밀도장 없음';
-  const session=info.reason?null:pressureSession(gpu,768*2**20-(sim.allocatedBytes??0));
+  const session=info.reason?null:pressureSession(gpu,768*2**20-(sim.allocatedBytes??0),[...byOwner.keys()]);
   const pending=[],parts=new Set();
   let serial=0;
   try {
     for(const [level,ids] of byOwner){
       const {grid,rho}=level;
-      const cache=options.study&&weightsCache(level,geometry,study,options.planEpoch,version);
-      for(let start=0;start<ids.length;start+=1024){
+      const cache=options.study&&prepareWeights(level,ids.map(i=>samples[i]),study,options.planEpoch,geometry,version,gpu?.device);
+      const {batchSize,radius}=study.support==='physical'?
+        planSupport({h:1/grid.D,rNormal:study.radiusOverD,rTangent:study.tangentOverD}):
+        planSupport({h:1,rNormal:3.2});
+      for(let start=0;start<ids.length;start+=batchSize){
         if(checkpoint) await checkpoint();
-        const batchIds=ids.slice(start,start+1024);
+        const batchIds=ids.slice(start,start+batchSize);
         const offsets=new Uint32Array(batchIds.length+1),cells=[],weights=[],qr=[];
         let neighbors;
         if(!info.reason&&study.wallBackend==='gpu'&&batchIds.some(i=>!cache.rows.has(samples[i].id))){
           const t=performance.now();
           try {
-            neighbors=await session.neighbors(grid,batchIds.map(i=>samples[i]),
-              study.support==='physical'?Math.max(study.radiusOverD,study.tangentOverD??0)*grid.D:3.2);
+            neighbors=await session.neighbors(grid,batchIds.map(i=>samples[i]),radius);
           } catch(error) {info.reason=error.message;}
           info.searchMs+=performance.now()-t;
         }
@@ -263,10 +279,12 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
             if(st.points&&st.order===2&&st.condition<500&&st.gain<10)
               qr.push({points:st.points,order:2,st,j});
             delete st.points;
-            const bytes=st.indices.length*16+256;
+            const bytes=st.indices.length*20+640;
             if(cache&&cache.bytes+bytes<16*2**20) {
               st.indices=Uint32Array.from(st.indices);
               st.addresses=Uint32Array.from(st.addresses);
+              st.bytes=bytes;
+              st.signature=signature(p);
               cache.rows.set(p.id,st);
               cache.bytes+=bytes;
             }
@@ -282,7 +300,7 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
           row.residual[i]=st.residual;
           row.radiusOverD[i]=st.radiusOverD;
           row.fallbackRate[i]=localFallback(grid.boundary,st.indices,p.partId)??NaN;
-          if(!info.reason){cells.push(...st.addresses);weights.push(...st.weights);}
+          if(!info.reason){cells.push(...st.addresses);weights.push(...(st.gpuWeights??st.weights));}
         }
         info.weightsMs+=performance.now()-t;
         if(!cells.length||info.reason) continue;
@@ -302,6 +320,7 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
               for(let u=0;u<w.length;u++) sum+=w[u]*(level.deltaRho?.[st.indices[u]]??(rho[st.indices[u]]-1));
               if(Math.abs(2*sum/(3*U**2)-row.values[batchIds[j]])>5e-5){info.qrRejected++;continue;}
               info.qrRows++;
+              if(st.signature)st.gpuWeights=w;
               for(let u=0;u<w.length;u++) weights[offsets[j]+u]=w[u];
             }
           } catch(error){info.qrReason=error.message;info.qrRejected+=qr.length;}
@@ -310,7 +329,7 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
         const slot=serial++%2;
         await pending[slot];
         const batch={offsets,cells:Uint32Array.from(cells),weights:Float32Array.from(weights)};
-        pending[slot]=session.apply(level,batch,slot).then(values=>{
+        pending[slot]=session.apply(level,batch,slot,start).then(values=>{
           for(const [j,i] of batchIds.entries()) if(row.valid[i]){
             const v=output[i]=values[j];
             if(!Number.isFinite(v)) throw Error('GPU 벽면 압력 수치 오류');
@@ -327,6 +346,7 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
       } catch(error){info.reason=error.message;}
     }
     if(session) Object.assign(info,session.dispose());
+    info.cacheBytes+=info.retainedBytes??0;
     info.allocatedBytes+=info.qrBytes;
   }
   if(!info.reason){

@@ -14,8 +14,8 @@ function wallOptions(job) {
   if(Object.keys(study).some(k=>!Object.hasOwn(defaults,k))||!Array.isArray(o.levels)||!o.levels.length||
     o.levels.some((d,i)=>![32,64,128,256,512].includes(d)||d<=o.levels[i-1])||o.levels.at(-1)!==maxD||
     !['cells','physical'].includes(o.support)||!['isotropic','curvature'].includes(o.frame)||
-    (o.support==='physical'?!(Number.isFinite(o.radiusOverD)&&o.radiusOverD>0&&o.radiusOverD*maxD<=8):o.radiusOverD!==undefined)||
-    o.tangentOverD!==undefined&&(o.support!=='physical'||!Number.isFinite(o.tangentOverD)||o.tangentOverD<=0||o.tangentOverD*maxD>8)||
+    (o.support==='physical'?!(Number.isFinite(o.radiusOverD)&&o.radiusOverD>0&&o.radiusOverD*maxD<=12.8):o.radiusOverD!==undefined)||
+    o.tangentOverD!==undefined&&(o.support!=='physical'||!Number.isFinite(o.tangentOverD)||o.tangentOverD<=0||o.tangentOverD*maxD>12.8)||
     ![0,1e-8].includes(o.regularization)||!['geometry','error','protected','owned'].includes(o.refinement)||
     ![0,.25,.5].includes(o.shiftCells)||maxD===512&&o.refinement!=='owned'||
     o.refinement==='owned'&&(![256,512].includes(maxD)||o.levels.join(',')!==(maxD===512?'64,128,256,512':'64,128,256'))||

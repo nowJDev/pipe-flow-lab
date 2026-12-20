@@ -1,4 +1,5 @@
 // 선택한 배관 필드의 시계만 전진시키고 화면에 별도 스냅샷을 보낸다.
+import { solvePreset } from './transport.js';
 import { makeGrid } from './geometry.js';
 import { createField, createFullField, inspectPipe, metrics } from './solver.js';
 
@@ -60,6 +61,12 @@ self.onmessage = ({ data }) => {
       fields = {};
       postMessage({ type: 'geometryReady', jobId, lengthM: grid.length });
     } else if (data.jobId === jobId) {
+      if (type === 'transport') {
+        let result;
+        try { result=solvePreset(data.presetId,data.inlet,grid.ns); }
+        catch (error) { result={reason:error.message,stations:[]}; }
+        postMessage({type:'transportResult',jobId,revision,result});
+      }
       if (type === 'recycle') pool.push(new Float32Array(data.buffer));
       if (type === 'setSource' || type === 'reset') {
         if (active === field) stop();

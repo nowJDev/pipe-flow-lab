@@ -202,7 +202,8 @@ export function dfgExperiments({extended=false}={}){
     wallRule:'bfl',inletRule:'legacy',probeRule:'linear',uLat:.02,population:'shifted',forceMode:'centered'};
   const changes=Object.entries({wallRule:'quadratic',probeRule:'both',inletRule:'face',accumulation:'plain',uLat:.01});
   if(extended)changes.push(['intersectionRule','stable'],['outletRule','face'],['originShift',.25],['originShift',.5]);
-  return [{axis:null,solver:fixed},...changes.map(([axis,value])=>({axis,solver:{...fixed,[axis]:value}}))];
+  const combined=extended?[0,.25,.5].map(originShift=>({axis:'probeShift',solver:{...fixed,probeRule:'both',originShift}})):[];
+  return [{axis:null,solver:fixed},...changes.map(([axis,value])=>({axis,solver:{...fixed,[axis]:value}})),...combined];
 }
 
 export function dfgGrades(selection='precision',depth){
@@ -212,6 +213,33 @@ export function dfgGrades(selection='precision',depth){
     if(depth!==undefined&&!levels.includes(depth))throw Error('등급과 원통 격자 불일치');
     return {profile,gridList:depth===undefined?levels:[depth]};
   });
+}
+
+// 부분 시험은 개별 수치만 남기며 완전한 격자·반복·관측창이 있어야 승격한다.
+export function auditDfgGrade(rows,profile,solver,reference){
+  const levels=dfgGrades(profile)[0].gridList;
+  const fullGrade=levels.length===rows.length&&levels.every((d,i)=>rows[i].d===d);
+  const meta={profile,probeRule:solver.probeRule,originShift:solver.originShift??0,fullGrade};
+  const skip=reason=>({...meta,status:'incomparable',reason});
+  if(!fullGrade)return skip('전체 격자 필요');
+  const checked=[];
+  for(const {trials} of rows){
+    const d=levels[checked.length];
+    if(trials?.length!==3||!trials.every((t,i)=>t.trial===i+1&&t.d===d&&t.applied?.backend==='webgpu'&&
+       t.applied.profile===profile&&t.applied.stopT===160&&t.sampling?.windows===10&&
+       Object.entries(solver).every(([k,v])=>t.applied[k]===v)&&
+       (t.applied.originShift??0)===meta.originShift))return skip('반복 또는 적용 조건 불일치');
+    const samples=trials.map(t=>regradeDfg(t,reference,profile));
+    if(samples.some(t=>t.status==='incomparable'))return skip('구간 불일치');
+    checked.push({...samples[0],trials:samples});
+  }
+  const gridSeries=series(checked);
+  const numerical=checked.every(r=>r.trials.every(t=>t.status==='pass'));
+  const estimated=Object.values(gridSeries).every(groups=>groups.every(g=>g.fine!==null&&g.repeats));
+  const consistent=estimated&&Object.values(gridSeries).every(groups=>
+    groups.every(g=>g.asymptotic)&&(profile==='target'||groups[1].consistency==='pass'));
+  return {...meta,gridSeries,numerical,estimated,consistent,
+    status:!numerical?'fail':!estimated?'incomparable':consistent?'pass':'fail'};
 }
 
 // 36~55단계의 시간창은 고정된 Re 20 원통 사례다. 기록된 평균과 통과 표시는 사용하지 않는다.

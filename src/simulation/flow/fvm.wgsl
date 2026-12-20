@@ -19,10 +19,14 @@
   let i=gid.x;
   if(i>=arrayLength(&system)){return;}
   var row=vec2f(0.0);
+  var compensation=vec2f(0.0);
   for(var j=offsets[i];j<offsets[i+1];j++){
     let l=links[j];
     let f=abs(l.x)-1;
-    row+=vec2f(-f32(sign(l.x))*flux[f],prediction[f].y);
+    let term=vec2f(-f32(sign(l.x))*flux[f],prediction[f].y)-compensation;
+    let next=row+term;
+    compensation=(next-row)-term;
+    row=next;
   }
   system[i]=row;
   source[i]=0.0;
@@ -51,4 +55,19 @@ var<workgroup> partial:array<f32,64>;
     workgroupBarrier();
   }
   if(i==0u){squared[group.x]=partial[0];}
+}
+
+// 각 셀은 자신이 소유한 면만 쓴다. 이웃의 보정압 접근은 Jacobi 종료 후에 한한다.
+@compute @workgroup_size(64) fn correctFlux(@builtin(global_invocation_id) gid:vec3u){
+  let i=gid.x;
+  if(i>=arrayLength(&system)){return;}
+  for(var j=offsets[i];j<offsets[i+1];j++){
+    let l=links[j];
+    if(l.x>0){
+      let f=l.x-1;
+      var delta=source[i];
+      if(l.y>=0){delta-=source[l.y];}
+      flux[f]+=prediction[f].y*delta;
+    }
+  }
 }

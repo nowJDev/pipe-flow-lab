@@ -135,3 +135,104 @@ test('유입이 없는 정지 폐영역은 상대 수지와 하중 판정에서 
   assert.ok(r.cells.every(c=>c.p===air.pressurePa&&c.u.every(x=>x===0)));
   assert.ok(r.history.every(h=>h.residuals.continuity===0&&h.residuals.momentum===0));
 });
+
+test('홀수 격자 제한은 적분 합을 보존하고 선형장과 상수장을 연장한다',async()=>{
+  const {coarsen,restrict,prolong,solveCorrection}=await import(flow+'fvm-mg.js');
+  const mesh=await grid('channel',[2,9,2]);
+  for(const f of mesh.faces)f.coeff=f.type==='internal'||f.type==='outlet'?1:0;
+  const coarse=coarsen(mesh);
+  assert.equal(coarse.cells.length,20);
+  assert.equal(restrict(coarse,mesh.cells.map(()=>1)).reduce((s,x)=>s+x),36);
+  for(const g of [()=>7,c=>3*c.center[1]-1]){
+    const values=prolong(coarse,coarse.cells.map(g));
+    assert.ok(values.every((v,i)=>Math.abs(v-g(mesh.cells[i]))<1e-12));
+  }
+  const rhs=mesh.cells.map((_,i)=>Math.cos(i));
+  const solved=solveCorrection({...mesh,rhs});
+  assert.ok(solved.residuals.at(-1)<solved.residuals[0]*1e-5);
+  for(const f of mesh.faces)if(f.type==='outlet')f.coeff=0;
+  assert.match(solveCorrection({...mesh,rhs}).reason,/기준/);
+});
+
+test('다중격자 압력 보정 전후의 불균형과 층류 해를 기록한다',async()=>{
+  const {solveFvm}=await import(flow+'fvm.js');
+  const r=solveFvm(await grid('channel',[3,8,2]),{...air,inletPressurePa:2.012},
+    {turbulent:false,pressure:'multigrid'});
+  assert.equal(r.numericalStatus,'pass');
+  assert.equal(r.history[0].pressure.method,'multigrid');
+  assert.ok(r.history[0].correctedContinuity<r.history[0].residuals.continuity*1e-5);
+});
+
+test('대칭 초기장은 채널 유량과 벽 구배를 보존하고 주기 구동과 개방 경계를 구별한다',async()=>{
+  const {channel,initialFields}=await import(flow+'channel.js');
+  const {solveFvm}=await import(flow+'fvm.js');
+  const ref=channel({cells:8,halfHeightM:.5,muPaS:.01,densityKgM3:1,reTau:10,turbulent:false});
+  const mesh=await grid('channel',[2,16,2]);
+  const initial=initialFields(mesh,ref);
+  assert.equal(initial[0].u[0],initial[30].u[0]);
+  assert.ok(Math.abs(initial.reduce((s,a)=>s+a.u[0],0)/initial.length-ref.bulkMs)<1e-12);
+  assert.throws(()=>solveFvm(mesh,air,{periodic:{}}));
+  const r=solveFvm(mesh,air,{initial,periodic:{gradientPaM:ref.gradientPaM},turbulent:false,iterations:20});
+  assert.equal(r.boundary,'periodic');
+  assert.ok(Math.abs(r.bulkMs-ref.bulkMs)<1e-10);
+  assert.ok(r.history.every(v=>v.imbalance===0));
+  assert.throws(()=>solveFvm(mesh,air,{initial:[{omega:0}]}),/omega/);
+});
+
+test('GPU 저장 한도, 취소와 양방향 면 수지 검증',async()=>{
+  const {solveFvmGpu}=await import(flow+'fvm-gpu.js');
+  const {fluxBalance}=await import(flow+'fvm.js');
+  const mesh=await grid(),limited={limits:{maxStorageBuffersPerShaderStage:6}};
+  assert.match((await solveFvmGpu(limited,mesh,air)).reason,/바인딩/);
+  const aborted=await solveFvmGpu(limited,mesh,air,{signal:AbortSignal.abort()});
+  assert.match(aborted.reason,/취소/);
+  assert.equal(aborted.loads,undefined);
+  assert.deepEqual(fluxBalance(2,[{owner:0,neighbour:1,massFlux:3}]),
+    fluxBalance(2,[{owner:1,neighbour:0,massFlux:-3}]));
+});
+
+test('기울어진 격자의 최소제곱 복원과 면적 분해는 선형장에 정확하다',async()=>{
+  const {readMesh,geometryMetrics,firstCellDistance,leastSquares}=await import(flow+'fvm-mesh.js');
+  for(const n of [3,5,7]){
+    const raw=await grid('channel',[n,n,2]);
+    const shear=p=>[p[0]+.2*p[1],p[1],p[2]];
+    raw.vertices=raw.vertices.map(shear);
+    for(const c of raw.cells)c.center=shear(c.center);
+    assert.throws(()=>readMesh(raw,{geometryId:'channel'}));
+    const mesh=readMesh(raw,{geometryId:'channel',nonOrthogonal:true});
+    const m=geometryMetrics(mesh);
+    assert.ok(m.nonOrthogonality>10&&m.invalidIds.length===0);
+    const g=([x,y,z])=>x-2*y+3*z;
+    const grad=leastSquares(mesh,mesh.cells.map(a=>g(a.center)),f=>g(f.center));
+    for(const [a,b,c] of grad)assert.ok(Math.hypot(a-1,b+2,c-3)<1e-12);
+    for(const f of mesh.faces)assert.ok(f.parallel.every((v,j)=>Math.abs(v+f.perp[j]-f.areaVector[j])<1e-12));
+    mesh.cells[0].wallDistance=0;
+    assert.ok(geometryMetrics(mesh).invalidIds.length);
+  }
+  assert.equal(firstCellDistance(1,1e-5,.5),2e-5);
+});
+
+test('GPU 상주 채널 후보는 완전 발달 층류와 다른 경계조건을 구별한다',async()=>{
+  const {channelLayout}=await import(flow+'fvm-resident.js');
+  const mesh=await grid('channel',[4,8,2]);
+  const input={...air,inletPressurePa:2.012};
+  const options={turbulent:false};
+  const out=channelLayout(mesh,input,options);
+  assert.deepEqual(out.counts,[4,8,2]);
+  assert.throws(()=>channelLayout(mesh,input,{}));
+  assert.throws(()=>channelLayout(mesh,air,options));
+  mesh.faces.find(f=>f.type==='wall').load=false;
+  assert.throws(()=>channelLayout(mesh,input,options));
+});
+
+test('제한된 2차 재구성은 수렴한 1차 해에서만 다시 시작한다',async()=>{
+  const {solveFvm}=await import(flow+'fvm.js');
+  const mesh=await grid('plate',[4,8,2]);
+  const limit=solveFvm(mesh,air,{secondOrder:true,iterations:1});
+  assert.equal(limit.order,1);
+  const r=solveFvm(mesh,air,{secondOrder:true});
+  assert.equal(r.order,2);
+  assert.equal(r.firstOrder.status,'pass');
+  assert.ok(r.cells.every(c=>c.k>0&&c.omega>0));
+  assert.equal(r.conditions.relax,undefined);
+});

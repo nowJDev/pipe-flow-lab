@@ -5,7 +5,7 @@ import { faceResidual, probe, pressureReader, schedule, windowMonitor } from '..
 import { channel } from '../src/simulation/flow/plates.js';
 import { domain } from '../src/simulation/flow/domain.js';
 import { resolveConditions } from '../src/simulation/flow/conditions.js';
-import { loadMonitor } from '../src/simulation/flow/loads.js';
+import { loadMonitor, cylinderStress } from '../src/simulation/flow/loads.js';
 import { lattice, U } from '../src/simulation/flow/lbm.js';
 import { settings } from '../src/simulation/flow/policy.js';
 import { connect, gpuLattice, NumericError } from '../src/simulation/flow/webgpu.js';
@@ -64,6 +64,10 @@ async function steady(gpu,{grid,config},tick,request,init=create) {
     if(grid.channel) {
       await sim.readField?.();
       const ν=u*d/config.conditions.reD;
+      if(request.solver.lattice==='d2q9'){
+        result.stress=cylinderStress(sim,u,ν);
+        result.exchange=grid.boundary.exchange;
+      }
       result.pressures=Object.fromEntries(['linear','transverse','quadratic','both'].map(name=>[name,probe(grid,k=>sim.rho[k],u,name)]));
       result.pressure=result.pressures[request.solver.probeRule];
       result.outletResidual=outletResidual(sim,ν);
@@ -107,7 +111,7 @@ async function cylinder(gpu,tick,request) {
       for(let run=1;run<=request.repeats;run++){
         const row=await steady(gpu,setup,v=>tick({...v,run}),request,q9?.d2Lattice);
         if(gpu?.failed)throw Error(gpu.failed);
-        const graded=gradeDfg({...row,trial:run},dfg,profile);
+        const graded=gradeDfg({...row,trial:run,profile,probeRule:solver.probeRule,originShift:solver.originShift??0},dfg,profile);
         if(request.stopT){
           const other=profile==='target'?'precision':'target';
           const {status,metrics,reasons}=regradeDfg(row,dfg,other);

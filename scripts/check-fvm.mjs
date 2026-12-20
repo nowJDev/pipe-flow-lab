@@ -4,15 +4,15 @@ import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
 import {boxMesh,readMesh} from '../src/simulation/flow/fvm-mesh.js';
 import {solveFvm,criteria,manufacturedError} from '../src/simulation/flow/fvm.js';
-import {channel} from '../src/simulation/flow/channel.js';
-import {buildReference,checkReference,standardConditions} from '../src/simulation/flow/reference-cases.js';
+import {channel,initialFields} from '../src/simulation/flow/channel.js';
+import {buildReference,checkReference,standardConditions,compareExperimentSeries,probeSolution} from '../src/simulation/flow/reference-cases.js';
 
 const flag=name=>process.argv.includes('--'+name);
 const option=name=>process.argv.find(s=>s.startsWith('--'+name+'='))?.slice(name.length+3);
 const conditions={densityKgM3:1,nuM2S:.01,speedMs:.1,lengthM:1,areaM2:1,pressurePa:0,
   turbulenceIntensity:.03,turbulenceLengthM:.1,yawDeg:0,groundMs:0,wheelRadS:0,
   transition:'fully-turbulent',wall:'resolved'};
-const runId='P37-'+randomUUID(),rows=[];
+const runId=(option('mesh')?'P77-':flag('resident-channel')||flag('gpu-correction')?'P75-':flag('mg')||flag('profile')||flag('periodic')?'P74-':'P37-')+randomUUID(),rows=[];
 const tolerance=1e-4;
 const analysis=channel({turbulent:false,cells:128});
 const manufactured=[4,8,16].map(n=>({n,error:manufacturedError(n)}));
@@ -43,7 +43,13 @@ function compare(cpu,gpu){
 
 let browser,server,page;
 async function run(mesh,c,options={}){
-  const cpu=record(solveFvm(mesh,c,options),'cpu-f64');
+  if(flag('mg'))Object.assign(options,{pressure:'multigrid',mg:{smoother:flag('point')?'point':'line'}});
+  if(flag('second-order'))options.secondOrder=true;
+  if(flag('adaptive'))options.adaptive=true;
+  const start=performance.now();
+  const solution=solveFvm(mesh,c,options);
+  const cpu=record(solution,'cpu-f64');
+  cpu.totalMs=performance.now()-start;
   const row={id:runId+'-'+(rows.length+1),meshId:mesh.meshId,geometryId:mesh.geometryId,
     expectedBytes:mesh.expectedBytes,options,cpu};
   if(page){
@@ -52,8 +58,8 @@ async function run(mesh,c,options={}){
       worker.onmessage=e=>{worker.terminate();resolve(e.data);};
       worker.onerror=e=>{worker.terminate();reject(Error(e.message));};
       worker.postMessage(data);
-    }),{mesh,conditions:c,options});
-    row.gpu=record(result,'hybrid-webgpu-f32');
+    }),{mesh,conditions:c,options:{...options,gpuCorrection:flag('gpu-correction'),residentChannel:flag('resident-channel')&&options.turbulent===false}});
+    row.gpu=record(result,result.execution?.backend==='resident-channel'?'resident-channel-f32':'hybrid-webgpu-f32');
     row.adapter=adapter;
     row.comparison=compare(cpu,row.gpu);
   }
@@ -61,8 +67,10 @@ async function run(mesh,c,options={}){
   const status=row.comparison?.status??cpu.numericalStatus;
   if(flag('strict')&&status!=='pass')process.exitCode=1;
   console.log(JSON.stringify({meshId:row.meshId,cpu:cpu.numericalStatus,steps:cpu.history.length,
-    maxYPlus:cpu.yPlus.reduce((x,y)=>Math.max(x,y),0),bulkMs:cpu.bulkMs,loads:cpu.loads,
-    gpu:row.gpu?.numericalStatus,gpuSteps:row.gpu?.history?.length,comparison:row.comparison,adapter:row.adapter}));
+    pressure:cpu.history[0].pressure,boundary:cpu.boundary,totalMs:cpu.totalMs,
+    last:cpu.history.at(-1),stopped:cpu.stopped,maxYPlus:cpu.yPlus.reduce((x,y)=>Math.max(x,y),0),bulkMs:cpu.bulkMs,loads:cpu.loads,
+    gpu:row.gpu?.numericalStatus,execution:row.gpu?.execution,gpuSteps:row.gpu?.history?.length,comparison:row.comparison,adapter:row.adapter}));
+  return solution;
 }
 
 try{
@@ -93,15 +101,35 @@ try{
     const ref=channel({cells:96,reTau:180});
     const mesh=boxMesh({geometryId:'channel',counts:[2,192,2],size:[.01,.02,.01]});
     await run(mesh,{...conditions,densityKgM3:1.2,nuM2S:ref.nu,speedMs:ref.bulkMs,lengthM:.02,
-      areaM2:.0001,inletPressurePa:ref.gradientPaM*.01,turbulenceLengthM:.001},{iterations:128});
+      areaM2:.0001,inletPressurePa:flag('periodic')?undefined:ref.gradientPaM*.01,turbulenceLengthM:.001},
+      {iterations:Number(option('iterations')??128),
+        periodic:flag('periodic')?{gradientPaM:ref.gradientPaM}:undefined,
+        initial:flag('profile')?initialFields(mesh,{...ref,periodic:flag('periodic')}):undefined});
   }
   const local=option('mesh');
   if(local){
     const data=JSON.parse(await readFile(local,'utf8'));
-    const {reference}=checkReference(data.caseId,buildReference(data.caseId));
-    const c=standardConditions(reference,data.conditions);
-    const mesh=readMesh(data.mesh,{geometryId:reference.geometryId,lengthM:c.lengthM});
-    await run(mesh,c);
+    const check=checkReference(data.caseId,buildReference(data.caseId));
+    const c=standardConditions(check.reference,data.conditions);
+    const series=[];
+    try{
+      for(const raw of data.meshes??[data.mesh]){
+        const mesh=readMesh(raw,{geometryId:check.reference.geometryId,lengthM:c.lengthM,
+          nonOrthogonal:flag('non-orthogonal')});
+        const result=await run(mesh,c);
+        if(data.experiment){
+          const row=probeSolution(check,data.experiment.registration.samples,result);
+          row.compressibilityRequired=data.compressibilityRequired;
+          series.push(row);
+        }
+      }
+      report.standard=compareExperimentSeries(check,data.experiment,series);
+    }catch(e){
+      report.standard={status:'incomparable',reason:e.message};
+      process.exitCode=1;
+    }
+    console.log(JSON.stringify(report.standard));
+    if(flag('strict')&&report.standard.physicalStatus!=='pass')process.exitCode=1;
   }else{
     report.standard={status:'incomparable',reason:'독립 체적 격자 및 실험별 격자 계열 없음'};
     console.log(JSON.stringify(report.standard));

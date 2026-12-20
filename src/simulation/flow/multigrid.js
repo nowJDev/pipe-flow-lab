@@ -6,7 +6,7 @@ import { localRates,tau } from './conditions.js';
 import { substeps } from './blocks.js';
 import { packLocal, compressedBytes, logicalView } from './sparse.js';
 import { allows, estimateBuffers, dispatchArgs } from './policy.js';
-import { mergeLevelLoads } from './tile-study.js';
+import { mergeLevelLoads, estimatePeak } from './tile-study.js';
 import { readSlots } from './read-slots.js';
 
 export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
@@ -75,9 +75,13 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
       hostBytes+=index+g.ghosts.byteLength+g.covered.byteLength+g.faces.byteLength;
     }
   }
-  hostBytes=Math.max(hostBytes+temporaryBytes,(grids[0].hostPlanBytes??0)+hostLive+sampleBytes);
-  if(hostBytes>Math.min(config.hostBudget??Infinity,768*2**20)) throw Object.assign(Error('국소 격자 호스트 메모리 예산 초과 · 호스트 '+hostBytes+' B, GPU '+estimate+' B'),{code:'grid-budget'});
-  if(estimate>Math.min(config.gpuBudget??Infinity,768*2**20)) throw Object.assign(Error('국소 격자 메모리 예산 초과 · GPU '+estimate+' B'),{code:'grid-budget'});
+  // 단일 바인딩 한도는 위의 레벨별 검사에서 확인한다. 이전 해와 표본은 세대 교체가 끝날 때까지 보유한다.
+  const peak=estimatePeak({live:[{space:'host',bytes:hostLive},{space:'gpu',bytes:gpuLive,aggregate:true}]},
+    {live:[{space:'host',bytes:hostBytes-hostLive},{space:'gpu',bytes:estimate-gpuLive,aggregate:true}],
+      prepare:[{space:'host',bytes:Math.max(temporaryBytes,(grids[0].hostPlanBytes??0)+hostLive+sampleBytes-hostBytes)}]},
+    {hostBudget:config.hostBudget,gpuBudget:config.gpuBudget});
+  hostBytes=peak.hostBytes;
+  if(!peak.fits)throw Object.assign(Error('국소 격자 '+peak.reason+' · 호스트 '+hostBytes+' B, GPU '+estimate+' B'),{code:'grid-budget'});
   const levels=[], buffers=[], interfaces=[],indirect=[],headers=[];
   const planEpoch=config.planEpoch??grids[0].planEpoch??0;
   const reads=readSlots(config.jobId,planEpoch,doubleRead);
@@ -130,7 +134,7 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
   }
 
   const performanceStats={submissions:0,readBytes:0,setupMs:performance.now()-start,solveMs:0,
-    dispatch,workgroupSize,doubleRead,reduceFlux,layout,hostBytes,hostLive,sampleBytes,temporaryBytes,estimatedBytes:estimate};
+    dispatch,workgroupSize,doubleRead,reduceFlux,layout,hostBytes,hostLive,sampleBytes,temporaryBytes,phases:peak.phases,estimatedBytes:estimate};
   async function advance(from,to,inspect=false,display=true) {
     const ticket=await reads.acquire(to,display);
     try {

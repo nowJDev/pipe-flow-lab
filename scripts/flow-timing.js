@@ -1,7 +1,8 @@
 // 첫 예열 쌍을 제외하고 동등한 고정 스텝 실행의 중앙값과 범위를 구한다.
 export function pairedTiming(pairs,{wall=false}={}){
   const key=pairs[0]?.base?.key;
-  const valid=r=>r&&r.deviceId===pairs[0]?.base?.deviceId&&!r.failed&&!r.interrupted&&r.steps===2128&&r.ms>0&&Number.isFinite(r.ms)&&
+  const valid=r=>r&&r.worker===pairs[0]?.base?.worker&&r.conditionKey===pairs[0]?.base?.conditionKey&&
+    !r.timing?.interrupted&&r.deviceId===pairs[0]?.base?.deviceId&&!r.failed&&!r.interrupted&&r.steps===2128&&r.ms>0&&Number.isFinite(r.ms)&&
     Number.isFinite(r.bytes)&&r.bytes>0&&(!wall||r.bytes<=768*2**20&&r.status==='converged'&&
       r.surfaceMode==='wall'&&key&&r.key===key);
   const rows=pairs.filter((p,i)=>p.index===i&&p.equal&&valid(p.base)&&valid(p.candidate)&&

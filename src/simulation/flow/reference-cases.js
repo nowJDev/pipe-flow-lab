@@ -225,3 +225,67 @@ export function compareExperiment(check,experiment,solution){
   return {status:verdict(metrics),metrics,source,edition,dataset,redistribution,conditions:expected,gridChange,
     meshId,coarseMeshId:coarse.meshId,yPlus,frozenAt:registration.frozenAt,openedAt};
 }
+
+// P77은 같은 등록 표본을 거친 격자부터 세밀 격자까지 대조한다.
+export function compareExperimentSeries(check,experiment,series){
+  const kind=experiment?.kind;
+  const reject=reason=>({status:'incomparable',physicalStatus:'incomparable',reason,kind});
+  if(!['synthetic','experiment'].includes(kind)||!Array.isArray(series)||series.length<3)
+    return reject('실험 종류 및 세 격자 이상 필요');
+  const ids=new Set(),body=check?.reference?.geometryId===cases.ahmed25.geometryId;
+  let count=0,last;
+  for(const [i,row] of series.entries()){
+    if(!label(row?.meshId)||ids.has(normalized(row.meshId))||!Number.isSafeInteger(row.cellCount)||row.cellCount<=count)
+      return reject('독립 격자 ID 또는 순차 세분화 누락');
+    count=row.cellCount;
+    ids.add(normalized(row.meshId));
+    if(body?row.supports!==4:row.compressibilityRequired!==false)
+      return reject('지지대 수 불일치 또는 압축성 모형 필요 여부 미확인');
+    const w=Array.isArray(row.history)?row.history.slice(-10):[];
+    if(row.numericalStatus!=='pass'||!Array.isArray(row.yPlus)||!row.yPlus.length||
+      !row.yPlus.every(v=>Number.isFinite(v)&&v>0&&v<=1)||w.length!==10||
+      !w.every((h,j)=>h?.stable===true&&Number.isSafeInteger(h.step)&&h.step>0&&(!j||h.step===w[j-1].step+1)&&
+        nonnegative(h.imbalance)&&h.imbalance<=.0005&&['momentum','continuity','k','omega']
+          .every(k=>nonnegative(h.relative?.[k])&&h.relative[k]<=1e-5))||
+      !['Cd','Cl'].every(k=>{
+        const a=w.map(h=>h[k]);
+        return a.every(Number.isFinite)&&Math.max(...a)-Math.min(...a)<=.0005;
+      }))return reject('격자 '+row.meshId+'의 수렴 이력 또는 y⁺ 미달');
+    const prev=series[i===0?1:i-1];
+    const a=sampleMap(row.values,body),b=sampleMap(prev?.values,body);
+    if(!a||!b||a.size!==b.size)return reject('격자별 필수 관측점 누락');
+    let gridChange=0;
+    for(const [id,sample] of a){
+      if(!b.has(id))return reject('격자별 위치 불일치');
+      const change=Math.abs(sample.value-b.get(id).value);
+      gridChange=Math.max(gridChange,change);
+    }
+    last=compareExperiment(check,experiment,{...row,coarse:prev,gridChange});
+    if(last.status==='incomparable')return reject(last.reason);
+  }
+  return {...last,kind,gridCount:ids.size,physicalStatus:kind==='experiment'?last.status:'incomparable'};
+}
+
+// 등록 좌표와 일치하는 하중 면만 사용한다. 단위 폭 익형에서는 같은 단면의 압력을 면적 가중한다.
+export function probeSolution(check,samples,result){
+  const {geometryId,meshId,cells,faces,loads,conditions:c,yPlus,history,numericalStatus}=result;
+  const body=geometryId===cases.ahmed25.geometryId;
+  if(!sampleMap(samples,body,true)||geometryId!==check.reference.geometryId)
+    throw RangeError('등록 표본 또는 형상 불일치');
+  const walls=faces.filter(f=>f.load);
+  const values=samples.map(({id,unit,point})=>{
+    if(id!=='Cp')return {id,unit,value:loads?.[id]};
+    let pressure=0,area=0;
+    for(const f of walls){
+      if(!point.every((x,j)=>Math.abs(f.center[j]/(body?1:c.lengthM)-x)<=1e-8))continue;
+      const w=body?1:f.area;
+      pressure+=w*(cells[f.owner].p-c.pressurePa);
+      area+=w;
+    }
+    if(!(area>0))throw RangeError('등록 탐침과 일치하는 하중 면 누락 · '+point.join(','));
+    return {id,unit,point,value:pressure/(area*c.dynamicPressurePa)};
+  });
+  const supports=new Set(faces.filter(f=>f.type==='wall'&&/^post\d+$/.test(f.boundary)).map(f=>f.boundary)).size;
+  return {geometryId,meshId,cellCount:cells.length,geometryVersion:check.reference.edition,axes:check.reference.axes,
+    conditions:c,yPlus,history,numericalStatus,values,supports};
+}

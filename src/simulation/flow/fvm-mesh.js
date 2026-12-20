@@ -91,7 +91,7 @@ function wallDistance(point,face,vertices){
   return inside?Math.abs(dot(q,face.normal)):best;
 }
 
-export function readMesh(raw,{geometryId,maxBytes,lengthM}={}){
+export function readMesh(raw,{geometryId,maxBytes,lengthM,nonOrthogonal=false}={}){
   const {vertices,cells,faces,unit,meshId,patches}=raw;
   valid(geometryId&&raw.geometryId===geometryId&&typeof meshId==='string'&&meshId.trim()&&unit==='m','형상·이름·단위');
   valid([vertices,cells,faces].every(a=>Array.isArray(a)&&a.length)&&patches,'데이터 누락');
@@ -139,14 +139,23 @@ export function readMesh(raw,{geometryId,maxBytes,lengthM}={}){
     let distance=0;
     for(const sign of neighbour==null?[1]:[1,-1]){
       const c=state[sign===1?owner:neighbour],delta=sub(center,c.center),h=sign*dot(normal,delta);
-      valid(h>0&&norm(cross(normal,delta))<1e-7*h,'면 방향 또는 비직교 '+i);
+      valid(h>0&&(nonOrthogonal||norm(cross(normal,delta))<1e-7*h),'면 방향 또는 비직교 '+i);
       distance+=h;
       c.area+=area;c.volume+=area*h/3;
       for(const d of axes)c.sum[d]+=sign*areaVector[d];
       c.links.push({face:i,sign,other:sign===1?neighbour:owner});
     }
-    return {vertices:ids,owner,neighbour,boundary,type,load,center,areaVector,normal,area,distance,
-      weight:neighbour==null?0:norm(sub(center,cells[owner].center))/distance};
+    const start=cells[owner].center;
+    const face={vertices:ids,owner,neighbour,boundary,type,load,center,areaVector,normal,area,distance,
+      weight:neighbour==null?0:dot(normal,sub(center,start))/distance};
+    if(nonOrthogonal){
+      const d=sub(cells[neighbour]?.center??center,start);
+      const scale=dot(d,areaVector)/dot(d,d);
+      const parallel=d.map(x=>x*scale);
+      const skew=sub(sub(center,start),d.map(v=>v*(neighbour==null?1:face.weight)));
+      Object.assign(face,{parallel,perp:sub(areaVector,parallel),scale,d,skew});
+    }
+    return face;
   });
   const walls=parsed.filter(f=>f.type==='wall');
   checkWalls(geometryId,walls,vertices,lengthM);
@@ -165,5 +174,56 @@ export function readMesh(raw,{geometryId,maxBytes,lengthM}={}){
     }
     valid(c.wallDistance>0,'벽 거리 '+i);
   }
-  return {geometryId,meshId,unit,vertices,cells:state,faces:parsed,patches,expectedBytes};
+  const mesh={geometryId,meshId,unit,vertices,cells:state,faces:parsed,patches,expectedBytes,nonOrthogonal};
+  if(nonOrthogonal){
+    const {invalidIds}=geometryMetrics(mesh);
+    valid(!invalidIds.length,'왜곡 한도 초과 '+invalidIds[0]);
+  }
+  return mesh;
+}
+
+export function firstCellDistance(yPlus,nu,uTau){
+  valid([yPlus,nu,uTau].every(v=>v>0&&Number.isFinite(v)),'첫 셀 물성');
+  return yPlus*nu/uTau;
+}
+
+export function geometryMetrics({cells,faces}){
+  let skewness=0,nonOrthogonality=0,wallDistance=Infinity;
+  const invalidIds=[];
+  for(const [i,c] of cells.entries()){
+    wallDistance=Math.min(wallDistance,c.wallDistance);
+    if(!(c.V>0&&Number.isFinite(c.V)&&c.wallDistance>0))invalidIds.push('cell-'+i);
+  }
+  for(const [i,f] of faces.entries()){
+    const start=cells[f.owner]?.center;
+    if(!start||f.neighbour!=null&&!cells[f.neighbour]){invalidIds.push('face-'+i);continue;}
+    const d=sub(cells[f.neighbour]?.center??f.center,start),S=f.areaVector;
+    const c=dot(S,d)/norm(S)/norm(d);
+    const angle=Math.acos(Math.min(1,c))*180/Math.PI;
+    const skew=norm(sub(sub(f.center,start),d.map(v=>v*(f.neighbour==null?1:f.weight))))/norm(d);
+    if(!(c>0&&angle<=60&&skew<=.5))invalidIds.push('face-'+i);
+    skewness=Math.max(skewness,skew);
+    nonOrthogonality=Math.max(nonOrthogonality,angle);
+  }
+  return {skewness,nonOrthogonality,wallDistance,invalidIds};
+}
+
+export function leastSquares({cells,faces},field,boundary){
+  return cells.map(({links,center},i)=>{
+    const A=axes.map(()=>[0,0,0]),b=[0,0,0];
+    for(const {face,other} of links){
+      const f=faces[face],d=sub(cells[other]?.center??f.center,center);
+      const value=other==null?boundary(f):field[other];
+      const v=value==null?f.normal:d;
+      const weight=1/dot(v,v);
+      for(const j of axes){
+        for(const k of axes)A[j][k]+=v[j]*v[k]*weight;
+        if(value!=null)b[j]+=v[j]*(value-field[i])*weight;
+      }
+    }
+    const rows=axes.map(j=>cross(A[(j+1)%3],A[(j+2)%3]));
+    const det=dot(A[0],rows[0]);
+    valid(det>1e-12,'기울기 복원 특이 · 셀 '+i);
+    return rows.map(row=>dot(row,b)/det);
+  });
 }

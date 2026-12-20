@@ -1,8 +1,8 @@
 // 저장한 원통 시간창을 재판정하고 지정한 별도 실험 자료의 비교 가능 범위를 검사한다.
 import {readFile} from 'node:fs/promises';
 import {dfg} from '../src/simulation/flow/benchmarks.js';
-import {dfgExperiments,dfgGrades,replayDfg,regradeDfg} from '../src/simulation/flow/validation.js';
-import {buildReference,checkReference,compareExperiment} from '../src/simulation/flow/reference-cases.js';
+import {auditDfgGrade,dfgExperiments,dfgGrades,replayDfg,regradeDfg} from '../src/simulation/flow/validation.js';
+import {buildReference,checkReference,compareExperiment,compareExperimentSeries} from '../src/simulation/flow/reference-cases.js';
 
 import {channel} from '../src/simulation/flow/channel.js';
 
@@ -40,9 +40,10 @@ const data=file?await read(file):{};
 if(file&&!['ahmed25','naca0012'].includes(data.caseId))throw Error('표준 사례 ID 필요');
 for(const id of ['ahmed25','naca0012']){
   const check=checkReference(id,buildReference(id));
-  const physical=data.caseId===id?compareExperiment(check,data.experiment,data.solution):compareExperiment(check);
+  const physical=data.caseId!==id?compareExperiment(check):data.series!==undefined?
+    compareExperimentSeries(check,data.experiment,data.series):compareExperiment(check,data.experiment,data.solution);
   console.log(JSON.stringify({id,geometry:check.geometryStatus,physical}));
-  if(strict&&check.geometryStatus!=='pass'||data.caseId===id&&physical.status!=='pass')process.exitCode=1;
+  if(strict&&check.geometryStatus!=='pass'||data.caseId===id&&(physical.status!=='pass'||strict&&physical.physicalStatus!=='pass'))process.exitCode=1;
 }
 
 // --run은 기존 수치 기록과 섞지 않고 새 Chrome WebGPU 계산을 실행한다.
@@ -50,7 +51,7 @@ if(run||gpu){
   const {createRequire}=await import('node:module');
   const {chromium}=createRequire(import.meta.url)('playwright-core');
   const {createServer}=await import('vite');
-  const server=await createServer({server:{host:'127.0.0.1',port:0,open:false}});
+  const server=await createServer({server:{host:'127.0.0.1',port:0,open:false,hmr:false}});
   let browser;
   try{
     await server.listen();
@@ -80,8 +81,9 @@ if(run||gpu){
           regradeDfg(t,dfg,profile).status==='pass');
       });
       const fullGrade=gridList.length===dfgGrades(profile)[0].gridList.length;
-      console.log(JSON.stringify({axis,profile,checked,fullGrade,result}));
-      if(result.suiteStatus!=='pass'||!checked)process.exitCode=1;
+      const audit=auditDfgGrade(result.rows??[],profile,solver,dfg);
+      console.log(JSON.stringify({axis,profile,checked,fullGrade,audit,result}));
+      if(result.suiteStatus!=='pass'||!checked||fullGrade&&audit.status!=='pass')process.exitCode=1;
     }
   }finally{
     await browser?.close();

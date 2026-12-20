@@ -1,4 +1,17 @@
 // 외향 반공간의 유체 셀에서 열 피벗 QR로 벽면 절편 가중치를 구한다.
+// 복원 구의 전체 주소 공간과 두 읽기 슬롯·QR 임시 공간을 함께 제한한다.
+export function planSupport({D=1,h,rNormal,rTangent=rNormal,budget=64*2**20}){
+  if(![D,h,rNormal,rTangent].every(x=>Number.isFinite(x)&&x>0))throw RangeError('복원 반경 오류');
+  const normalRadius=rNormal*D/h,tangentRadius=rTangent*D/h;
+  const radius=Math.max(normalRadius,tangentRadius);
+  if(radius>12.8)throw RangeError('복원 반경은 12.8셀 이내로 설정하세요.');
+  const reach=Math.floor(radius+.5),width=2*reach+1,words=Math.ceil(width**3/32);
+  const rowBytes=64+8*words+width**3*48;
+  const batchSize=Math.min(1024,Math.floor(budget/rowBytes));
+  if(!(batchSize>=1))throw RangeError('복원 반경 임시 공간 예산 초과');
+  return {normalRadius,tangentRadius,radius,reach,width,words,rowBytes,batchSize,tileHalo:Math.ceil(reach/8)};
+}
+
 function dot(a,b) {
   let value=0;
   for(let i=0;i<a.length;i++) value+=a[i]*b[i];
@@ -122,11 +135,10 @@ function stencil({grid:g,packed},sample,options,candidates,cellRadius,audit) {
   const origin=g.local(...pointD), [ix,iy,iz]=origin.map(Math.round);
   const points=[],indices=[],addresses=[];
   const physical=options.support==='physical';
-  const normalRadius=physical?options.radiusOverD*g.D:cellRadius;
-  const tangentRadius=physical?(options.tangentOverD??options.radiusOverD)*g.D:cellRadius;
-  const radius=audit.radiusCells=Math.max(normalRadius,tangentRadius);
-  if(!(normalRadius>0&&tangentRadius>0&&radius<=8)) throw RangeError('복원 반경은 8셀 이내로 설정하세요.');
-  const reach=Math.floor(radius+.5),width=2*reach+1;
+  const {normalRadius,tangentRadius,radius,reach,width}=physical?
+    planSupport({h:1/g.D,rNormal:options.radiusOverD,rTangent:options.tangentOverD}):
+    planSupport({h:1,rNormal:cellRadius});
+  audit.radiusCells=radius;
   const scale=physical||options.normalized?normalRadius:1;
   const tangentScale=physical?tangentRadius:scale;
   const stretch=options.frame==='curvature'?1+(sample.curvature??0)*radius/g.D:1;

@@ -147,7 +147,11 @@ export async function gpuLattice(context, grid, config) {
   }
   const B = GPUBufferUsage;
   const buffers = [];
-  const dispose = () => buffers.forEach(buffer => buffer.destroy());
+  const wallResources={};
+  const dispose = () => {
+    wallResources.cache?.clear();
+    buffers.forEach(buffer=>buffer.destroy());
+  };
   function allocate(size, usage, data) {
     const buffer = device.createBuffer({ size, usage: usage | (data ? B.COPY_DST : 0) });
     buffers.push(buffer);
@@ -296,7 +300,7 @@ export async function gpuLattice(context, grid, config) {
     if (sums) return metrics(sums);
   }
 
-  return { grid, rho, deltaRho, velocity, conditions, takeLoads:loads?.take, check:createCheck(rho,velocity,ends), advance, dispose,
+  return { grid, rho, deltaRho, velocity, conditions, wallResources, takeLoads:loads?.take, check:createCheck(rho,velocity,ends), advance, dispose,
     dispatchCount:dispatch.count, allocatedBytes, massBalance:mass?.massBalance, stagingBytes:n*16+header, header, encodeStep, copy, read, reduce, populations, field, fault,
     readField:()=>advance(0,0,false,true) };
 }

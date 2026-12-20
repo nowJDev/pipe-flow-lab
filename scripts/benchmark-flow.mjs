@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import {open,readdir} from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
-import {authorizeWallTiming,budgetRetry,policyPassed,policyRows} from './flow-policy-record.js';
+import {authorizeWallTiming,budgetRetry,policyPassed,policyRows,policyGroup,fullPolicyReport} from './flow-policy-record.js';
 import {preview} from 'vite';
 import {pairedTiming,wallPolicy,wallMatch} from './flow-timing.js';
 import {choices} from '../src/simulation/flow/models.js';
@@ -44,26 +44,31 @@ const required={models,angles,strict,quick,policies,series,owned,shiftCells,radi
   repeats:quick?1:policies||series?3:5,steps:quick?32:2128,variant:policies||series?undefined:key,raw,replay,proof};
 console.log(JSON.stringify({required}));
 if(replay||proof){
-  const remaining=new Set(models.flatMap(model=>angles.map(angle=>model+'/'+angle)));
+  const remaining=new Set(['car/45','car/270','plane/45','plane/270']);
   let group,rows=[];
   function flush(){
     if(!group)return;
     if(!remaining.delete(group))throw Error('정책 원자료 그룹 중복 · '+group);
     const comparison=policyRows(rows);
-    const {worker,conditionKey,deviceId}=rows[0];
-    proofs.set(group,{worker,conditionKey,deviceId,passed:policyPassed(comparison)});
+    proofs.set(group,policyGroup(rows,comparison));
     console.log(JSON.stringify({group,comparison}));
     if(strict&&!policyPassed(comparison))process.exitCode=1;
     rows=[];
   }
   for await(const line of createInterface({input:createReadStream(replay??proof),crlfDelay:Infinity})){
     const row=JSON.parse(line),id=row.modelId+'/'+row.airFromDeg;
-    if(!models.includes(row.modelId)||!angles.includes(row.airFromDeg))continue;
+    if(!['car','plane'].includes(row.modelId)||![45,270].includes(row.airFromDeg))throw Error('정책 원자료 형상 또는 각도 오류');
     if(id!==group){flush();group=id;}
     rows.push(row);
     if(rows.length>36)throw Error('정책 원자료 행 초과');
   }
   flush();
+  const report=fullPolicyReport([...proofs.values()]);
+  console.log(JSON.stringify({P72:report}));
+  if(report.status!=='pass'){
+    proofs.clear();
+    if(strict)process.exitCode=1;
+  }
   if(remaining.size){
     console.log(JSON.stringify({status:'incomparable',missing:[...remaining]}));
     process.exitCode=1;
@@ -87,7 +92,8 @@ try{
   if(wall){
     await page.route('**/benchmark-wall-series.js',route=>route.fulfill({
       path:'src/simulation/flow/wall-series.js',contentType:'text/javascript'}));
-    await page.addScriptTag({content:'window.wallMatch='+wallMatch.toString()+';window.policyRows='+policyRows.toString()+';window.budgetRetry='+budgetRetry.toString()});
+    await page.addScriptTag({content:'window.wallMatch='+wallMatch.toString()+';window.policyRows='+policyRows.toString()+';window.budgetRetry='+budgetRetry.toString()+
+      ';window.policyGroup='+policyGroup.toString()+';window.policyPassed='+policyPassed.toString()});
     await page.evaluate(async()=>{
       const {policyMatrix,wallSeries,wallPair}=await import('/benchmark-wall-series.js');
       Object.assign(window,{policyMatrix,wallSeries,wallPair});
@@ -122,7 +128,10 @@ try{
         const study=spec.surfaceMode==='wall';
         const conditionKey=study?JSON.stringify(['wall-4.0',spec.modelId,spec.airFromDeg,spec.enabledParts,
           deviceId,spec.blockMode,spec.conditions,spec.study.shiftCells,spec.study.support,spec.study.radiusOverD,spec.study.tangentOverD,Boolean(!spec.study.refinement&&spec.study.expand),s?.sampleVersion,window.limitClass]):undefined;
+        const c=r.diagnostics.appliedConditions;
         const seriesRow=study&&{deviceId,worker:file,d:applied.maxD,timeD:r.steps*.065/16,conditionKey,
+          protocol:{reD:c?.reD,uLat:c?.uLat,baseD:r.diagnostics.minD,collision:applied.collision,backend:applied.backend,
+            geometry:applied.geometry,enabledParts:applied.enabledParts,blockMode:applied.blockMode},
           stable:r.status==='converged'&&!timing.interrupted&&!interrupted,...r.loads?.coefficients,samples:s?.samples};
         if(spec.study?.levels.length>1){
           const {planId}=r.diagnostics;
@@ -185,9 +194,10 @@ try{
         if(window.saveWallRow)for(const r of records)await window.saveWallRow(JSON.stringify(r));
         const comparison=quick||incomplete?{status:'incomparable',reason:quick?'32스텝 수행 점검':'실행 중단 또는 적용 조건 불일치'}:
           window.policyRows(records);
-        return {attempts,comparison};
+        return {attempts,comparison,evidence:window.policyGroup(records,comparison)};
       },{base,quick});
       console.log(JSON.stringify({modelId,airFromDeg,quick,...result}));
+      proofs.set(modelId+'/'+airFromDeg,result.evidence);
       const c=result.comparison;
       if(result.attempts.some(r=>r.failed||r.interrupted)||strict&&!policyPassed(c))process.exitCode=1;
       continue;
@@ -275,6 +285,11 @@ try{
     console.log(JSON.stringify({modelId,airFromDeg,maxD,key,summary,policy}));
     if(strict&&(quick||!summary.faster||wall&&(depths.length<2||maxD===128&&!policy?.qualified)))process.exitCode=1;
     if(wall&&maxD===128)await page.evaluate(()=>{delete window.coarse;});
+  }
+  if(policies&&!quick){
+    const report=fullPolicyReport([...proofs.values()]);
+    console.log(JSON.stringify({P72:report}));
+    if(strict&&report.status!=='pass')process.exitCode=1;
   }
 }finally{await output?.close();await browser.close();await server?.close();}
 }
