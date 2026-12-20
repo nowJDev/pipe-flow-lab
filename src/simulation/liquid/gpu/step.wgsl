@@ -137,7 +137,9 @@ fn decide(){
       let score=max(e/.02,d/.05);
       let progress=iteration==4u||score<number(78u);
       put(78u,bitcast<u32>(score));
-      if(!progress||iteration>=word(74u)){
+      // 최종 16회 정밀 보정은 순간적인 잔차 반등이 있어도 상한까지 검사한다.
+      let cap=word(74u);
+      if((!progress&&cap<16u)||iteration>=cap){
         if(word(10u)==0u){put(10u,select(5u,8u,progress&&iteration<16u));}
         put(72u,1u);
         return;

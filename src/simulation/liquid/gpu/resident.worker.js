@@ -161,7 +161,7 @@ async function checkpoint(){
 }
 async function submit(budgetUs,probing=false){
   const start=performance.now();
-  let limit=4166,retries=0,rebuild=false,extend=false;
+  let limit=4166,retries=0,rebuild=false,extend=false,refine=false;
   const current=()=>({epoch:lose?epoch+1:epoch,jobId,batchId,baseStep:s.step,throughSeq:s.lastSeq,configRevision:s.lastSeq});
   const adaptive=!probing&&sizer;
   // 짧은 실제 시간 예산에서 빈 하위 스텝을 제출하지 않도록 작업 수만 제한한다.
@@ -223,6 +223,11 @@ async function submit(budgetUs,probing=false){
         // 실패한 묶음은 이미 롤백됐다. 앞쪽 정상 구간을 재계산해 승인해야
         // 뒤쪽 한 스텝의 짧은 재시도 간격이 모든 선행 스텝에 전파되지 않는다.
         if(e.prefix>0&&e.prefix<count){count=e.prefix;continue;}
+        // 시간 간격을 두 번 줄여도 잔차가 큰 경우 같은 간격에서 한 번만
+        // 전체 이웃을 재구축하며 재계산한다. 승인 조건과 반복 상한은 유지한다.
+        if(retries===2&&!refine){
+          refine=true;rebuild=true;extend=16;count=1;continue;
+        }
         limit=retryLimit(e.retryUs,++retries);
       }else if(count>1&&e.message.includes('기록 한도'))count>>=1;
       else throw e;

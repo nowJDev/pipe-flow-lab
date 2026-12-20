@@ -11,8 +11,21 @@ try{
   browser=await chromium.launch({channel:'chrome',headless:true});
   const page=await browser.newPage();
   await page.route('**/replay-audit',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>재생 검사</title>'}));
+  // 정상이면 거절이 전혀 없을 수 있다. 이 시험의 Worker에 한해서만
+  // 45번째 생성 직후 압축 실패를 주입해 보정 재시도와 복구 기록을 검증한다.
+  const natural=process.argv.includes('--natural');
+  let injected=false;
+  if(!natural)await page.route(/\/step\.wgsl\?[^/]*raw/,async route=>{
+    const response=await route.fetch();
+    const source=await response.text();
+    const marker='let e=number(36u);';
+    // 실제 판정·거절·재승인 코드를 거치도록 잔차 입력만 일시적으로 크게 만든다.
+    const body=source.replace(marker,'var e=number(36u);if(word(84u)>=845u&&word(84u)<=848u&&iteration<=6u){e=max(e,.022+f32(iteration)*.0001);}');
+    injected=body!==source;
+    await route.fulfill({response,body});
+  });
   await page.goto(server.resolvedUrls.local[0]+'replay-audit');
-  const result=await page.evaluate(async()=>{
+  const result=await page.evaluate(async natural=>{
     const {restore}=await import('/src/simulation/liquid/gpu/resume.js');
     const {advance}=await import('/src/simulation/liquid/motion.js');
     const {control,cpuStep}=await import('/src/simulation/liquid/engine.js');
@@ -24,9 +37,9 @@ try{
     const canvas=new OffscreenCanvas(32,32);
     const spec={profile:true,validation:'sim',model:'pbf',mode:'realtime',device:'resident',cups,
       fill:100,seed:17,nozzle:cups[0].x,height:.17,rate:50};
-    const {failure,replay,approved}=await new Promise((resolve,reject)=>{
+    const {failure,replay,approved,recovered}=await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(Error('거절 행 미관측')),30000);
-      let approved;
+      let approved,rejected;
       w.onerror=e=>reject(Error(e.message));
       w.onmessage=({data:r})=>{
         if(r.type==='error'||r.type==='sample'&&r.backend==='CPU')reject(Error(r.reason));
@@ -34,9 +47,16 @@ try{
           w.postMessage({type:'control',jobId,seq:1,inlet:{pour:true}});
           w.postMessage({type:'run',jobId,visible:true,playing:true,speed:1});
         }
-        if(r.type==='approved')approved=r;
+        if(r.type==='approved'){
+          if(rejected&&r.step>rejected.failure.baseStep&&r.n>848){
+            clearTimeout(timer);resolve({...rejected,recovered:r.step});
+          }
+          approved=r;
+        }
         if(r.type==='reject'&&approved&&r.replay&&r.failure.baseStep>r.replay.state.step){
-          clearTimeout(timer);resolve({...r,approved});
+          if(natural){
+            clearTimeout(timer);resolve({...r,approved});
+          }else if(r.failure.flags===5&&r.failure.retries===2)rejected={...r,approved};
         }
       };
       w.postMessage({type:'init',jobId,spec,canvas},[canvas]);
@@ -57,11 +77,15 @@ try{
     for(const key of ['step','created','n','drained','remainder','requestedMl','unsent'])
       if(state[key]!==approved[key])first??=state.step;
     if(Math.round(state.time*1e6)!==Math.round(approved.time*1e6))first??=state.step;
-    return {failure,checkpoint:replay.state.step,entries:log.entries.length,firstMismatch:first,
+    return {failure,recovered,checkpoint:replay.state.step,entries:log.entries.length,firstMismatch:first,
       step:state.step,time:state.time,n:state.n,created:state.created,remainder:state.remainder,
       requestedMl:state.requestedMl,unsent:state.unsent??0,approvedStep:approved.step};
-  });
-  console.log(JSON.stringify({chrome:browser.version(),...result}));
+  },natural);
+  console.log(JSON.stringify({chrome:browser.version(),injected,...result}));
+  if(!natural){
+    assert.equal(injected,true);
+    assert.ok(result.recovered>result.failure.baseStep);
+  }
   assert.equal(result.firstMismatch,null);
   assert.equal(result.step,result.failure.baseStep);
   assert.ok(result.entries>0);
