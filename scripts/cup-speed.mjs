@@ -1,6 +1,7 @@
 // 방향별 브라우저 시험에서 마감 시각까지 승인한 수량과 실제 이송 구간을 집계한다.
 import {allNames} from '../src/simulation/liquid/vessels.js';
 import {displayStats} from '../src/simulation/liquid/validation.js';
+import {compressionOK} from '../src/simulation/liquid/qualification.js';
 
 const ids=Object.keys(allNames);
 export const pairs=ids.flatMap(a=>ids.map(b=>a+'/'+b));
@@ -14,9 +15,10 @@ function rank(values,p=.5){
 }
 
 const netDrain=t=>(t.flows?.['B.drain']?.positive??0)-(t.flows?.['B.drain']?.negative??0);
+const interrupted=x=>x.block||x.supply?.block||((x.supply?.unsentMl??0)!==0?'미공급':'');
 export function gradeMotion(pair,supply,t){
   const failure={status:'failure'};
-  if(!supply?.safe||!(supply.ml>0)||!t?.safe||!(t.startMl>0)||t.block||!Number.isFinite(t.simS))return failure;
+  if(!supply?.safe||interrupted(supply)||!(supply.ml>0)||!t?.safe||!(t.startMl>0)||t.block||!Number.isFinite(t.simS))return failure;
   if(t.simS>9+1e-7||t.returnMs==null&&t.simS>=9-1e-7)return {status:'late'};
   if(t.returnMs==null)return {status:'cutoff'};
   if(!t.home||!(t.returnMs>0))return failure;
@@ -41,8 +43,16 @@ export function aggregate(samples,begin,windowMs,kind,frames=[],observedMs=windo
     const s=rows.find(fn);
     return s?s.received-begin:null;
   };
-  const safe=rows.length>0&&simS>0&&[before,...rows].every(x=>x.backend===before.backend&&
-    x.totals.leaks===0&&x.totals.residual===0&&!x.obstacle&&Number.isFinite(x.time+x.created)&&
+  // 일반 상주 표본의 누수 카운터는 초기값이다. 속도 판정과 별도로 미측정을 명시한다.
+  const observed=[before,...rows];
+  const resident=x=>x.resident||x.backend==='WebGPU 상주';
+  const leakMeasured=observed.every(x=>!resident(x)&&Number.isInteger(x.totals.leaks));
+  const leaks=observed.find(x=>x.totals.leaks>0)?.totals.leaks??(leakMeasured?0:null);
+  const peakCompression=observed.every(x=>Number.isFinite(x.compression))?Math.max(...observed.map(x=>x.compression)):null;
+  const blocked=kind==='supply'&&observed.find(interrupted);
+  const safe=rows.length>0&&simS>0&&!blocked&&observed.every(x=>x.backend===before.backend&&
+    (x.totals.leaks===0||resident(x)&&x.totals.leaks===null)&&x.totals.residual===0&&!x.obstacle&&Number.isFinite(x.time+x.created)&&
+    (x.compression===undefined||compressionOK(x.compression))&&
     (!x.supply||Math.abs(x.supply.requestedMl-x.supply.createdMl-x.supply.unsentMl-x.supply.remainderMl)<1e-6));
   const switches=[];
   for(const [i,x] of rows.entries()){
@@ -71,8 +81,8 @@ export function aggregate(samples,begin,windowMs,kind,frames=[],observedMs=windo
     firstBMs:since(x=>x.totals.b>before.totals.b),activeMs:first<0?null:rows[first].approved-begin,
     peak:Math.max(before.n,...rows.map(x=>x.n)),p95:rank(rows.map(x=>x.ms),.95),
     appliedMs:last.applied>=begin?last.applied-begin:null,lastApprovedMs:last.approved-begin,
-    block:last.block,batch:last.batchCap??null,backend:last.backend,dt:last.dt,
-    supply:last.supply,totals:last.totals,stats:last.stats,attempts:last.attempts};
+    block:blocked?interrupted(blocked):last.block,peakCompression,batch:last.batchCap??null,backend:last.backend,dt:last.dt,
+    supply:last.supply,leakMeasured,totals:{...last.totals,leaks},stats:last.stats,attempts:last.attempts};
 }
 
 export function readRecords(text){

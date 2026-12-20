@@ -85,7 +85,11 @@ export async function integrate(s,canvas,onLost,onMesh,study,cache){
     if(issues.length)throw Error(issues.map(m=>m.lineNum+'행 '+m.message).join(' · '));
     const pipelines={};
     const entries=['selectDt','certify','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','sortCells','density','correct','velocity','finish'];
-    if(supportsParallelRows(s))entries.push('parallelRows','parallelDensity','parallelCorrect');
+    if(supportsParallelRows(s)){
+      entries.push('parallelRows','parallelDensity','parallelCorrect');
+      if(s.specialBatch)entries.push('parallelWarmDensity');
+    }
+    if(s.specialBatch)entries.push('warmDensity','warmCorrect');
     if(timedPBF(s))entries.push('anchorCells','localRows');
     await Promise.all(entries.map(async entryPoint=>{
       pipelines[entryPoint]=await device.createComputePipelineAsync({layout:pipelineLayout,compute:{module,entryPoint}});

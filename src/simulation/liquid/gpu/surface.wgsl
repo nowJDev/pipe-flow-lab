@@ -1,5 +1,8 @@
 // 깊이와 두께를 한 번에 누적하고 경계 보존 필터로 자유 수면의 법선을 복원한다.
 struct Point {p:vec4f, v:vec4f, normal:vec4f, wall:vec4f}
+// 한 입자의 체적 d³를 보존하는 구의 반지름을 수면 스플랫 반경 0.84d로 나눈 값이다.
+const dropScale=0.62035049/0.84;
+const dropBit=0x80000000u;
 struct Camera {view:mat4x4f, proj:mat4x4f, params:vec4f, options:vec4f, tap:vec4f, flow:vec4f}
 struct Transform {matrix:mat4x4f, clip:vec4f}
 struct Face { @builtin(position) loc:vec4f, @location(0) gap:f32 }
@@ -134,11 +137,13 @@ fn jetShapes(@builtin(global_invocation_id) tid:vec3u){
     direction3=shape.xyz;stretch=shape.w;
   }
   let axis=vec4f((camera.view*vec4f(direction3,0.)).xyz,stretch);
-  let loc=clip(p+vec4f(uv*q.y*stretch*select(1.,.735,q.z==0.&&floor(a.normal.x)==3.),0.,0.));
+  let drop=q.z==0.&&floor(a.normal.x)==3.;
+  let loc=clip(p+vec4f(uv*q.y*stretch*select(1.,dropScale,drop),0.,0.));
   var color=vec3f(.16,.73,.98);
   if(q.z==2.){color=mix(vec3f(.16,.41,1.),vec3f(1.,.18,.03),clamp(length(a.v.xyz)*.5,0.,1.));}
   if(q.z==3.){color=mix(vec3f(.1,.95,.31),select(vec3f(.04,.42,1.),vec3f(1.,.15,.05),a.p.w>1.),min(1.,abs(a.p.w-1.)*10.));}
   if(q.z==0){color.y=1.+a.wall.w*33.+a.normal.y;}
+  if(drop){color.x=2.;}
   if(q.z==0&&meshCount[0]>0&&a.wall.w==camera.options.w&&(a.normal.x<=0||floor(a.normal.x)==2)){color.x=-1.;}
   if(a.p.z*q.x>camera.options.y){return Vertex(vec4f(2.,2.,1.,1.),uv,color,-p.z,axis,streams[i]);}
   return Vertex(loc,uv,color,-p.z,axis,streams[i]);
@@ -168,6 +173,8 @@ struct Layer { @location(0) value:vec4f,@builtin(frag_depth) z:f32 }
 struct Identity { @location(0) value:vec2u,@builtin(frag_depth) z:f32 }
 @fragment fn identity(i:Vertex)->Identity{
   let layerInfo=layerAt(i);
+  // 방울은 이웃 깊이를 섞지 않고 화면 좌표계의 구면 법선을 보관한다.
+  if(i.dye.x==2.){return Identity(vec2u(dropBit,pack2x16snorm(vec2f(i.uv.x,-i.uv.y))),layerInfo.z);}
   return Identity(vec2u(u32(round(i.dye.y)),i.stream),layerInfo.z);
 }
 @fragment fn accumulate(i:Vertex)->Layer{return layerAt(i);}
@@ -182,7 +189,8 @@ fn layerAt(i:Vertex)->Layer{
   let f=B*B-A*C;
   if(f<=0.){discard;}
   let span=sqrt(f)/A;
-  let z=max(.025,i.z+(B/A-span)*camera.params.y);
+  let radius=camera.params.y*select(1.,dropScale,i.dye.x==2.);
+  let z=max(.025,i.z+(B/A-span)*radius);
   let c=clip(vec4f(0.,0.,-z,1.));
   if(camera.params.z!=0.){
     let diffuse=.62+.39*span+.22*i.uv.y;
@@ -191,7 +199,7 @@ fn layerAt(i:Vertex)->Layer{
   let ray=length(vec3f((i.loc.xy/vec2f(textureDimensions(glass))*2.-1.)/vec2f(camera.proj[0].x,camera.proj[1].y),1.));
   let opaqueZ=textureLoad(wallDepth,vec2i(i.loc.xy),0);
   let wall=.025*90./(90.-opaqueZ*(90.-.025));
-  let h=.4*max(0.,min(wall-z,2.*span*camera.params.y))*ray/camera.params.x;
+  let h=.4*max(0.,min(wall-z,2.*span*radius))*ray/camera.params.x;
   return Layer(vec4f(h,i.dye.y,1.,select(1./z,0.,i.dye.x<0.)),c.z/c.w);
 }
 @vertex fn screen(@builtin(vertex_index) k:u32)->@builtin(position) vec4f{
@@ -206,6 +214,7 @@ override direction:u32=0;
   let wall=textureLoad(pane,p,0);
   let raw=centerLayer.a;
   if(raw<=0.){return vec4f(0.);}
+  if(id.x==dropBit){return vec4f(centerLayer.x,unpack2x16snorm(id.y),raw);}
   let input=textureLoad(layer,p,0);
   let dir=select(vec2i(1,0),vec2i(0,1),direction%2u==1u);
   let sigma=clamp(.5*camera.params.y*camera.proj[1].y*f32(textureDimensions(layer).y)*raw,1.,3.);
@@ -246,7 +255,8 @@ fn depth(p:vec2i,z:f32)->f32{
   let ey=vec2i(0,1);
   let a=vec2f(depth(p+ex,z),depth(p+ey,z))-z;
   let b=z-vec2f(depth(p-ex,z),depth(p-ey,z));
-  let n=normalize(vec3f(select(a,b,abs(b)<abs(a))/perPixel,1.));
+  var n=normalize(vec3f(select(a,b,abs(b)<abs(a))/perPixel,1.));
+  if(any(data.yz!=vec2f(0.))){n=vec3f(data.yz,sqrt(max(0.,1.-dot(data.yz,data.yz))));}
   let shine=pow(max(dot(n,normalize(vec3f(-.48,-.56,1.))),0.),24.);
   let trans=exp(-vec3f(3.,1.,.5)*data.x);
   let fresnel=.02037+.97963*pow(1.-n.z,5.);

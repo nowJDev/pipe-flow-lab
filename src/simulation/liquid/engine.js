@@ -58,8 +58,11 @@ export function control(s,m){
     }
   }
 }
-function moving(s,i){
+export function moving(s,i){
   return ['x','y','z','a','rx','ry'].some(k=>Math.abs((s.cups[i][k]||0)-(s.targets[i][k]||0))>1e-8);
+}
+export function controlNotice(s){
+  return s.block||(s.waitingCup!=null&&!s.inv.counts[s.waitingCup+1]?emptyMessage(s.waitingCup):'');
 }
 export function prepare(s,factor=1,budget=Infinity,resident=false){
   if(s.box)return Math.min(budget,phaseStep(s));
@@ -158,7 +161,7 @@ export function snapshot(s,buffer){
   }
   const {n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
     obstacle,shortfall,lastSeq,unsent,action,backend,reason,model}=s;
-  const block=s.block||(s.waitingCup!=null&&!s.inv.counts[s.waitingCup+1]?emptyMessage(s.waitingCup):'');
+  const block=controlNotice(s);
   return {guide:action?.guide,reviewNote:s.reviewNote,nozzleZ:s.nozzleZ??0,streamId:s.streamId,planId:action?.planId,layout:2,strideBytes:48,multi:s.box?summary(s):null,gas:s.gas,cap:s.cap,df:s.df,totals:s.box?{}:totals(s),material:s.material,buffer,n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
     moving:s.box?[]:cups.map((_,i)=>moving(s,i)),
     supply:{createdMl:created*unit,remainderMl:s.remainder,unsentMl:unsent||0,requestedMl:s.requestedMl??0,block:s.block},block,obstacle,shortfall,lastSeq,unsent,active:action?.from,backend,reason,model};

@@ -125,7 +125,8 @@ fn startStep(){
   put(18u,us);put(17u,word(17u)-us);
   put(30u,word(30u)+1u);
   if(us==0u&&word(17u)>0u){put(10u,4u);}
-  put(35u,0u);put(36u,0u);put(37u,0u);put(72u,0u);
+  // 필수 보정은 종료 판정 직전까지 고정 명령으로 실행한다.
+  put(35u,0u);put(36u,0u);put(37u,word(99u));put(72u,0u);
   // 단일 구축 연결 목록은 별도 markList 디스패치를 거치지 않는다.
   put(39u,0u);
   put(83u,word(21u));put(84u,word(16u));put(85u,word(19u));

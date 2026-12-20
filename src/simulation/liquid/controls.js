@@ -22,9 +22,13 @@ export function inletFor(c){
   const [x,y,z]=port?world(c,...port.center.map(v=>v/1000)):[c.x,c.y+c.H,c.z];
   const mm=x=>Math.round(x*1000)/1000;
   // 낮고 긴 바나나 컵은 기본 노즐 높이에서 바닥 충격으로 물방울이 튄다.
-  const clearance=c.type==='banana'?.09:.17;
-  return {nozzle:mm(clamp(x,-.28,.28)),nozzleZ:mm(clamp(z,-.18,.18)),
-    height:clamp(Math.ceil(1000*y+35)/1000,clearance,.5)};
+  // 닫힌 윗면은 입구보다 낙차가 작아야 옆 용기로 물이 튀지 않는다.
+  const clearance=c.type==='banana'||c.type==='hourglass'?.09:.17;
+  const gap=c.type==='hourglass'?14:35;
+  // 뚜껑 중앙에 고이지 않도록 수직으로 세운 밀폐 용기는 바깥쪽 가장자리에 맞춘다.
+  const edge=c.type==='hourglass'&&!c.rx&&!c.ry&&!c.a?Math.sign(x)*.029:0;
+  return {nozzle:mm(clamp(x+edge,-.28,.28)),nozzleZ:mm(clamp(z,-.18,.18)),
+    height:clamp(Math.ceil(1000*y+gap)/1000,clearance,.5)};
 }
 export function setup(){
   for(const [value,name] of Object.entries(allNames))$('type').add(new Option(name,value));

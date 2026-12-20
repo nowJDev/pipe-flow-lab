@@ -1,5 +1,5 @@
 // 단상 유리컵·벌집 컵 시험에서 두 크기의 물 입자와 통과 이력을 동기화한다.
-import {experiment,control,snapshot} from './engine.js';
+import {experiment,control,controlNotice,moving,snapshot} from './engine.js';
 import {add,fields,stepMicros} from './particles.js';
 import {emit} from './emitter.js';
 import {advance} from './motion.js';
@@ -249,10 +249,10 @@ export function mixedSnapshot(s,buffer){
   const {n,d,step,time,cups,nozzle,height,pour,rate,maxSpeed,compression,created,initial,capacity,drained,
     remainder,block,obstacle,shortfall,lastSeq,unsent,backend,reason,model,material,streamId,nozzleZ,mixedStats}=s;
   return {buffer,layout:3,layoutRevision:mixedStats.revision,epoch:s.epoch??0,strideBytes:64,n,d,step,time,cups,nozzle,height,pour,rate,maxSpeed,compression,created,initial,
-    capacity,drained,remainder,block,obstacle,shortfall,lastSeq,unsent,active:s.action?.from,backend,reason,model,material,
+    capacity,drained,remainder,block:controlNotice(s),obstacle,shortfall,lastSeq,unsent,active:s.action?.from,backend,reason,model,material,
     streamId,nozzleZ,mixedStats,unit,totals:mixedTotals(s),guide:s.action?.guide,planId:s.action?.planId,
     supply:{createdMl:created*unit,remainderMl:remainder,unsentMl:unsent,requestedMl:s.requestedMl,block},
-    moving:cups.map(c=>!!(c.u||c.v||c.w||c.spin?.some(Boolean)))};
+    moving:cups.map((_,i)=>moving(s,i))};
 }
 function inject(s,dt){
   if(!s.pour)return;
@@ -302,9 +302,8 @@ function loseDevice(s){
 }
 function* advancePasses(s,budget,probe,usePressure){
   if(budget<1e-6)return 0;
-  const moving=s.action||s.cups.some((c,i)=>['x','y','z','a','rx','ry'].some(k=>
-    Math.abs((c[k]||0)-(s.targets[i][k]||0))>1e-8));
-  const wall=moving?Math.max(.68,...s.cups.map(c=>.24+4.8*Math.hypot(c.R,c.R,c.H+c.base))):0;
+  const inMotion=s.action||s.cups.some((_,i)=>moving(s,i));
+  const wall=inMotion?Math.max(.68,...s.cups.map(c=>.24+4.8*Math.hypot(c.R,c.R,c.H+c.base))):0;
   // 세분화 예정일 때 가장 작은 간격을 미리 적용한다.
   const hasFine=s.fine.n||s.uniformFine;
   const dtFor=d=>stepMicros({d,maxSpeed:s.maxSpeed,g:s.g,pour:s.pour,rate:s.rate},wall,budget)/1e6;

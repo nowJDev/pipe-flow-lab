@@ -44,13 +44,16 @@ void main(){
   float k=1./(a*a)-a,t=dot(axis.xy,uv);
   float A=a+k*axis.z*axis.z,B=k*t*axis.z,C=a*dot(uv,uv)+k*t*t-1.;
   float q=B*B-A*C;
-  if(axis.w<0.&&dot(p,p)>.54)discard;
   if(q<0.&&pass!=3)discard;
   float span=pointRadius*sqrt(max(q,0.))/A;
   float center=z+pointRadius*B/A;
   float f=max(nearClip,center-span);
   gl_FragDepth=(farClip-nearClip*farClip/f)/(farClip-nearClip);
-  if(pass==2){gl_FragColor=vec4(tint.rgb,.5+.5*amplitude);return;}
+  if(pass==2){
+    // 알파 0은 수면과 섞지 않는 방울이다. RG에 구면의 법선 성분을 둔다.
+    gl_FragColor=axis.w<0.?vec4(uv*.5+.5,0.,0.):vec4(tint.rgb,.5+.5*amplitude);
+    return;
+  }
   if(pass==1){
     float wall=nearClip*farClip/(farClip-texture2D(depthMap,gl_FragCoord.xy*pixel).x*(farClip-nearClip));
     float ray=length(vec3((gl_FragCoord.xy*pixel*2.-1.)*projectionScale,1.));
@@ -131,7 +134,10 @@ export function createSurface(renderer,fail){
           contraction=section.contraction;
           e=principal?principalJet(section.offsets,s.d):ellipsoid([0,0,0],s.d);
         }else if(type===1&&y>lip)e=ellipsoid([0,0,0],s.d);
-        if(type===3)e.stretch=-1;
+        if(type===3){
+          e.stretch=-1;
+          geo.attributes.sizeRatio.setX(count,Math.cbrt(3/(4*Math.PI))/.84);
+        }
         if(events.length&&type===2)for(const [cupId,c] of s.cups.entries()){
           if(c.a||c.rx||c.ry||!['glass','tall'].includes(c.type))continue;
           const p=local(c,x,y,z);

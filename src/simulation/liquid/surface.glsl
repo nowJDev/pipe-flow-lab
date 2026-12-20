@@ -28,6 +28,7 @@ void main(){
   float z=data.x;
   if(stage>=0){
     if(raw>=farClip-.1||raw>=zAt(depthMap,coord)){gl_FragColor=vec4(0.);return;}
+    if(texture2D(regions,coord).a==0.){gl_FragColor=vec4(data,0.,1.);return;}
     vec2 dir=(stage%2==0?vec2(pixel.x,0.):vec2(0.,pixel.y));
     float sigma=clamp(.5*radius*factor/raw,1.,3.);
     vec2 sum=data;
@@ -36,7 +37,8 @@ void main(){
       for(int j=1;j<=6;j++){
         if(float(j)>ceil(2.*sigma))break;
         vec2 p=coord+dir*float(signIndex*j);
-        if(any(notEqual(texture2D(regions,p).rgb,texture2D(regions,coord).rgb)))break;
+        vec4 adjacent=texture2D(regions,p);
+        if(adjacent.a==0.||any(notEqual(adjacent.rgb,texture2D(regions,coord).rgb)))break;
         if(transmission<1.&&(texture2D(glassDepth,p).x<1.)!=(texture2D(glassDepth,coord).x<1.))break;
         float other=zAt(front,p);
         float delta=(other-raw)*.84/radius;
@@ -53,6 +55,11 @@ void main(){
   if(z>0.&&raw<zAt(depthMap,coord)&&raw<farClip-.1){
     vec2 grad=vec2(slope(vec2(pixel.x,0.),z),slope(vec2(0.,pixel.y),z));
     vec3 n=normalize(vec3(grad*factor/(2.*z),1.));
+    vec4 region=texture2D(regions,coord);
+    if(region.a==0.){
+      vec2 xy=region.rg*2.-1.;
+      n=vec3(xy,sqrt(max(0.,1.-dot(xy,xy))));
+    }
     vec2 q=coord-n.xy*.016;
     bool inside=min(q.x,q.y)>0.&&max(q.x,q.y)<1.;
     float behind=inside?zAt(depthMap,q):0.;

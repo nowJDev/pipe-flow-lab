@@ -180,7 +180,7 @@ export function agreeFlights(cpu,gpu){
 }
 export async function evaluatePlans(s,{device,signal,gpuBatch}={}){
   if(signal?.aborted)return {reason:'cancelled'};
-  const input={cups:s.cups,time:s.time,d:s.d,unit:s.unit,inv:s.inv};
+  const input={cups:s.cups,targets:s.targets,time:s.time,d:s.d,unit:s.unit,inv:s.inv};
   path(input,0,true);
   if(!input.action)return {reason:'no-route'};
   const plans=[input.action],source=s.cups[0],target=s.cups[1];

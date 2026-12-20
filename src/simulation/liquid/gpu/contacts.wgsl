@@ -68,7 +68,7 @@ fn guideFriction(p:vec3f,v:vec3f)->vec3f{
   if(d==0.||d>top||d<abs(top-1.4*cfg.fluid.y)){return v;}
   let k=select(0.,slope,q.y>stem);
   let n=vec3f(-q.x/d,k,-q.z/d);
-  return v-(1.-exp(-interval()/.012))*(v-n*dot(v,n)/(1.+k*k));
+  return v-(1.-exp(-interval()/.03))*(v-n*dot(v,n)/(1.+k*k));
 }
 fn projected(input:Point)->Point{
   var a=input;
@@ -532,7 +532,7 @@ fn parallelRows(@builtin(local_invocation_index) id:u32,@builtin(workgroup_id) g
 var<workgroup> vectors:array<vec4f,128>;
 var<workgroup> squares:array<f32,128>;
 var<workgroup> rowPeak:atomic<u32>;
-fn parallelVisit(i:u32,id:u32,correction:bool){
+fn parallelVisit(i:u32,id:u32,correction:bool,warm:bool){
   let lane=id%8u;
   let run=i<particleCount()&&!settled();
   var sum=vec4f(0.);
@@ -582,19 +582,35 @@ fn parallelVisit(i:u32,id:u32,correction:bool){
       if(correction){atomicMax(&rowPeak,storeCorrection(i,sum.xyz));}
       else{
         let pressure=-max(0.,sum.w-1.)/(diag+dot(sum.xyz,sum.xyz)+.03);
-        atomicMax(&rowPeak,storeDensity(i,vec2f(pressure,sum.w)));
+        let excess=storeDensity(i,vec2f(pressure,sum.w));
+        if(!warm){atomicMax(&rowPeak,excess);}
       }
     }else if(correction){dst[i]=src[i];}
   }
+  if(warm){return;}
   // 마지막 불완전한 입자 행도 동기화한다. 그룹마다 전역 원자 갱신은 한 번이다.
   workgroupBarrier();
   if(id==0u){atomicMax(&stats[select(36u,35u,correction)],atomicLoad(&rowPeak));}
 }
 @compute @workgroup_size(128)
 fn parallelDensity(@builtin(global_invocation_id) tid:vec3u,@builtin(local_invocation_index) id:u32){
-  parallelVisit(tid.x/8u,id,false);
+  parallelVisit(tid.x/8u,id,false,false);
 }
 @compute @workgroup_size(128)
 fn parallelCorrect(@builtin(global_invocation_id) tid:vec3u,@builtin(local_invocation_index) id:u32){
-  parallelVisit(tid.x/8u,id,true);
+  parallelVisit(tid.x/8u,id,true,false);
+}
+@compute @workgroup_size(128)
+fn parallelWarmDensity(@builtin(global_invocation_id) tid:vec3u,@builtin(local_invocation_index) id:u32){
+  parallelVisit(tid.x/8u,id,false,true);
+}
+@compute @workgroup_size(64)
+fn warmDensity(@builtin(global_invocation_id) tid:vec3u){
+  let i=tid.x;
+  if(i<particleCount()){storeDensity(i,visit(i,0u).xy);}
+}
+@compute @workgroup_size(64)
+fn warmCorrect(@builtin(global_invocation_id) tid:vec3u){
+  let i=tid.x;
+  if(i<particleCount()){storeCorrection(i,visit(i,1u).xyz);}
 }

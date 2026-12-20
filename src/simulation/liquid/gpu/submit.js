@@ -6,7 +6,7 @@ import {disk} from '../emitter.js';
 import {timedPBF} from '../particles.js';
 import {verifyCommit,auditSegments,commitRow,decodeBatch,inletState,sameBatch} from './batch.js';
 
-export function stepPlan(list,reuse,max,adaptive,linked=true){
+export function stepPlan(list,reuse,max,adaptive,linked=true,minimum=0){
   const stages=['selectDt','predict'];
   for(let j=0;j<=max;j++){
     if(!j||!reuse){
@@ -18,14 +18,20 @@ export function stepPlan(list,reuse,max,adaptive,linked=true){
         stages.push('markList');
       }
     }
-    stages.push('density');
-    if(adaptive)stages.push('decide');
-    stages.push(j<max?'correct':'velocity');
+    // 최소 반복 전에도 위치와 밀도는 계산한다. 아직 종료할 수 없는 전역 축약만 생략한다.
+    stages.push(j<minimum?'warmDensity':'density');
+    if(adaptive&&j>=minimum)stages.push('decide');
+    stages.push(j<minimum-1?'warmCorrect':j<max?'correct':'velocity');
   }
   stages.push('finish');
   return stages;
 }
 
+// 노즐이 막히면 최소 보정 횟수가 1로 낮아질 수 있다. 이동 벽은 항상 2회다.
+export function requiredPasses(s,linked,moving){
+  if(!s.specialBatch||s.adaptive===false||!linked)return 0;
+  return moving?2:1;
+}
 export function supportsParallelRows(s){
   if(s.parallelPBF===false||!timedPBF(s))return false;
   return s.d===.004&&!s.cups.some(c=>c.shape)||
@@ -45,6 +51,7 @@ export function rowDispatch(s,size,linked,pipelines){
 export function parallelStage(name,groups){
   if(groups){
     if(name==='candidates')return ['parallelRows',groups];
+    if(name==='warmDensity')return ['parallelWarmDensity',Math.ceil(groups/4)];
     if(name==='density')return ['parallelDensity',Math.ceil(groups/4)];
     if(name==='correct')return ['parallelCorrect',Math.ceil(groups/4)];
   }
@@ -73,17 +80,17 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
   const indirect=s.indirect?buffer(12,GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_DST):null;
   const controls=new Uint32Array(128+2*spots.length);
   const plans=new Map();
-  function commands(list,reuse,max,adaptive,linked){
-    const key=[list,reuse,max,adaptive,linked].join('/');
+  function commands(list,reuse,max,adaptive,linked,minimum){
+    const key=[list,reuse,max,adaptive,linked,minimum].join('/');
     if(!plans.has(key)){
-      const stages=stepPlan(list,reuse,max,adaptive,linked);
+      const stages=stepPlan(list,reuse,max,adaptive,linked,minimum);
       stages.push('certify');
       if(s.stableCells&&!linked){
         for(let j=stages.length-1;j>=0;j--)if(stages[j]==='scatter')stages.splice(j+1,0,'sortCells');
       }
       plans.set(key,stages.map(name=>({
         name,pipeline:pipelines[name],reverse:name==='selectDt',
-        flip:['predict','correct','velocity','finish'].includes(name),
+        flip:['predict','correct','warmCorrect','velocity','finish'].includes(name),
         count:name==='sortCells'?Math.ceil(s.capacity*2/64):name==='clearGrid'?Math.ceil((s.capacity*2+1)/256):
           ['selectDt','scan','markList','decide','certify'].includes(name)?1:0,
       })));
@@ -147,6 +154,8 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     const linked=reuse&&!s.stableCells&&s.linkedGrid!==false;
     const max=key.extend||4;
     const rowsPerPass=rowDispatch(s,size,linked&&!motion,pipelines);
+    const minimum=requiredPasses(s,linked,!!motion);
+    control[99]=minimum;
     const sparse=linked&&!motion&&!rowsPerPass&&s.reuseSteps!==false&&s.adaptive!==false&&
       s.partialRows===true;
     control[92]=Number(sparse);
@@ -165,7 +174,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     }else q.writeBuffer(uniform,0,uniforms(0,true));
     if(activeBytes)enc.copyBufferToBuffer(points[initial],0,shadow,0,activeBytes);
     const width=Math.ceil(Math.min(s.capacity,s.n+8*size)/64);
-    const stages=commands(s.useList!==false,reuse,max,s.adaptive!==false,linked);
+    const stages=commands(s.useList!==false,reuse,max,s.adaptive!==false,linked,minimum);
     for(let k=0;k<size;k++){
       if(motion)enc.copyBufferToBuffer(motionUniform,k*288,uniform,0,288);
       if(sparse)enc.clearBuffer(stats,640*4,(special?464:400)*4);

@@ -110,11 +110,12 @@ export function createLiquid(panel,publish){
   const send=(type,data={},transfer=[])=>worker?.postMessage({type,jobId,seq:++seq,sentAtMs:stamp(),...data},transfer);
   let comparing=false,qualityNote='';
   const run=()=>send('run',{visible,playing:playing&&!comparing&&!pending&&!offer,speed:+$('speed').value});
+  const manual=[0,0];
   function move(i,c){
-    if(pending||offer)return;
+    if(!worker||pending||offer)return;
     targets[i]=target(c);
     pose();
-    send('control',{id:i,pose:targets[i]});lastMove=seq;
+    send('control',{id:i,pose:targets[i]});manual[i]=lastMove=seq;
   }
   function inlet(){
     return {nozzleZ:+$('depth').value/1000,nozzle:+$('nozzle').value/1000,height:+$('height').value/1000,rate:+$('rate').value,pour};
@@ -209,7 +210,14 @@ export function createLiquid(panel,publish){
       types[0]!=='funnel'&&s.shortfall>s.unit?'초기량 중 '+s.shortfall.toFixed(2)+' mL 초과':'',
       s.active!=null?'자동 이동 중 · '+s.time.toFixed(2)+' s':'',s.reviewNote].filter(Boolean).join(' · ');
     if(!s.multi&&s.lastSeq>=lastInlet)pour=s.pour;
+    // 충돌로 목표가 바뀐 경우에도 마지막 수동 명령이 정지한 뒤 해당 컵만 한 번 동기화한다.
+    for(let i=0;i<manual.length;i++)if(manual[i]&&s.lastSeq>=manual[i]&&!s.moving[i]){
+      manual[i]=0;
+      targets[i]=structuredClone(s.cups[i]);
+      if(i===selected)pose();
+    }
     if((s.active!=null||latest?.active!=null)&&s.lastSeq>=lastMove){targets=structuredClone(s.cups);pose();}
+    $('play').disabled=false;
     if(lastAction>s.lastSeq){
       $('transfer').disabled=$('back').disabled=$('pour').disabled=true;
       $('empty').textContent='동작 중지';
@@ -334,7 +342,7 @@ export function createLiquid(panel,publish){
     if(special&&spec.full)sessionTrials.delete(cacheKey);
 
     // 새 모드의 메모리 할당이 성공할 때까지 이전 작업과 화면을 유지한다.
-    if((!reset&&(timed||decision.temporary)||selection)&&worker){
+    if((!reset&&(timed||decision.temporary)||selection)&&jobId){
       const revision=selectionRevision;
       const requested=applied;
       applied=prev;
@@ -342,7 +350,8 @@ export function createLiquid(panel,publish){
       try{candidate=pending=openWorker(resident,mixed);}
       catch(error){cancelSelection();$('constraint').textContent=error.message;return false;}
       lockSelection(true);run();
-      $('status').textContent='새 계산 장치 준비 중';$('perf').textContent='';
+      if(worker)$('status').textContent='새 계산 장치 준비 중';
+      $('perf').textContent='';
       $('pour').disabled=true;
       const fail=reason=>{
         if(pending!==candidate)return;
@@ -386,6 +395,7 @@ export function createLiquid(panel,publish){
     frames=fps=0;lastFrame=performance.now();
     positionInlet(spec);
     lastAction=lastInlet=lastMove=0;
+    manual.fill(0);
     targets=spec.cups;select(selected);
     refreshMesh();jobId++;firstPour=firstVisible=null;queuedCup=null;pour=false;button();
     $('note').textContent=$('detail').textContent='';
@@ -417,16 +427,22 @@ export function createLiquid(panel,publish){
     }
     evidence(assess({channel:'liquid',jobId,initializing:true}));
     view.updates(spec);
-    worker=candidate||openWorker(resident,mixed);
-    const current=worker;
+    let current=null;
     function stopWithError(reason,step){
       if(current!==worker)return;
+      worker?.terminate();worker=null;latest=null;
+      meshTask?.terminate();meshTask=null;
       sessionTrials.delete(cacheKey);
       evidence(assess({channel:'liquid',jobId,error:reason}));
       publish({channel:'liquid',kind:'error',jobId,error:reason,step});
       $('status').textContent='정지 · '+reason;
+      $('note').textContent='초기화하거나 새 실험을 적용해 다시 시작하세요.';
+      $('empty').textContent='비우기';
+      for(const id of ['play','pour','transfer','back','empty','drain','move','home','angle','rx','ry'])$(id).disabled=true;
       playing=false;queuedCup=null;pour=false;resetHistory();button();
     }
+    try{current=worker=candidate||openWorker(resident,mixed);}
+    catch(error){stopWithError(error.message);return;}
     worker.onerror=e=>stopWithError(e.message,latest?.step);
     worker.onmessage=({data:s})=>{
       if(worker!==current||s.jobId!==jobId||(s.epoch??0)<(latest?.epoch??0))return;
@@ -437,7 +453,7 @@ export function createLiquid(panel,publish){
       if(s.type==='error')return stopWithError(s.reason,s.step);
       if(s.type!=='sample'||s.step<latest?.step)return;
       if(!validSample(s,mixed)){
-        stopWithError('액체 표본 크기 오류',s.step);run();return;
+        stopWithError('액체 표본 크기 오류',s.step);return;
       }
       if(canCache&&!latest&&deviceTrial){
         if(special){
@@ -468,7 +484,10 @@ export function createLiquid(panel,publish){
       latest=s;
       if(!playing&&$('display').value.startsWith('mesh'))refreshMesh();
     };
-    if(!candidate)send('init',{spec});
+    if(!candidate){
+      try{send('init',{spec});}
+      catch(error){stopWithError(error.message);return;}
+    }
     view.render();run();
   }
   $('cup').onchange=()=>select(+$('cup').value);
@@ -602,5 +621,5 @@ export function createLiquid(panel,publish){
   $('mode').onchange=$('model').onchange=configure;configure();
   start();
   return {sync(on=true){resetHistory();visible=on&&!document.hidden&&!panel.hidden;view.show(visible);run();},
-    dispose(){pending?.terminate();meshTask?.terminate();cancelComparison();closeGallery();worker.terminate();view.dispose();}};
+    dispose(){pending?.terminate();meshTask?.terminate();cancelComparison();closeGallery();worker?.terminate();view.dispose();}};
 }

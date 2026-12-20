@@ -62,7 +62,8 @@ try{
     ].map((v,binding)=>({...v,binding,visibility:GPUShaderStage.COMPUTE}))});
     const pl=device.createPipelineLayout({bindGroupLayouts:[layout]});
     const kernels={};
-    for(const entryPoint of ['countCells','candidates','density','correct','parallelRows','parallelDensity','parallelCorrect'])
+    for(const entryPoint of ['countCells','candidates','density','correct','parallelRows','parallelDensity','parallelCorrect',
+      'warmDensity','warmCorrect','parallelWarmDensity'])
       kernels[entryPoint]=await device.createComputePipelineAsync({layout:pl,compute:{module,entryPoint}});
     const compare=[];
     for(const n of [1280,2048,2049,6400,19200,98]){
@@ -73,7 +74,8 @@ try{
         xyz[16*i+2]=(Math.floor(i/16)%16)*d*.97;
       }
       const results=[];
-      for(const parallel of [false,true]){
+      // 필수 보정에서는 최대값 축약만 생략하므로 동일한 물리 출력이 나와야 한다.
+      for(const [parallel,warm] of [[false,false],[true,false],[false,true],[true,true]]){
         const buf=size=>make(size,U.STORAGE|U.COPY_SRC|U.COPY_DST);
         const buffers=[buf(64*n),buf(64*n),buf((2*n+1)*4),buf(102*n*4),buf(8*n),buf(512),config];
         const controls=new Uint32Array(128);
@@ -93,8 +95,8 @@ try{
         dispatch('countCells',64);
         dispatch(parallel?'parallelRows':'candidates',parallel?4:64);
         if(!busy){
-          dispatch(parallel?'parallelDensity':'density',parallel?16:64);
-          dispatch(parallel?'parallelCorrect':'correct',parallel?16:64);
+          dispatch(warm?(parallel?'parallelWarmDensity':'warmDensity'):(parallel?'parallelDensity':'density'),parallel?16:64);
+          dispatch(parallel?'parallelCorrect':warm?'warmCorrect':'correct',parallel?16:64);
         }
         pass.end();
         encoder.copyBufferToBuffer(buffers[5],0,output,0,512);
@@ -106,12 +108,17 @@ try{
         output.unmap();output.destroy();ports.destroy();
         buffers.slice(0,6).forEach(buffer=>buffer.destroy());
       }
-      const [a,b]=results;
+      const [a,b,...warm]=results;
       let position=0,density=0;
       for(let k=128;k<a.values.length;k+=16){
-        for(let j=k;j<k+3;j++)position=Math.max(position,Math.abs(a.values[j]-b.values[j]));
-        density=Math.max(density,Math.abs(a.values[k+3]-b.values[k+3]));
+        for(const row of [b,...warm]){
+          for(let j=k;j<k+3;j++)position=Math.max(position,Math.abs(a.values[j]-row.values[j]));
+          density=Math.max(density,Math.abs(a.values[k+3]-row.values[k+3]));
+        }
       }
+      if(warm.some(r=>r.flag!==a.flag||r.values[36]!==0)||warm[0].values[35]!==0||
+          Math.abs(warm[1].values[35]-b.values[35])>1e-5)
+        throw Error('필수 보정의 오류 플래그 또는 축약 결과 불일치');
       compare.push({n,position,density,flags:[a.flag,b.flag],peak:a.values[36],shift:a.values[35],
         diff:Math.max(...[35,36].map(k=>Math.abs(a.values[k]-b.values[k])))});
     }

@@ -14,7 +14,7 @@ const {values:v}=parseArgs({options:{
 const versions=Object.entries({base:v.base,candidate:v.candidate}).filter(([,value])=>value);
 const runs=Number(v.runs),limit=Number(v['limit-ms']),filter=new RegExp(v.pairs),subset=pairs.filter(pair=>filter.test(pair));
 if(v.supply6&&v.sequence||!versions.length||!subset.length||!Number.isInteger(runs)||runs<1||!Number.isFinite(limit)||limit<=0||
-  v.follow&&(!v.supply6||limit<6000)||!['auto','serial','local','parallel'].includes(v.kernel)||
+  v.follow&&(!v.supply6&&!v.sequence||limit<6000)||!['auto','serial','local','parallel'].includes(v.kernel)||
   !['auto','cpu','resident'].includes(v.device)||v.out&&!v.out.endsWith('.jsonl'))throw Error(
   '예시 명령은 node scripts/check-cup-speed.mjs --base=../base --candidate=dist --out=../speed.jsonl 입니다.');
 const {chromium}=createRequire(import.meta.url)('playwright-core');
@@ -54,7 +54,8 @@ function observe(kernel){
         const x={received,approved:s.approvedAtMs||received,applied:s.appliedAtMs,time:s.time,
           created:s.supply?.createdMl??s.created*s.unit,initial:s.initial*s.unit,
           n:s.n,totals:s.totals,supply:s.supply,active:s.active,ms:s.ms,dt:s.dt,batchCap:s.batchCap,
-          jobId:s.jobId,backend:s.backend,mode:s.mode,reason:s.reason,mm:s.d*1000,capacity:s.capacity,
+          jobId:s.jobId,backend:s.backend,resident:s.resident,compression:s.step?s.compression??null:0,
+          mode:s.mode,reason:s.reason,mm:s.d*1000,capacity:s.capacity,
           block:s.block,pour:s.pour,obstacle:s.obstacle,types:s.cups.map(c=>c.type).join('/'),
           specialBatch:s.specialBatch,attempts:s.attempts,setup:s.setup,probe,
           seq:s.lastSeq,step:s.step,pose:['x','y','z','rx','ry','a'].map(k=>s.cups[0][k]??0),stats:s.mixedStats??s.resolution??null};
@@ -127,7 +128,7 @@ async function supply(page,ms=3000){
     const observedMs=follow?Math.min(follow,wall()-begin):duration;
     if(el('pour').getAttribute('aria-pressed')==='true')el('pour').click();
     return {begin,observedMs};
-  },{duration:ms,follow:v.follow?limit:0});
+  },{duration:ms,follow:v.follow&&v.supply6?limit:0});
   await page.waitForFunction(t=>window.fault||last.received>t&&!last.pour,begin+ms);
   const {samples,frames}=await page.evaluate(()=>{
     if(window.fault)throw Error(fault);
@@ -168,7 +169,8 @@ async function sequence(target){
     for(const pair of ['glass/beaker','glass/honeycomb','glass/beaker']){
       const config=await select(page,pair);
       const fill=await supply(page);
-      const move=await transfer(page,6000);
+      // 연장 시험에서도 3초 급수와 따르기 6초 시점은 유지하고 복귀까지 관찰한다.
+      const move=await transfer(page,v.follow?limit:6000);
       // 연속 조작은 급수 중지 직후 공중에서 A로 낙하 중인 잔량까지 따로 표시한다.
       const availableMl=move.startMl+(move.startAir||0);
       results.push({pair,config,supply:fill,transfer:move,availableMl,
@@ -265,7 +267,7 @@ try{
       const order=(index+run)%2===0?[...targets].reverse():targets;
       for(const target of order){
         const env={platform:process.platform,chrome:browser.version(),viewport,device:v.device,limit,kernel:v.kernel};
-        const key=['cup-speed-4',runs,v.follow?'follow':v.supply6?'6s':'3s',env.platform,env.chrome,v.device,v.kernel,limit,target.name,target.asset,pair,run].join('|');
+        const key=['cup-speed-5',runs,v.follow?'follow':v.supply6?'6s':'3s',env.platform,env.chrome,v.device,v.kernel,limit,target.name,target.asset,pair,run].join('|');
         keys.push(key);
         if(!records.has(key)){
           const interruptions=[];

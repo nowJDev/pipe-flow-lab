@@ -5,6 +5,7 @@ import {spacingPlan} from './gallery.js';
 import {homes} from './controls.js';
 import {levels,resolveMode} from './backend.js';
 import {displayStats} from './validation.js';
+export const compressionOK=x=>Number.isFinite(x)&&x>=0&&x<=.02;
 export function qualify({mm,time,created,initial,n,drained,block,unsent=0,mode='legacy',capacity=levels.get(mm)}){
   const unit=mm**3/1000,ml=created*unit;
   const room=(capacity-initial)*unit;
@@ -62,7 +63,8 @@ export function validateSupply(trace){
     const rem=Math.round(a.remainder*1e9),requested=Math.round(a.requestedMl*1e9);
     if(requested!==us*50000||rem<0||rem>=unitPL||requested!==a.created*unitPL+rem)errors.add('급수 수지');
     if(a.block||(a.unsent??0)!==0)errors.add(a.block||'미공급');
-    if(a.flags!==0||!Number.isFinite(a.compression))errors.add('물리 계산 오류');
+    if(a.flags!==0)errors.add('물리 계산 오류');
+    if(!compressionOK(a.compression))errors.add('압축 허용 범위 초과');
     if(['audit6','sweep'].includes(kind)&&a.auditedSteps!==a.step-start.step)errors.add('관통 검사 스텝 누락');
     if(a.leaks>0||['audit','audit6','sweep'].includes(kind)&&a.leaks!==0)errors.add(a.leaks>0?'고체 관통':'미측정 관통');
     if(a.created>0)firstMs??=a.approvedAtMs-start.appliedAtMs;

@@ -11,12 +11,17 @@ import {minHeight,world,local,radius} from './vessels.js';
 const rimLead={boot:.055,horn:.07,banana:.018,ring:.042,maze:.029,twin:.038,
   honeycomb:.045,skull:.04,duck:.02};
 
-function outletPath(a,b,h,tx,tz,send,guide){
+function outletPath(a,b,h,tx,tz,send,guide,particles){
   const high={...a,y:h,a:0,rx:0,ry:0};
   if(a.type==='spiral'){
     // 수조의 왼쪽 통로로 모은 뒤 반대편 목을 수직으로 세워 배출한다.
     const over={...high,x:tx+send[0].center[0]/1000,z:tz};
-    return {points:[high,over,{...over,a:-Math.PI}],duration:1.78};
+    // 한쪽으로 평평한 관 입구에도 아래쪽 나선 방향으로 중력 성분을 남긴다.
+    // 넓게 분산된 특수 입구는 수직 낙하를 유지한다. 배수형은 복귀 우회 시간도 확보한다.
+    const roll=!b.shape||openings(b)[0].radius<=10;
+    const extended=roll||guide?.top>=.14;
+    return {points:[high,over,{...over,a:-Math.PI,rx:roll ? .12 : 0}],
+      duration:extended&&b.type!=='bottle' ? 1.98 : 1.78};
   }
   // 출구가 한쪽뿐인 컵은 상대 컵이 있는 방향과 무관하게 막힌 쪽을 들어 올린다.
   const sign=['boot','horn','dumbbell'].includes(a.type)?-1:1;
@@ -33,7 +38,9 @@ function outletPath(a,b,h,tx,tz,send,guide){
   };
   const side=landing(1.57);
   const ready={...side,a:0,x:Math.max(-.27-a.bounds[0],Math.min(side.x,.27-a.bounds[3]))};
-  const points=[high,ready,side,landing(a.type==='duck'?2.54:2.06)];
+  // 용의 목은 26 mm 높아지며 14 mm 뒤로 굽는다. 그 구간까지 내리막이 되는 각도에서 배출한다.
+  const tilt=a.type==='dragon'?Math.PI/2+Math.atan2(14,26)+.22:a.type==='duck'?2.54:2.06;
+  const points=[high,ready,side,landing(tilt)];
   // 주둥이가 아래를 향하면 고정한다. 입구가 위에 있는 컵만 뒤집는다.
   if(a.type==='wateringCan'){
     // 분사판의 위아래에 고이는 물을 빼도록 수평 전후로 가볍게 흔든다.
@@ -42,13 +49,24 @@ function outletPath(a,b,h,tx,tz,send,guide){
     points.splice(2,2,...[1.57,1.88,1.38,1.82,1.32,1.7,1.45].map(a=>({...pivot,a})));
     return {points,duration:.55,speed:.68};
   }
+  if(a.type==='teapot'){
+    // 수평에서 주둥이가 아래를 향한다. 주둥이 속 잔량이 빠지기 전 본체를 되돌리지 않는다.
+    points.splice(2,2,...[1.57,1.9,1.4,1.72,1.52].map(a=>({...side,a})));
+    return {points,duration:.75,speed:.78};
+  }
+  // 극소량은 뒤따르는 물의 힘이 작아 굽은 목을 한 차례 더 기울여 배출한다.
+  if(a.type==='dragon'&&particles<8)points.push(landing(2.6),landing(tilt));
   if(spout)return {points,duration:.8};
   points.push(landing(2.64),landing(Math.PI));
-  return {points};
+  // 긴 곡면과 여러 격실은 미세 입자용 집수부 위에서 회전할 때 옆으로 튀는 속도를 줄인다.
+  const slow=guide?.top>=.14&&(a.type==='horn'||a.type==='maze');
+  return {points,speed:slow ? .9 : 1};
 }
 
 export function path(s,from,to){
-  const a=s.cups[from], b=s.cups[1-from],sign=from?-1:1;
+  const a=s.cups[from],b=s.cups[1-from];
+  // 페트병 목에 따를 때 머그컵의 손잡이 쪽으로 물이 타고 내려가지 않게 반대편 입술을 쓴다.
+  const sign=from&&!(to&&a.type==='mug'&&b.type==='bottle')?-1:1;
   const special=a.shape||b.shape;
   const invert=to&&a.type==='bottle'&&!special;
   let h=invert?b.y+b.H+a.H+a.R+.054:
@@ -76,44 +94,61 @@ export function path(s,from,to){
       ...a,x:b.x-sign*((a.H+.025)*Math.sin(angle)+.018),z,y:h,a:sign*angle,
     }))];
   }
-  if(to&&special){
+  // 좁은 목과 손잡이 쪽은 일반 컵끼리도 받침 깔때기를 사용한다.
+  const rim=b.profile?.at(-1)[1]??b.R;
+  const narrow=rim<.02;
+  const collect=narrow||a.type==='mug'||b.type==='mug'||a.type==='bottle';
+  if(to&&(special||collect)){
     const receive=b.shape?model(b.type).ports.find(p=>p.to==='outside'):null;
     const send=a.shape?model(a.type).ports.filter(p=>p.to==='outside'):null;
     if(b.shape&&!receive||a.shape&&!send?.length){s.block='닫힌 용기 · 내부 이동만 가능';return;}
     const [tx,ty,tz]=receive?world(b,...receive.center.map(v=>v*.001)):[b.x,b.y+b.H,b.z];
     const target=s.targets?.[1-from];
     const stationary=!target||['x','y','z','a','rx','ry'].every(k=>(target[k]||0)===(b[k]||0));
-    guide=stationary?pourGuide(a,b,tx,ty,tz):null;
-    if(guide)h=Math.max(h,guide.y+guide.height+Math.hypot(a.H,a.R)+.008);
+    guide=stationary?pourGuide(a,b,tx,ty,tz,ml,s.d):null;
+    if(guide)h=Math.max(h,guide.y+guide.height+Math.hypot(a.H,a.type==='mug'?.075:a.R)+.008);
+    if(!special&&guide){
+      h=Math.max(h,b.y+b.H+a.H+outer(a)+outer(b)+.008);
+    }
     if(send){
       s.pour=false;
-      s.action={from,start:s.time,home:{...a},guide,...outletPath(a,b,h,tx,tz,send,guide)};
+      s.action={from,start:s.time,home:{...a},guide,...outletPath(a,b,h,tx,tz,send,guide,s.inv?.counts?.[from+1])};
       return;
     }
     // 90° 이후 입술이 뒤로 물러나는 만큼 이동하고 낙차에 따른 수평 여유를 둔다.
-    const point=[sign*a.R,a.H,0];
+    const point=[sign*a.profile.at(-1)[1],a.H,0];
+    const head=ml*1e-6/(Math.PI*a.R*a.R);
     const landing=angle=>{
       const [u,v,w]=world({...a,x:0,y:0,z:0,a:sign*angle},...point);
-      const speed=Math.sqrt(2*9.81*Math.max(.005,a.R*.25));
+      const speed=Math.sqrt(2*9.81*Math.max(.005,a.R*.25,Math.min(.022,head)));
       const time=Math.sqrt(2*Math.max(0,h+v-(guide?guide.y+guide.height:b.y+b.H))/9.81);
       const drift=Math.min(.075,speed*time*Math.sin(angle));
       return {...a,x:tx-u-sign*drift,y:h,z:tz-w,a:sign*angle};
     };
     follow=[landing(1.57),landing(2.06),landing(2.2)];
-    if(a.type==='bottle')follow.push(landing(2.6),landing(Math.PI));
+    // 바닥에 한 층의 입자가 모일 때는 수평이 되기 전부터 입술을 따라 이동한다.
+    if(a.type==='mug'&&!special&&head>=s.d/2&&head<s.d)follow.unshift(landing(1.15));
+    if(a.type==='bottle'||a.type==='mug')follow.push(landing(2.6),landing(Math.PI));
     x=follow[0].x;z=follow[0].z;
   }
   const align={...a,x,z,y:h,a:0};
-  if(to&&!special&&a.type==='square'){
+  if(to&&!special&&!guide&&a.type==='square'){
     // 수평 변을 따라 두 줄로 갈라지는 물을 한 모서리에 모은다.
     align.ry=sign*Math.PI/4;
     follow=[{...align,a:sign*2.03}];
   }
   // 자동 경로에서는 급수를 끄고 노즐을 작업 영역에서 치운다.
   s.pour=false;
-  s.action={from,guide,start:s.time,home:to?{...a}:null,points:[
+  const speed=guide&&narrow ? Math.max(.72,1-ml/250) : 1;
+  s.action={from,guide,speed,start:s.time,home:to?{...a}:null,points:[
     {...a,y:h,a:0},align,...(follow||[{...a,x,z,y:h,a:sign*(to?2.03:2.75)}])
   ]};
+}
+function outer(c){
+  if(c.type==='mug')return .075;
+  if(c.type==='square')return .047;
+  if(c.type==='beaker')return .045;
+  return c.R+.002;
 }
 function overlaps(a,b){
   if(a.shape||b.shape||a.rx||a.ry||b.rx||b.ry){
@@ -121,8 +156,7 @@ function overlaps(a,b){
     return ['x','y','z'].every((k,i)=>a[k]+A[i]<b[k]+B[i+3]+.001&&b[k]+B[i]<a[k]+A[i+3]+.001);
   }
   // 축 선분을 등분한 바깥 구로 근접을 보수적으로 제한한다.
-  const bound=c=>c.type==='mug'?.075:c.type==='square'?.047:c.type==='beaker'?.045:c.R+.002;
-  const r=(bound(a)+bound(b)+.002)**2;
+  const r=(outer(a)+outer(b)+.002)**2;
   for(let i=0;i<=6;i++){
     const [x,y,z]=world(a,0,i*a.H/6,0);
     const u=(x-b.x)*Math.sin(b.a)+(y-b.y)*Math.cos(b.a);
@@ -270,7 +304,7 @@ export function adjustRoute(current,proposal){
   return Math.hypot(...delta)>proposal.clearance?delta:null;
 }
 export function routeOptions(s,target){
-  const source=s.cups[0],input={cups:s.cups,time:s.time,d:s.d,unit:s.unit,inv:s.inv};
+  const source=s.cups[0],input={cups:s.cups,targets:s.targets,time:s.time,d:s.d,unit:s.unit,inv:s.inv};
   path(input,0,true);
   if(!input.action)return [];
   const center=[0,0,0];
