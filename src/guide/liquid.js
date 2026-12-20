@@ -50,7 +50,7 @@ function evidence(host,current){
   const canvas=el('canvas'),grid=el('div'),result=el('div'),status=el('p','검증 대기');
   let worker,serial=0,lastJob,chart;
   const modes=el('select');
-  for(const [key,name] of [['quick','용량과 급수'],['0','정지 수조 10초'],['1','첫 유출 1°/s'],['0.5','첫 유출 0.5°/s'],['df','DFSPH 정지 수조'],['wet','DFSPH 젖음 시험']])modes.add(new Option(name,key));
+  for(const [key,name] of [['quick','용량과 급수'],['equilibrium','준정적 원통과 대칭 액적'],['0','정지 수조 10초'],['rest-glass','정밀 PBF · 유리컵'],['rest-tall','정밀 PBF · 긴 유리컵'],['1','첫 유출 1°/s'],['0.5','첫 유출 0.5°/s'],['df','DFSPH 정지 수조'],['wet','DFSPH 젖음 시험']])modes.add(new Option(name,key));
   modes.setAttribute('aria-label','검증 조건');
   function stop(){
     serial++;worker?.terminate();worker=null;
@@ -73,6 +73,8 @@ function evidence(host,current){
   });
   host.append(el('h4','현재 실험 · 모의 시간별 부피 (mL)'),canvas,grid,el('h4','독립 CPU 기준 시험'),
     el('p','기본은 PBF 5 mm입니다. DFSPH 정지 수조는 5 mm, 무중력 젖음 시험은 1.25 mm로 0.1초 후 윤곽을 측정합니다. 느린 기울임은 수 분 이상 걸릴 수 있습니다.'),
+    el('p','정밀 PBF는 같은 원통에서 기본 계산 후 자유면 보정까지 적용해 중앙 수위, 최대 압축과 벽 밀도 편향을 비교합니다. 수 분이 걸릴 수 있습니다.'),
+    el('p','준정적 원통과 대칭 액적 시험은 원통의 수위와 첫 유출을 유한체적법으로 계산하고, 무중력에서 축대칭 접촉각과 구형 액적 압력을 확인합니다. 임의 형상의 실시간 이송은 별도 검증이 필요합니다.'),
     modes,start,button('검증 중단',()=>{stop();status.textContent='중단';}),status,result);
   const colors=['#228eae','#dd863c','#8b9fbc','#63ba91','#9185b1'];
   return {update({liquid:s}){

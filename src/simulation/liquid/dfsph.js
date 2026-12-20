@@ -65,7 +65,7 @@ export function stepDF(s,dt,project){
   save(s);
   project(s);
   let list=pairs(s);density(s,list);
-  if(s.sigma>0)capillary(s,list,dt);
+  if(s.sigma>0)(s.interfaceForce??capillary)(s,list,dt);
   viscosity(s,list,dt,s.material?s.material.mu/s.material.density:1e-6);
   for(let i=0;i<s.n;i++)s.v[i]-=s.g*dt;
   const volume=correct(s,list,dt,true);
