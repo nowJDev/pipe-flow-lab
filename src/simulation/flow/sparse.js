@@ -52,6 +52,7 @@ export function packLocal(g,child,config) {
   if(slots===g.size&&!block) return g;
   const n=g.size;
   const {links:dense}=planLinks(g,true,true);
+  const temporaryBytes=dense.byteLength+2*n;
   const delta=directions.map(([x,y,z])=>x+g.nx*(y+g.ny*z));
   const step=block?directions.map(([x,y,z])=>x+8*y+64*z):delta;
   const special=new Uint8Array(n);
@@ -105,7 +106,7 @@ export function packLocal(g,child,config) {
     }
   }
   return {...g,size:slots,active,hidden:undefined,
-    packed:{links,ends:[],loadData,map,tiles,block,logical:g,denseLinks:dense.byteLength,remaps:child?2:1}};
+    packed:{links,ends:[],loadData,map,tiles,block,temporaryBytes,logical:g,denseLinks:dense.byteLength,remaps:child?2:1}};
 }
 
 export function compressedBytes(g) {

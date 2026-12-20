@@ -87,7 +87,10 @@ export function outletResidual({grid:g,velocity:v,rho},nu) {
   for(let y=0;y<g.ny;y++) {
     const k=g.index(g.nx-1,y,0);
     const dx=v[3*k-3]-v[3*k-6];
-    peak=Math.max(peak,Math.abs((rho[k]-1)/3-nu*dx),nu*Math.abs(v[3*k+1]-v[3*k-2]));
+    const face=g.solver?.outletRule==='face';
+    const pressure=(face?.5*(rho[k]+rho[k-1]):rho[k])-1;
+    const gradient=face?2*dx-v[3*k-6]+v[3*k-9]:dx;
+    peak=Math.max(peak,Math.abs(pressure/3-nu*gradient),nu*Math.abs(v[3*k+1]-v[3*k-2]));
   }
   return peak;
 }

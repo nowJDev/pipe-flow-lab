@@ -33,3 +33,15 @@ test('병목 해상도를 바꿔도 외부 수조와 병의 물리 치수가 유
  assert.equal(s.cups[0].profile.at(-1)[1],.02);
  assert.ok(s.n>50000);
 });
+
+import * as gas from '../src/simulation/liquid/pockets.js';
+test('사이펀 액주 중단과 50 ms 배출 공백은 지속 시간에서 제외한다',()=>{
+ const log={};
+ for(let i=0;i<=5;i++)gas.siphonStatus(log,true,i*.05,i*.05);
+ assert.equal(log.siphonFlow,undefined);
+ for(let i=0;i<=7;i++)gas.siphonStatus(log,true,.3+i*.04,.3+i*.04);
+ assert.ok(log.siphonFlow>=.55);
+ log.lastEntry=.6;
+ gas.siphonStatus(log,false,.61,.58);assert.equal(log.siphonBreak,undefined);
+ gas.siphonStatus(log,false,.67,.58);assert.equal(log.siphonBreak,.67);
+});

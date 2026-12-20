@@ -4,7 +4,7 @@ import {massPlan} from './mass-balance.js';
 import {metrics,reduction} from './reduce.js';
 import {timed,NumericError} from './webgpu.js';
 
-export function d2Shader({wallRule,inletRule,accumulation,population}){
+export function d2Shader({wallRule,inletRule,outletRule,accumulation,population}){
   const shifted=population==='shifted';
   const conservative=wallRule==='conservative';
   const direction=i=>'vec2f('+dirs[i].join(',')+')';
@@ -114,7 +114,11 @@ fn outlet(@builtin(global_invocation_id) id:vec3u){
   let b=k+1u;
   let h=field[k];
   let dx=h.y-field[k-1u].y;
-  let hb=vec4f(1.+(1./p.omega-.5)*dx,h.y+dx,h.zw);
+  ${outletRule==='face'?`
+  let gradient=2.*dx-field[k-1u].y+field[k-2u].y;
+  let rho=2.*(1.+(1./p.omega-.5)*gradient)-h.x;`:`
+  let rho=1.+(1./p.omega-.5)*dx;`}
+  let hb=vec4f(rho,h.y+dx,h.zw);
   field[b]=hb;
   ${copyEdge}
 }`;

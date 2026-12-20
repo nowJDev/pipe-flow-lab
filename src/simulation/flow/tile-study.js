@@ -10,11 +10,11 @@ const page=x=>Math.floor(x/8);
 export { tileDirectory } from './block-plan.js';
 
 const cap=768*2**20;
-export function estimatePlanBytes({levels,hostLive=0,gpuLive=0,maxSteps=2128},limits={}) {
+export function estimatePlanBytes({levels,hostLive=0,gpuLive=0,sampleBytes=0,temporaryBytes=0,maxSteps=2128},limits={}) {
   const align=Math.max(32,limits.minUniformBufferOffsetAlignment??256);
-  let hostBytes=hostLive,gpuBytes=gpuLive,peakBuffer=0,peakBinding=0;
+  let hostBytes=hostLive+sampleBytes+temporaryBytes,gpuBytes=gpuLive,peakBuffer=0,peakBinding=0;
   for(const {d,slots,bytes=0,hits=0,rows=slots,exchangeBytes=0,stagingBytes=0} of levels) {
-    if(![d,slots,bytes,hits,rows,exchangeBytes,stagingBytes,maxSteps,align,hostLive,gpuLive].every(v=>Number.isSafeInteger(v)&&v>=0)
+    if(![d,slots,bytes,hits,rows,exchangeBytes,stagingBytes,maxSteps,align,hostLive,gpuLive,sampleBytes,temporaryBytes].every(v=>Number.isSafeInteger(v)&&v>=0)
       ||!slots||d<16||d%16||rows>slots||19*slots>=0x80000000||slots+19*rows+3*hits>=0x80000000)
       throw RangeError('타일 분포 주소 한도 초과');
     const spec=estimateBuffers({size:slots,masked:true,loadLinks:hits,
@@ -47,7 +47,7 @@ export function mergeLevelLoads(levels) {
 }
 
 // 고체를 통과하는 교환 보간은 금지한다. 떨어진 부품은 각 소유 레벨에서 독립 복셀화한다.
-export function planOwnedBlocks(root,parts,ownerD,{budget=cap,planEpoch=0,wakeD,focus}={}) {
+export function planOwnedBlocks(root,parts,ownerD,{budget=cap,planEpoch=0,wakeD,focus,padding=5}={}) {
   const ids=new Set(parts.map(p=>p.id));
   if(root.D!==16||!ids.size||ids.size!==parts.length||Object.keys(ownerD).length!==ids.size||
       [...ids].some(id=>!Object.hasOwn(ownerD,id)||![128,256,512].includes(ownerD[id])))
@@ -67,7 +67,7 @@ export function planOwnedBlocks(root,parts,ownerD,{budget=cap,planEpoch=0,wakeD,
     for(const z of [-8,0]) for(const y of [-8,0]) for(const x of [-8,0]) tiles.push([x+x0,y,z]);
     focus={d:wakeD,tiles,selected:tiles.length};
   }
-  const grids=planTiles(root,parts,maxD,{budget:Math.min(cap,budget),planEpoch,ownerD,focus});
+  const grids=planTiles(root,parts,maxD,{budget:Math.min(cap,budget),planEpoch,ownerD,focus,padding});
   for(const g of grids) {
     const owned=parts.filter(p=>ownerD[p.id]===g.D);
     if(!owned.length) continue;
@@ -145,7 +145,7 @@ export function missingWalls(grid,d) {
 export function reduceOptionalTiles(plan,error){
   if(!plan?.selected||error.code!=='grid-budget')return null;
   const attempts=plan.budgetAttempts??[];
-  const selected=attempts.length?0:Math.floor(plan.selected/2);
+  const selected=Math.floor(plan.selected/2);
   return {...plan,selected,budgetAttempts:[...attempts,{selected:plan.selected,reason:error.message}]};
 }
 
@@ -250,4 +250,67 @@ export function displayOnlyParts(id){
   if(id==='car')return ['유리와 몰딩','휠 내부','등화'];
   if(id==='plane')return ['조종석·객실 창','비상구','흡입구 립과 덕트 내부','팬 블레이드','스피너'];
   return [];
+}
+
+// 부품별 오차 적분과 최대 편차를 따로 선택한다. 접촉 가능 부품은 같은 격자에서 합집합을 복셀화한다.
+export function wallOwners(grid,parts,previous,record,maxD){
+  if(previous?.d!==64||record?.d!==128||![256,512].includes(maxD)||previous.steps!==record.steps||
+     previous.angle!==record.angle||previous.sampleVersion!==record.sampleVersion)
+    throw Error('벽 정련 예비 해 조건 불일치');
+  const index=new Map(previous.samples.map((p,i)=>[p.id,i]));
+  const a=previous.rows[0],b=record.rows[0],byPart={};
+  const normals=new Map();
+  for(const [i,p] of record.samples.entries()){
+    const j=index.get(p.id);
+    const r=byPart[p.partId]??={absolute:0,peak:0,area:0,missing:0,curvature:0,turn:0,fallback:0};
+    if(j==null||!a.valid[j]||!b.valid[i])r.missing++;
+    else{
+      const delta=Math.abs(b.values[i]-a.values[j]);
+      if(!Number.isFinite(delta)||!(p.areaD2>0))throw Error('벽 정련 오차 수치 오류');
+      r.absolute+=delta*p.areaD2;
+      r.area+=p.areaD2;
+      r.peak=Math.max(r.peak,delta);
+    }
+    r.curvature=Math.max(r.curvature,p.curvature??0);
+    const cell=p.partId+'/'+p.side+'/'+grid.basis.local(...p.pointD).map(x=>page(x*maxD));
+    const normal=normals.get(cell)??p.normal;
+    normals.set(cell,normal);
+    r.turn=Math.max(r.turn,1-normal.reduce((s,v,k)=>s+v*p.normal[k],0));
+    if(Number.isFinite(b.fallbackRate?.[i]))r.fallback=Math.max(r.fallback,b.fallbackRate[i]);
+  }
+  const ids=Object.keys(byPart).sort();
+  const selected=new Set(ids.filter(id=>byPart[id].missing));
+  for(const id of ids){
+    const r=byPart[id];
+    r.mae=r.area?r.absolute/r.area:null;
+  }
+  for(const key of ['absolute','peak']){
+    const first=ids.slice().sort((x,y)=>byPart[y][key]-byPart[x][key])[0];
+    if(byPart[first]?.[key]>0)selected.add(first);
+  }
+  if(!selected.size)throw Error('정련할 벽면 오차 없음');
+  // 전이층이 벽을 통과할 수 있으면 연결된 외피 전체를 승격한다. 최종 검사는 planOwnedBlocks에서 한다.
+  const bounds=parts.map(({id,geometry})=>{
+    geometry.computeBoundingBox();
+    return {id,box:geometry.boundingBox.clone().expandByScalar(5/128)};
+  });
+  let count;
+  do{
+    count=selected.size;
+    for(const {id,box} of bounds)if(!selected.has(id)&&bounds.some(p=>selected.has(p.id)&&box.intersectsBox(p.box)))selected.add(id);
+  }while(count!==selected.size);
+  const owners=Object.fromEntries(parts.map(({id})=>[id,selected.has(id)?maxD:128]));
+  return {byPart,owners};
+}
+
+// 계면 수지는 바깥 16셀 기준으로 환산된 질량과 운동량의 최대 잔차를 사용한다.
+export function acceptRefinement(previous,candidate){
+  const peak=rows=>rows?.length&&rows.every(r=>r.remaining?.length===4&&r.remaining.every(Number.isFinite))?
+    Math.max(...rows.flatMap(r=>r.remaining.map(Math.abs))):NaN;
+  return !!previous&&candidate.stable&&candidate.wallStatus==='pass'&&
+    [previous.mae,candidate.mae,previous.coverage,candidate.coverage,
+      previous.Cd,candidate.Cd,previous.Cl,candidate.Cl].every(Number.isFinite)&&
+    candidate.mae<=.01&&candidate.mae<=previous.mae&&candidate.coverage>=Math.max(.95,previous.coverage)&&
+    Math.abs(candidate.Cd-previous.Cd)<=Math.max(.001,.01*Math.abs(candidate.Cd))&&
+    Math.abs(candidate.Cl-previous.Cl)<=.0005&&peak(candidate.interfaceBalance)<=peak(previous.interfaceBalance);
 }

@@ -64,3 +64,55 @@ test('전수 분류에서 실제로 실행되지 않은 쌍을 통과로 세지 
   assert.equal(report.counts.failed,1);
   assert.ok(report.counts.untested&&report.counts.unavailable&&report.counts.rejected);
 });
+
+import * as planner from '../src/simulation/liquid/transfer.js';
+test('자동 후보를 평가하다 수동 입력이 오면 본계산에 적용하지 않는다',async()=>{
+ const s=experiment({capacity:8,d:.005,fill:1,cups:[vessel('glass',-.08),vessel('glass',.08)],mode:'realtime',model:'pbf'});
+ const start=structuredClone(s.cups);
+ const result=await planner.search(s,{onBatch:()=>s.lastSeq++,batch:1});
+ assert.equal(result.reason,'cancelled');
+ assert.deepEqual(s.cups,start);assert.equal(s.time,0);assert.equal(s.n,8);
+});
+test('미수렴과 충돌은 후보에서 제외하고 B 잔량과 받침 손실을 우선한다',()=>{
+ const rows=[{id:0,receivedMl:1,passed:false},{id:1,receivedMl:.7,trayMl:.2,passed:true},
+   {id:2,receivedMl:.7,trayMl:.1,passed:true}];
+ assert.equal(planner.best(rows).id,2);
+});
+
+test('전량 전달 뒤 복귀 실패와 낮은 수율을 모두 분모에 남긴다',()=>{
+ let n=0;
+ const r=transferMatrix({limit:2,mm:4,fill:1,simulate:()=>({initialMl:1.024,
+   receivedMl:++n===1?.192:1.024,passed:n===1,reason:n===2?'미수렴':null})});
+ assert.equal(r.rows[0].eta,.1875);assert.equal(r.rows[1].eta,1);
+ assert.equal(r.rows[1].status,'failed');assert.equal(r.efficiency.min,.1875);
+ assert.equal(r.targetMet,null);
+});
+
+import {homes} from '../src/simulation/liquid/controls.js';
+test('바나나의 4 cm 밖 낙하를 출구별 예측으로 이동 보정하고 복귀를 재검증한다',async()=>{
+ const s=experiment({capacity:16,d:.005,fill:1,cups:homes(['banana','glass']),mode:'realtime',model:'pbf'});
+ const r=await planner.search(s);
+ assert.ok(r.rows[0].predictions.every(p=>Math.abs(p.hit.offset[0])>.04));
+ assert.ok(r.verified?.passed&&r.verified.returned&&r.verified.receivedMl>0);
+ assert.equal(s.time,0);
+});
+
+import * as gallery from '../scripts/check-liquid-gallery.mjs';
+test('이송 기준 통과와 연속 충돌 미해결·관통 판정을 분리한다',()=>{
+ const data=gallery.assessAudit({passed:true},{target:2,checked:1,unresolved:1,penetrations:0});
+ assert.equal(data.passed,true);assert.equal(data.continuous.passed,null);
+ assert.equal(gallery.assessAudit({passed:true},{target:1,checked:1,unresolved:0,penetrations:1}).continuous.passed,false);
+ assert.equal(gallery.assessAudit({passed:true},{target:1,checked:1,unresolved:0,penetrations:0}).continuous.passed,true);
+});
+
+test('낙하 비용은 두 수평 편차를 합산하며 잘못된 GPU 값과 취소된 작업을 채택하지 않는다',async()=>{
+ const target=vessel('glass',0,.1),s={g:10,d:.005,cups:[vessel('glass',-.1),target],time:0};
+ const result=planner.flightCost(target,[.03,target.y+target.H+.05,.04],[0,0,0],s.g,s.d/2);
+ assert.ok(Math.abs(result.time-.1)<1e-10&&Math.abs(result.cost-.0025)<1e-10);
+ assert.equal(planner.flightCost(target,[0,0,0],[0,0,0],s.g,s.d/2),null);
+ assert.equal(planner.agreeFlights([result],[{...result,cost:.02}]),false);
+ assert.equal(planner.agreeFlights([null],[null]),true);
+ const abort=new AbortController();abort.abort();
+ assert.equal((await planner.evaluatePlans(s,{signal:abort.signal})).reason,'cancelled');
+ assert.ok((await planner.evaluatePlans(s)).plans.length>1);
+});

@@ -67,3 +67,12 @@ test('조밀 및 희소 교환 파이프라인을 별도로 준비하고 재사�
   assert.notEqual(dense,compact);
   assert.equal(await selectExchange(context,'specialized',build),dense);
 });
+
+test('장치가 실제 메모리 할당을 거부한 경우만 선택 타일을 재계획한다',async()=>{
+  const {checkAllocation}=await import('../src/simulation/flow/webgpu.js');
+  const {reduceOptionalTiles}=await import('../src/simulation/flow/tile-study.js');
+  const plan={d:256,selected:8};
+  assert.throws(()=>checkAllocation([{message:'oom'},null]),e=>reduceOptionalTiles(plan,e)?.selected===4);
+  assert.throws(()=>checkAllocation([null,{message:'validation'}]),e=>e.message==='validation'&&!reduceOptionalTiles(plan,e));
+  assert.throws(()=>checkAllocation([{message:'oom'},null],'lost'),e=>e.message==='lost'&&!reduceOptionalTiles(plan,e));
+});

@@ -73,7 +73,15 @@ fn predict(@builtin(global_invocation_id) tid:vec3u,@builtin(num_workgroups) gro
   var a=src[i];
   a.p=vec4f(a.p.xyz+dt*(a.v.xyz-vec3f(0.,cfg.tap.z*dt,0.)),1.);
   a.v=vec4f(src[i].p.xyz,a.v.w);
-  dst[i]=projected(a);
+  let next=projected(a);
+  dst[i]=next;
+  // 묶음 경계에서는 항상 새 목록을 만든다. 예측이 끝나기 전에 한 레인이라도
+  // 기준 위치에서 멀어지면 모든 행을 새 위치로 재구축한다.
+  if(cfg.tap.w>0.&&word(79u)!=0u&&word(38u)==0u){
+    let idx=2u*arrayLength(&src)+4u*i;
+    let base=vec3f(bitcast<f32>(order[idx]),bitcast<f32>(order[idx+1u]),bitcast<f32>(order[idx+2u]));
+    if(!(distance(next.p.xyz,base)<.199*cfg.fluid.y)){put(38u,1u);}
+  }
 }
 
 fn listed()->bool{return cfg.tap.w==1.||cfg.tap.w==3.;}
@@ -128,6 +136,23 @@ fn scatter(@builtin(global_invocation_id) tid:vec3u){
   order[index]=i;
 }
 
+// 누적합으로 분리한 각 해시 구간 안에서 원래 입자 ID 순서를 복구한다.
+@compute @workgroup_size(64)
+fn sortCells(@builtin(global_invocation_id) tid:vec3u){
+  let h=tid.x;
+  if(h+1u>=arrayLength(&offsets)||!refresh()){return;}
+  let first=atomicLoad(&offsets[h]);
+  let end=atomicLoad(&offsets[h+1u]);
+  for(var i=first+1u;i<end;i++){
+    var j=i;
+    let id=order[i];
+    while(j>first&&order[j-1u]>id){
+      order[j]=order[j-1u];j--;
+    }
+    order[j]=id;
+  }
+}
+
 // 한 버퍼에 셀 순서, 행 길이, 기준 위치, 이웃 인덱스를 배치한다.
 fn location(i:u32,k:u32)->u32{
   let n=arrayLength(&src);
@@ -142,6 +167,7 @@ fn candidates(@builtin(global_invocation_id) tid:vec3u){
   let p=src[i].p.xyz;
   let c=cell(p);
   let linked=word(76u)!=0u;
+  if(linked&&i==0u){put(39u,1u);}
   var count=0u;
   let pitch=2.401*cfg.fluid.y;
   let reach=2.4001*cfg.fluid.y;
@@ -251,7 +277,9 @@ fn correct(@builtin(global_invocation_id) tid:vec3u){
   var a=src[i];
   a.p=vec4f(a.p.xyz+dx*cfg.fluid.y*min(.72,.23/max(length(dx),1e-8)),info[i].y);
   let next=projected(a);
-  if(cfg.tap.w>0.){atomicMax(&stats[35],bitcast<u32>(distance(src[i].p.xyz,next.p.xyz)/cfg.fluid.y));}
+  let shift=bitcast<u32>(distance(src[i].p.xyz,next.p.xyz)/cfg.fluid.y);
+  if(cfg.tap.w>0.){atomicMax(&stats[35],shift);}
+  else{atomicMax(&stats[15],shift);}
   if(listed()){displacement(i,next.p.xyz);}
   dst[i]=next;
 }

@@ -101,3 +101,12 @@ test('격자 경계 시험의 전단·와류 초기 분포가 같은 속도를 �
     close(b.reduce((sum,x)=>sum+x,0),0,2e-9);
   }
 });
+
+test('양면 표본마다 실제 교점이 있는 소유 격자가 정확히 하나여야 한다',()=>{
+  const samples=[{partId:'fin',id:1,side:1},{partId:'fin',id:2,side:-1}];
+  const level=d=>({grid:{D:d,ownsWalls:true,boundary:{hitsById:{fin:8}}}});
+  const fine=level(256);
+  assert.deepEqual(exchange.sampleOwners([level(128),fine].slice(1),samples),[fine,fine]);
+  assert.throws(()=>exchange.sampleOwners([level(128),fine],samples),/중복/);
+  assert.throws(()=>exchange.sampleOwners([fine],[{partId:'missing',id:5}]),/미소유/);
+});

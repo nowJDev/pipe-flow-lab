@@ -1,14 +1,26 @@
 // 배포 Worker에 같은 입력을 순서만 바꿔 제출하고 성능과 수치 동등성을 함께 기록한다.
 import {createRequire} from 'node:module';
-import {readdir} from 'node:fs/promises';
+import {open,readdir} from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
+import {createInterface} from 'node:readline';
+import {authorizeWallTiming,budgetRetry,policyPassed,policyRows} from './flow-policy-record.js';
 import {preview} from 'vite';
 import {pairedTiming,wallPolicy,wallMatch} from './flow-timing.js';
 import {choices} from '../src/simulation/flow/models.js';
 
-const {chromium}=createRequire(import.meta.url)('playwright-core');
+const pathOption=name=>process.argv.find(v=>v.startsWith('--'+name+'='))?.slice(name.length+3);
+const raw=pathOption('raw'),replay=pathOption('replay'),proof=pathOption('proof');
 const quick=process.argv.includes('--quick'),series=process.argv.includes('--series');
+const strict=process.argv.includes('--strict');
 const policies=process.argv.includes('--policies');
 const wall=policies||series||process.argv.includes('--wall');
+const radius=process.argv.find(x=>x.startsWith('--support='))?.split('=')[1];
+const supports={base:{},expand:{expand:true},physical:{support:'physical',radiusOverD:.025},
+  directional:{support:'physical',radiusOverD:.025,tangentOverD:.02}};
+if(radius!==undefined&&(!wall||policies||!Object.hasOwn(supports,radius)))throw Error('벽면 반경 후보 오류');
+const owned=process.argv.includes('--owned');
+const shiftCells=Number(process.argv.find(x=>x.startsWith('--shift='))?.split('=')[1]??0);
+if(![0,.25,.5].includes(shiftCells)||owned&&(!series||process.argv.includes('--box')))throw Error('벽 정련 조건 오류');
 const seriesMode=process.argv.includes('--box')?'box':'tiles';
 function filter(name,choices){
   const value=process.argv.find(x=>x.startsWith('--'+name+'='))?.split('=')[1];
@@ -20,23 +32,62 @@ function filter(name,choices){
 const models=filter('model',['car','plane']),angles=filter('angle',[45,270]),depths=filter('depth',[64,128]);
 if(policies&&(series||seriesMode!=='tiles'||depths.length<2))throw Error('정책 비교는 전체 타일 격자에서 실행하세요.');
 if(series&&(quick||depths.length<2))throw Error('격자 연구는 64·128·256셀의 전체 실행이 필요합니다.');
-const variants={indirect:{dispatch:'indirect'},block:{layout:'block'},small:{workgroupSize:64},
+const variants={active:{activeList:true},sum:{compensated:true},exchange:{fluxVariant:'reference'},indirect:{dispatch:'indirect'},block:{layout:'block'},small:{workgroupSize:64},
   large:{workgroupSize:256},double:{doubleRead:true},reduce:{reduceFlux:true},sparse:{sparse:true}};
 const key=process.argv[2]?.startsWith('--')?'indirect':process.argv[2]??'indirect';
 if(!Object.hasOwn(variants,key))throw Error('비교 항목 '+Object.keys(variants).join(', '));
+if((raw||replay)&&!policies||raw&&replay||quick&&replay||raw===''||replay==='')throw Error('정책 원자료 경로 오류');
+if(proof===''||proof&&(!wall||series||policies||quick))throw Error('성능 판정 근거 경로 오류');
+const proofs=new Map();
+const required={models,angles,strict,quick,policies,series,owned,shiftCells,radius,
+  levels:policies?(quick?[64,128]:[64,128,256]):series?owned&&process.argv.includes('--512')?[64,128,256,512]:[64,128,256]:depths,
+  repeats:quick?1:policies||series?3:5,steps:quick?32:2128,variant:policies||series?undefined:key,raw,replay,proof};
+console.log(JSON.stringify({required}));
+if(replay||proof){
+  const remaining=new Set(models.flatMap(model=>angles.map(angle=>model+'/'+angle)));
+  let group,rows=[];
+  function flush(){
+    if(!group)return;
+    if(!remaining.delete(group))throw Error('정책 원자료 그룹 중복 · '+group);
+    const comparison=policyRows(rows);
+    const {worker,conditionKey,deviceId}=rows[0];
+    proofs.set(group,{worker,conditionKey,deviceId,passed:policyPassed(comparison)});
+    console.log(JSON.stringify({group,comparison}));
+    if(strict&&!policyPassed(comparison))process.exitCode=1;
+    rows=[];
+  }
+  for await(const line of createInterface({input:createReadStream(replay??proof),crlfDelay:Infinity})){
+    const row=JSON.parse(line),id=row.modelId+'/'+row.airFromDeg;
+    if(!models.includes(row.modelId)||!angles.includes(row.airFromDeg))continue;
+    if(id!==group){flush();group=id;}
+    rows.push(row);
+    if(rows.length>36)throw Error('정책 원자료 행 초과');
+  }
+  flush();
+  if(remaining.size){
+    console.log(JSON.stringify({status:'incomparable',missing:[...remaining]}));
+    process.exitCode=1;
+  }
+}
+if(!replay)await benchmark();
+
+async function benchmark(){
+const {chromium}=createRequire(import.meta.url)('playwright-core');
 const outDir=process.env.FLOW_BENCH_DIST??'dist';
 const file=(await readdir(outDir+'/assets')).find(name=>/^flow\.worker-.*\.js$/.test(name));
 if(!file)throw Error('npm run build로 배포본을 먼저 만드세요.');
 const browser=await chromium.launch({channel:'chrome',headless:true});
-let server;
+let server,output;
 try{
+  if(raw)output=await open(raw,'wx');
   server=await preview({build:{outDir},preview:{port:0,host:'127.0.0.1',open:false}});
   const page=await browser.newPage();
+  if(output)await page.exposeFunction('saveWallRow',line=>output.writeFile(line+'\n'));
   await page.goto(server.resolvedUrls.local[0],{waitUntil:'networkidle'});
   if(wall){
     await page.route('**/benchmark-wall-series.js',route=>route.fulfill({
       path:'src/simulation/flow/wall-series.js',contentType:'text/javascript'}));
-    await page.addScriptTag({content:'window.wallMatch='+wallMatch.toString()});
+    await page.addScriptTag({content:'window.wallMatch='+wallMatch.toString()+';window.policyRows='+policyRows.toString()+';window.budgetRetry='+budgetRetry.toString()});
     await page.evaluate(async()=>{
       const {policyMatrix,wallSeries,wallPair}=await import('/benchmark-wall-series.js');
       Object.assign(window,{policyMatrix,wallSeries,wallPair});
@@ -65,23 +116,23 @@ try{
       worker.onerror=e=>complete({failed:e.message});
       worker.onmessage=({data:r})=>{
         if(r.jobId!==jobId)return;
-        if(r.type==='error'||r.type==='studyRejected')return complete({failed:r.message??r.reason,rows});
+        if(r.type==='error'||r.type==='studyRejected')return complete({failed:r.message??r.reason,candidate:r.candidate,rows});
         if(r.type!=='flowSnapshot'||r.steps!==spec.benchmarkSteps&&!['limit','converged'].includes(r.status))return;
-        const {applied,timing,allocatedBytes,reason,blockStats,interfaceFluxError,surfaceStudy:s,allocation,surfaceMs}=r.diagnostics;
+        const {applied,deviceId,timing,allocatedBytes,reason,blockStats,interfaceFluxError,surfaceStudy:s,allocation,surfaceMs}=r.diagnostics;
         const study=spec.surfaceMode==='wall';
         const conditionKey=study?JSON.stringify(['wall-4.0',spec.modelId,spec.airFromDeg,spec.enabledParts,
-          spec.blockMode,spec.conditions,s?.sampleVersion,window.limitClass]):undefined;
-        const seriesRow=study&&{d:applied.maxD,timeD:r.steps*.065/16,conditionKey,
+          deviceId,spec.blockMode,spec.conditions,spec.study.shiftCells,spec.study.support,spec.study.radiusOverD,spec.study.tangentOverD,Boolean(!spec.study.refinement&&spec.study.expand),s?.sampleVersion,window.limitClass]):undefined;
+        const seriesRow=study&&{deviceId,worker:file,d:applied.maxD,timeD:r.steps*.065/16,conditionKey,
           stable:r.status==='converged'&&!timing.interrupted&&!interrupted,...r.loads?.coefficients,samples:s?.samples};
         if(spec.study?.levels.length>1){
           const {planId}=r.diagnostics;
           const record=r.diagnostics.rows?.at(-1);
           if(!record||record.d!==applied.maxD)return;
-          rows.push({...seriesRow,stable:record.stable&&!timing.interrupted&&!interrupted,
+          rows.push({...seriesRow,...record,stable:record.stable&&!timing.interrupted&&!interrupted,
             planId,planEpoch:r.planEpoch,allocation,wallStatus:record.wallStatus,
             applied:applied.study,checked:s?.gpu?.checked,reason:s?.reason??s?.gpu?.reason,
             audited:s?.gpu?.used&&s.gpu.checked===s.valid&&s.gpu.searchMismatch===0,
-            samples:s?.samples?.map(({id,partId,areaD2,side,d,valid,cp})=>({id,partId,areaD2,side,d,valid,cp}))});
+            samples:s?.samples?.map(({id,partId,areaD2,side,d,valid,cp,pointD,reason})=>({id,partId,areaD2,side,d,valid,cp,pointD,reason}))});
           if(applied.maxD!==spec.maxD)return;
           const valid=rows.length===spec.study.levels.length&&rows.every((row,i)=>
             row.d===spec.study.levels[i]&&row.audited&&row.allocation.peakGpuBytes<=768*2**20&&
@@ -91,10 +142,10 @@ try{
             reason||s?.gpu?.reason||'격자·장치·표본·예산 불일치',rows});
         }
         const matched=applied.backend==='webgpu'&&applied.maxD===spec.maxD&&
-          ['layout','blockMode','sparse','dispatch','doubleRead','reduceFlux','workgroupSize'].every(k=>spec[k]===applied[k]);
+          ['layout','blockMode','sparse','dispatch','doubleRead','reduceFlux','workgroupSize','activeList','compensated','fluxVariant'].every(k=>spec[k]===applied[k]);
         const exact=!study||s?.mode==='wall'&&s.samples?.length&&s.gpu?.used&&
           applied.surfaceMode==='wall'&&applied.study?.audit==='full'&&!r.planEpoch&&window.limitClass;
-        complete({failed:matched&&exact?false:reason||s?.gpu?.reason||'적용 조건 불일치',steps:r.steps,
+        complete({deviceId,worker:file,conditionKey,failed:matched&&exact?false:reason||s?.gpu?.reason||'적용 조건 불일치',steps:r.steps,
           bytes:allocation?.peakGpuBytes??allocatedBytes,blockStats,surfaceMode:applied.surfaceMode,surfaceMs,
           wall:study&&{mode:s?.mode,sampleVersion:s?.sampleVersion,samples:s?.samples,gpu:s?.gpu},
           seriesRow,key:study?JSON.stringify([conditionKey,spec.maxD,spec.variant]):undefined,
@@ -108,31 +159,56 @@ try{
     const base={modelId,airFromDeg,maxD,schemaVersion:'3.0',requestedGrid:'local',gridPolicy:'fixed',
       requestedGeometry:'detail',enabledParts:Object.keys(choices[modelId]),requestedBackend:'webgpu',requestedQuality:'high',
       conditions:{requestLoads:true,areaOverD2:1,momentLengthOverD:1},benchmarkSteps:quick?32:2128,
-      blockMode:'tiles',dispatch:'direct',sparse:key!=='sparse',layout:'direction',workgroupSize:128,doubleRead:false,reduceFlux:false};
+      blockMode:'tiles',dispatch:'direct',sparse:key!=='sparse',layout:'direction',workgroupSize:128,doubleRead:false,reduceFlux:false,activeList:false,compensated:false,fluxVariant:'specialized'};
     if(wall)Object.assign(base,{schemaVersion:'4.0',surfaceMode:'wall',variant:key,
-      study:{levels:[maxD],wallBackend:'hybrid',audit:'full',exportPairs:true}});
+      study:{shiftCells,...supports[radius],levels:[maxD],wallBackend:radius?'gpu':'hybrid',audit:'full',exportPairs:true}});
     if(policies){
       Object.assign(base,{reduceFlux:true,sparse:true,gridPolicy:'adaptive',seedCount:8,lineRevision:0});
       const result=await page.evaluate(async({base,quick})=>{
-        const sets={A:[],B:[],C:[],D:[]},attempts=[];
+        const records=[],attempts=[];
         let incomplete=false;
-        for(let run=1;run<=(quick?1:3);run++){
-          for(const policy of ['A','B','C','D']){
-            const study={...base.study,levels:quick?[64,128]:[64,128,256],expand:'CD'.includes(policy),
-              refinement:'BD'.includes(policy)?'protected':'geometry'};
-            const {ms,interrupted,failed,rows=[]}=await window.measure({...base,study});
-            attempts.push({run,policy,ms,interrupted,failed,rows:rows.map(({samples,...r})=>({...r,count:samples?.length}))});
-            if(failed||interrupted)incomplete=true;
-            else sets[policy].push(rows);
+        // 전체 대조군을 한 번 더 실행해도 배치가 다르면 policyRows에서 비교를 거절한다.
+        for(let round=1;round<=2;round++){
+          records.length=0;
+          for(let run=1;run<=(quick?1:3);run++){
+            for(const policy of ['A','B','C','D']){
+              const study={...base.study,levels:quick?[64,128]:[64,128,256],expand:'CD'.includes(policy),
+                refinement:'BD'.includes(policy)?'protected':'geometry'};
+              const {ms,interrupted,failed,rows=[]}=await window.measure({...base,study});
+              attempts.push({round,run,policy,ms,interrupted,failed,rows:rows.map(({samples,...r})=>({...r,count:samples?.length}))});
+              if(failed||interrupted)incomplete=true;
+              for(const r of rows)records.push(Object.assign(r,{round,run,modelId:base.modelId,airFromDeg:base.airFromDeg,failed,interrupted}));
+            }
           }
-          if(incomplete)break;
+          if(quick||incomplete||!window.budgetRetry(records))break;
         }
+        if(window.saveWallRow)for(const r of records)await window.saveWallRow(JSON.stringify(r));
         const comparison=quick||incomplete?{status:'incomparable',reason:quick?'32스텝 수행 점검':'실행 중단 또는 적용 조건 불일치'}:
-          window.policyMatrix(sets);
+          window.policyRows(records);
         return {attempts,comparison};
       },{base,quick});
       console.log(JSON.stringify({modelId,airFromDeg,quick,...result}));
-      if(result.attempts.some(r=>r.failed||r.interrupted))process.exitCode=1;
+      const c=result.comparison;
+      if(result.attempts.some(r=>r.failed||r.interrupted)||strict&&!policyPassed(c))process.exitCode=1;
+      continue;
+    }
+    if(owned){
+      const levels=process.argv.includes('--512')?[64,128,256,512]:[64,128,256];
+      const spec={...base,maxD:levels.at(-1),sparse:true,reduceFlux:true,gridPolicy:'adaptive',
+        study:{...base.study,levels,refinement:'owned',expand:radius==='expand'}};
+      const result=await page.evaluate(async spec=>{
+        const trials=[],attempts=[];
+        for(let run=1;run<=3;run++){
+          const {failed,ms,rows=[],candidate,interrupted}=await window.measure(spec);
+          attempts.push({run,failed,ms,candidate,interrupted,rows:rows.map(({samples,...r})=>r)});
+          if(failed||interrupted)break;
+          trials.push(rows.slice(-3));
+        }
+        return {attempts,study:window.wallSeries(trials)};
+      },spec);
+      console.log(JSON.stringify({modelId,airFromDeg,levels,shiftCells,...result}));
+      if(strict&&(result.study.status!=='pass'||result.study.trend!=='decreasing'||
+        !result.study.common.strict.flat().every(r=>r.status==='pass'&&r.loadStatus==='pass')))process.exitCode=1;
       continue;
     }
     if(series){
@@ -154,6 +230,8 @@ try{
         return {attempts,study:window.wallSeries(trials)};
       },base);
       console.log(JSON.stringify({modelId,airFromDeg,seriesMode,...result}));
+      if(strict&&(result.study.status!=='pass'||result.study.trend!=='decreasing'||
+        !result.study.common.strict.flat().every(r=>r.status==='pass'&&r.loadStatus==='pass')))process.exitCode=1;
       continue;
     }
     const pairs=[];
@@ -173,9 +251,9 @@ try{
         if(base.surfaceMode==='wall'){
           p.wallEqual=p.equal&&window.wallMatch(a.wall,b.wall);
           if(p.wallEqual&&index>0){
-            if(base.maxD===64&&index===1)window.coarse=b.seriesRow;
-            if(base.maxD===128&&window.coarse){
-              const proof=window.wallPair(window.coarse,b.seriesRow);
+            if(base.maxD===64)(window.coarse??=[])[index]=b.seriesRow;
+            if(base.maxD===128&&window.coarse?.[index]){
+              const proof=window.wallPair(window.coarse[index],b.seriesRow);
               p.proof={key:b.key,wallStatus:proof.status,loadStatus:proof.loadStatus,mae:proof.mae,reason:proof.reason};
             }
           }
@@ -192,8 +270,11 @@ try{
     }
     const summary=pairedTiming(pairs,{wall});
     const decisions=wall&&pairs.slice(1).map(p=>wallPolicy(summary,p.proof));
-    const policy=wall&&(decisions.find(d=>!d.qualified)??decisions[0]??wallPolicy(summary));
+    const policy=wall&&authorizeWallTiming(decisions.find(d=>!d.qualified)??decisions[0]??wallPolicy(summary),
+      pairs[0].candidate,proofs.get(modelId+'/'+airFromDeg));
     console.log(JSON.stringify({modelId,airFromDeg,maxD,key,summary,policy}));
+    if(strict&&(quick||!summary.faster||wall&&(depths.length<2||maxD===128&&!policy?.qualified)))process.exitCode=1;
     if(wall&&maxD===128)await page.evaluate(()=>{delete window.coarse;});
   }
-}finally{await browser.close();await server?.close();}
+}finally{await output?.close();await browser.close();await server?.close();}
+}

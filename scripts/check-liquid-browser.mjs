@@ -11,13 +11,13 @@ const strict=process.argv.includes('--strict'),supply=process.argv.includes('--s
 const runs=Number(option('--runs',5)),kind=option('--kind',null);
 if(!['realtime','precision'].includes(mode)||!Number.isInteger(runs)||runs<1||![null,'real','sim','audit','audit6'].includes(kind))
   throw Error('모드, 반복 수 또는 검사 종류가 잘못됐습니다.');
-if(strict&&(profile||!supply||!process.argv.includes('--mode')||runs!==5||kind))
+if(strict&&(profile||['--first','--gallery','--recovery'].some(flag=>process.argv.includes(flag))||!supply||!process.argv.includes('--mode')||runs!==5||kind))
   throw Error('엄격 판정에는 --supply --mode realtime 또는 precision 전체 검사가 필요합니다.');
 const {chromium}=createRequire(import.meta.url)('playwright-core');
 const browser=await chromium.launch({channel:'chrome',headless:true});
 let server;
 try{
-  server=await preview({preview:{port:0,host:'127.0.0.1',open:false}});
+  server=await preview({preview:{port:4173,host:'127.0.0.1',open:false}});
   const page=await browser.newPage({viewport:{width:1440,height:980}}),errors=[];
   page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
   page.on('pageerror',e=>errors.push(e.message));
@@ -40,6 +40,13 @@ try{
     printProfile(await collectSupply(page,'real',true));
   }else if(supply&&process.argv.includes('--mode')){
     const result=await checkSupply(page,{mode,runs,kind,device:process.argv.includes('--auto')?'auto':'resident'});
+    if(strict){
+      // 장시간 궤적 검사는 새 페이지에서 실행해 Worker 계측을 중복 설치하지 않는다.
+      await page.reload({waitUntil:'networkidle'});
+      await page.click('#liquid-tab');await ready();
+      const full=await checkSupply(page,{mode,runs:1,kind:'audit6',device:process.argv.includes('--auto')?'auto':'resident'});
+      if(!full.pass)process.exitCode=1;
+    }
     if((strict||kind==='audit6')&&!result.pass)process.exitCode=1;
   }else await meshCheck(page);
   if(!profile&&supply&&!process.argv.includes('--mode')){

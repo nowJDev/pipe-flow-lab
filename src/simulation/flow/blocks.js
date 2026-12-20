@@ -16,7 +16,7 @@ export function levelsAt(blocks,point) {
 function patch(parent,origin,extent) {
   const dims=extent.map(n=>2*n+4);
   const offset=origin.map((v,i)=>2*(parent.offset[i]+v)-2);
-  const g=domain(null,parent.angle,2*parent.D,{dims,offset});
+  const g=domain(null,parent.angle,2*parent.D,{dims,offset,shiftD:parent.shiftD});
   const ghosts=[], faces=[], covered=[];
   g.active=new Uint8Array(g.size);
   for(let z=0;z<g.nz;z++) for(let y=0;y<g.ny;y++) for(let x=0;x<g.nx;x++){
@@ -45,9 +45,9 @@ function patch(parent,origin,extent) {
     ghosts:Uint32Array.from(ghosts), faces:Int32Array.from(faces), covered:Uint32Array.from(covered)});
 }
 
-export function planBlocks(root,parts,maxD,{budget=768*2**20,focus,blockMode='box',planEpoch}={}) {
+export function planBlocks(root,parts,maxD,{budget=768*2**20,focus,blockMode='box',planEpoch,padding=5}={}) {
   if(root.D!==16||![16,32,64,128,256].includes(maxD)) throw new RangeError('국소 격자 단계 오류');
-  if(blockMode==='tiles') return planTiles(root,parts,maxD,{budget,focus,planEpoch});
+  if(blockMode==='tiles') return planTiles(root,parts,maxD,{budget,focus,planEpoch,padding});
   if(blockMode!=='box') throw new RangeError('블록 배치 방식 오류');
   const lo=[Infinity,Infinity,Infinity], hi=lo.map(v=>-v);
   // 항상 선택 부품 전체의 합집합을 쓴다. 같은 풍향의 비교 실험에서 배치가 유지된다.
@@ -55,8 +55,8 @@ export function planBlocks(root,parts,maxD,{budget=768*2**20,focus,blockMode='bo
     const p=geometry.attributes.position;
     for(let i=0;i<p.count;i++) {
       root.basis.local(p.getX(i),p.getY(i),p.getZ(i)).forEach((v,j)=>{
-        lo[j]=Math.min(lo[j],v);
-        hi[j]=Math.max(hi[j],v);
+        lo[j]=Math.min(lo[j],v-root.shiftD);
+        hi[j]=Math.max(hi[j],v-root.shiftD);
       });
     }
   }
@@ -64,8 +64,8 @@ export function planBlocks(root,parts,maxD,{budget=768*2**20,focus,blockMode='bo
   const boxes=[];
   for(let d=maxD;d>16;d/=2) {
     // 벽 뒤쪽 이웃·표면 표본·다음 레벨 복사 영역이 닿지 않도록 여유를 둔다.
-    const a=lo.map(v=>Math.floor((v*d-5)/2)*2);
-    const b=hi.map((v,i)=>a[i]+Math.ceil((v*d+5-a[i]+(i===0 && d===maxD ? d*.08:0))/8)*8);
+    const a=lo.map(v=>Math.floor((v*d-padding)/2)*2);
+    const b=hi.map((v,i)=>a[i]+Math.ceil((v*d+padding-a[i]+(i===0 && d===maxD ? d*.08:0))/8)*8);
     // 부품을 켜고 끈 대조 쌍은 두 예비 마스크의 합집합을 먼저 구한 뒤 한 번만 정렬한다.
     const masks=(Array.isArray(focus)?focus:[focus]).filter(m=>m?.d===d && m.selected);
     if(masks.length) for(let i=0;i<3;i++) {

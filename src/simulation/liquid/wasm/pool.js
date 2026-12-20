@@ -3,14 +3,8 @@ import {adjacency} from '../adjacency.js';
 import {experiment,prepare,cpuStep} from '../engine.js';
 import {measure} from '../inventory.js';
 
-export function support(env){
-  const reason=!env.crossOriginIsolated?'페이지 격리 없음 · 공유 메모리 미지원':
-    typeof env.SharedArrayBuffer!=='function'?'공유 메모리 미지원':
-    typeof env.WebAssembly?.Memory!=='function'?'WebAssembly 메모리 미지원':
-    typeof env.Worker!=='function'?'하위 Worker 미지원':
-    typeof env.Atomics?.wait!=='function'?'Atomics 동기화 미지원':'';
-  return {ok:!reason,reason};
-}
+import {support} from '../../../runtime-support.js';
+export {support};
 export const available=env=>support(env).ok;
 export function layout(cap){
   const rows=131136,offsets=rows+36*cap,edges=offsets+4*(cap+1);

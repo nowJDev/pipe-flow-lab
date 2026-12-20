@@ -31,6 +31,14 @@ export function coverage(){
 }
 
 // 판정은 승인된 정수 시간과 입자 수로만 한다. 표본 수신 지연과 정지 여부는 별도로 기록한다.
+export function supplyTimeline({start,approvals,mm}){
+  if(!Number.isFinite(start?.appliedAtMs))return null;
+  const elapsed=s=>s.approvedAtMs-start.appliedAtMs;
+  const ml=s=>(s?.created??0)*mm**3/1000;
+  const at=approvals.find(a=>ml(a)>=294);
+  const cumulativeMl=Array.from({length:6},(_,i)=>ml(approvals.findLast(a=>elapsed(a)<=(i+1)*1000)));
+  return {cumulativeMl,first294Ms:at?elapsed(at):null,metDeadline:!!at&&elapsed(at)<=6000};
+}
 export function validateSupply(trace){
   const {kind,mode,mm,capacity,start,jobId,approvals,invalid,frames=[]}=trace;
   const errors=new Set();
@@ -63,14 +71,14 @@ export function validateSupply(trace){
   }
   if(!count)return {kind,safe:false,pass:false,errors:[...errors,'기한 내 승인 없음'],ml:null,time:null};
   const time=timeUs/1e6,q=qualify({...last,mode,mm,capacity,time});
-  const display=kind==='real'?displayStats(frames,start.appliedAtMs,6000,approvals):null;
+  const display=kind==='real'?displayStats(frames.filter(f=>!f.interpolated),start.appliedAtMs,6000,approvals):null;
   const safe=!errors.size;
   if(kind==='real'){
     if(!q.pace)errors.add('진행률');
     if(!q.quantity)errors.add('생성량');
     if(!display.basic)errors.add('화면 성능');
   }else if(timeUs!==(kind==='audit'?250000:6000000))errors.add('모의 종료 시각');
-  return {kind,safe,pass:!errors.size,errors:[...errors],time,progress:time/6,pace:q.pace,quantity:q.quantity,
+  return {kind,safe,pass:!errors.size,timeline:supplyTimeline(trace),errors:[...errors],time,progress:time/6,pace:q.pace,quantity:q.quantity,
     ml:q.ml,created:last.created,remainder:last.remainder,leaks:last.leaks,level:last.level,peak,firstMs,display,
     steps:last.step-start.step,count,elapsedMs:last.approvedAtMs-start.appliedAtMs,
     sentAtMs:trace.sentAtMs,appliedAtMs:start.appliedAtMs,approvedAtMs:last.approvedAtMs,receivedAtMs:last.receivedAtMs};

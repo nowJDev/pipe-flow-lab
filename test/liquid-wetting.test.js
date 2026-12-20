@@ -39,3 +39,28 @@ test('후보 선장력의 벽 없는 대칭 응력은 내부 쌍의 합력을 �
  assert.ok(s.cap.max>0);
  for(const x of [s.u,s.v,s.w])assert.ok(Math.abs(x.reduce((sum,v)=>sum+v,0))<1e-6);
 });
+
+import * as fitting from '../src/simulation/liquid/wetting.js';
+test('비단위 벽 법선을 정규화하고 한 방위의 돌출 입자를 억제한다',()=>{
+ assert.ok(Math.abs(wetNormal([1,0,0],[0,3,0],60)[1]-.5)<1e-8);
+ const s=particles(250,.001);
+ for(let i=0;i<16;i++)for(let j=1;j<10;j++){
+   const a=2*Math.PI*(i+.5)/16,r=Math.sqrt(.01**2-(j+.5)**2*1e-6);
+   add(s,r*Math.cos(a),(j+.5)*.001,r*Math.sin(a));
+ }
+ add(s,.04,.0025,0);
+ assert.ok(Math.abs(fitting.contour(s).angle-90)<.1);
+});
+test('속력과 두 잔차가 수렴하지 않으면 정착을 보류한다',()=>{
+ const rows=Array.from({length:5},(_,i)=>({time:i*.05,angle:90,contacts:8,sectors:8,rms:0,speed:0,converged:true}));
+ assert.equal(fitting.equilibrium(rows,.001),90);
+ rows[3].speed=.02;assert.equal(fitting.equilibrium(rows,.001),null);
+ rows[3].speed=0;rows[3].converged=false;assert.equal(fitting.equilibrium(rows,.001),null);
+});
+
+test('0.1초에 접촉선이 없거나 미수렴이면 마지막 각도가 맞아도 통과하지 않는다',()=>{
+ const rows=Array.from({length:12},(_,i)=>({time:(i+1)*.05,angle:90,contacts:8,sectors:8,rms:0,speed:0,converged:true}));
+ assert.equal(fitting.contactResult(rows,.001,90),true);
+ rows[1].contacts=0;assert.equal(fitting.contactResult(rows,.001,90),null);
+ rows[1].contacts=8;rows[1].converged=false;assert.equal(fitting.contactResult(rows,.001,90),null);
+});

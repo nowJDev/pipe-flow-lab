@@ -8,7 +8,10 @@ export function probeDecision(r){
     !(r.delta>=0&&r.delta<=1)?'분류 재고 불일치':
     !(Number.isFinite(r.cpu+r.cost+r.ratio+r.p95)&&r.cost>0&&r.cost<r.cpu)?'계산 비용':
     !(r.p95>=0&&r.p95<=33.3)?'묶음 지연':r.ratio<.9?'모의 시간 지연':'';
-  return {ok:!reason,reason};
+  const safe=!!r?.valid&&r.births>0&&r.delta>=0&&r.delta<=1;
+  const faster=!!r&&Number.isFinite(r.cpu+r.cost+r.ratio+r.p95)&&r.p95>=0&&r.ratio>0&&r.cost>0&&r.cost<r.cpu;
+  return {ok:!reason&&faster,reason,safe,faster,useGpu:safe&&faster,
+    realtimeCandidate:!reason&&faster,sampleCount:r?.sampleCount??0};
 }
 function checkpoint(s){
   const {step,n,initial,created,drained,remainder,maxSpeed}=s;
@@ -79,7 +82,17 @@ async function probeBatches(s,gpu,seed,full,batch){
   for(let i=0;i<=(full?5:3);i++){
     s.pour=trial.pour=i>0;
     const start=performance.now(),before=s.step;
-    const {dt,journal}=await batch(16000);
+    // 추가 보정으로 잘린 접두부도 16 ms 전 구간을 마친 뒤 같은 길이로 비교한다.
+    const journal=[];
+    let pendingUs=16000;
+    while(pendingUs>0){
+      const part=await batch(pendingUs);
+      const us=Math.round(part.dt*1e6);
+      if(!(us>0&&us<=pendingUs))throw RangeError('장치 비교 구간 불일치');
+      pendingUs-=us;
+      if(diagnostic)journal.push(...part.journal);
+    }
+    const dt=.016;
     gpu.draw();await gpu.complete();
     const ms=performance.now()-start;
     const t=performance.now();
@@ -91,7 +104,7 @@ async function probeBatches(s,gpu,seed,full,batch){
     }
     const cpuMs=performance.now()-t;
     delta=Math.max(delta,...trial.inv.counts.map((v,k)=>Math.abs(v-s.inv.counts[k])));
-    valid&&=s.created===trial.created&&s.n===trial.n&&!trial.inv.leaks&&!s.block&&!trial.block;
+    valid&&=s.created===trial.created&&s.n===trial.n&&!trial.inv.leaks&&!s.checkedLeaks&&!s.inv.leaks&&!s.block&&!trial.block;
     const left=checkpoint(trial),right=checkpoint(s);
     valid&&=left.balanced&&right.balanced&&left.timeUs===right.timeUs;
     const row={phase:i?'supply':'warmup',batch:i,cpu:left,gpu:right};
@@ -126,10 +139,25 @@ async function probeBatches(s,gpu,seed,full,batch){
     if(i){steps+=s.step-before;cpu.push(cpuMs/dt);cost.push(ms/dt);frames.push(ms);}
   }
   const median=rank(cost,.5);
-  return {cpu:rank(cpu,.5),cost:median,ratio:1000/Math.max(.001,median),valid,births:s.created,delta,
-    checks,first,selectedFill:seed.fill,mode:seed.mode,capacity:s.capacity,fill:load.fill,p95:rank(frames,.95),frames:steps,date:Date.now()};
+  return {cpu:rank(cpu,.5),cost:median,ratio:1000/Math.max(.001,median),valid:valid&&s.checkedLeaks===0&&s.auditedSteps===s.step,births:s.created,delta,
+    checks,first,auditedSteps:s.auditedSteps,leaks:s.checkedLeaks,sampleCount:frames.length,selectedFill:seed.fill,mode:seed.mode,capacity:s.capacity,fill:load.fill,p95:rank(frames,.95),frames:steps,date:Date.now()};
 }
 export function probe(s,gpu,seed,full,batch){
   if(gpu.runBatch&&batch)return probeBatches(s,gpu,seed,full,batch);
   return profile(seed,s,gpu.step,()=>{gpu.draw();return gpu.complete();},full);
+}
+
+// 초기 장치 대조와 실제 급수 중의 지연을 섞지 않는다.
+export function batchHistory(){
+  const bins=new Map();
+  return {reset:()=>bins.clear(),add(n,ms,dt){
+    if(!(ms>0&&dt>0&&Number.isFinite(ms+dt)))return null;
+    const bin=Math.floor(n/1024);
+    if(!bins.has(bin))bins.set(bin,[]);
+    const rows=bins.get(bin);
+    rows.push({ms,cost:ms/dt});
+    if(rows.length>64)rows.shift();
+    if(rows.length<20)return null;
+    return {sampleCount:rows.length,p95:rank(rows.map(x=>x.ms),.95),ratio:1000/rank(rows.map(x=>x.cost),.5)};
+  }};
 }

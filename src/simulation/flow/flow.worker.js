@@ -2,9 +2,10 @@
 import { runValidation } from '../../../scripts/validate-flow.js';
 import { resolveConditions } from './conditions.js';
 import { loadMonitor } from './loads.js';
+import { wallApplication } from './wall-series.js';
 import { surfaceStudy } from './surface-study.js';
 import { pressureRefinement, stepBatch, runOptions, inspectShape, flowRefinement, compareResolution, sampleResolution, schedule, comparisonStep } from './adaptive.js';
-import { displayOnlyParts, wallPlanId, planOwnedBlocks, studyRefinement, errorFocus, missingWalls, reduceOptionalTiles } from './tile-study.js';
+import { displayOnlyParts, acceptRefinement, wallOwners, wallPlanId, planOwnedBlocks, studyRefinement, errorFocus, missingWalls, reduceOptionalTiles } from './tile-study.js';
 import { planBlocks } from './blocks.js';
 import { multigrid } from './multigrid.js';
 import { domain } from './domain.js';
@@ -193,12 +194,16 @@ async function prepare(job, choice) {
       await tick();
       try {
         const wakeD=maxD===128?job.study?.wakeD:0;
-        const nested=job.study&&job.blockMode==='tiles'&&(wakeD||maxD===256);
+        const nested=job.study&&job.blockMode==='tiles'&&(wakeD||maxD>=256);
+        const root=domain(null,deg,16,{shiftD:(job.study?.shiftCells??0)/maxD});
+        const padding=Math.max(5,(job.study?.radiusOverD??0)*maxD,(job.study?.tangentOverD??0)*maxD);
+        const owned=job.study?.refinement==='owned'&&maxD>=256;
+        if(owned&&!job.owners?.[maxD])throw Error('벽 정련 예비 해 미수렴 또는 후보 없음');
         const pressure=job.protection?.[maxD]??job.pressureFocus;
-        const grids=nested?planOwnedBlocks(domain(null,deg,16),cached.tree.parts,
-          Object.fromEntries(cached.tree.parts.map(p=>[p.id,maxD])),{wakeD:wakeD||undefined,planEpoch:job.planEpoch,
+        const grids=nested?planOwnedBlocks(root,cached.tree.parts,
+          job.owners?.[maxD]??Object.fromEntries(cached.tree.parts.map(p=>[p.id,maxD])),{padding,wakeD:wakeD||undefined,planEpoch:job.planEpoch,
             focus:pressure?.d===maxD?pressure:undefined}):
-          planBlocks(domain(null,deg,16),envelope,maxD,{focus:pressure?[job.focus,pressure]:job.focus,blockMode:job.blockMode,planEpoch:job.planEpoch});
+          planBlocks(root,envelope,maxD,{padding,focus:pressure?[job.focus,pressure]:job.focus,blockMode:job.blockMode,planEpoch:job.planEpoch});
         const wallGrid=grids.findLast(g=>g.ownsWalls)??grids.at(-1);
         await tick();
         if(!nested) buildBoundary(cached.tree,wallGrid);
@@ -233,7 +238,13 @@ async function prepare(job, choice) {
         const config=configure(job,settings('high'),grids);
         if(job.study&&config.loadError) throw Error(config.loadError);
         config.sparse=Boolean(job.sparse);
+        if(job.study){
+          // 이전 표본은 일치 대조가 끝날 때까지 보존한다. 표본당 좌표·법선·투영·절편·진단의 추정치다.
+          config.hostLive=(job.previousStudy?.samples.length??0)*384+(job.previous?.cp?.byteLength??0);
+          config.sampleBytes=(job.previousStudy?.samples.length??0)*(job.study.exportPairs?768:384);
+        }
         const {jobId,planEpoch,blockMode,dispatch,doubleRead,reduceFlux,layout}=job;
+        Object.assign(config,{activeList:job.activeList,compensated:job.compensated,fluxVariant:job.fluxVariant});
         Object.assign(config,{jobId,planEpoch,blockMode,dispatch,doubleRead,reduceFlux,layout});
         if(job.study&&(job.comparing||job.benchmarkSteps)) config.maxSteps=job.benchmarkSteps??comparisonStep;
         let sim;
@@ -349,6 +360,7 @@ async function solve(job) {
     if(pilot?.key===job.planKey&&pilot.device===gpu.device){
       job.protection={...pilot.protection};
       job.replanned=true;
+      job.planEpoch=pilot.provisional.planEpoch+1;
       job.provisional={...pilot.provisional,reused:true};
     }else pilot=undefined;
   }
@@ -386,15 +398,15 @@ async function solvePlan(job,choice) {
     const enabled = b ? job.enabledParts : undefined;
     const key = geometryKey(job.modelId,enabled);
     const unresolvedParts = job.omitted ?? enabled?.filter(id=>!b.counts[id]) ?? [];
-    const applied={...job.requested,study:job.study,population:job.population,backend,quality,grid:sim.levels?'local':'uniform',
+    const applied={...job.requested,study:job.study,population:job.population,backend,quality,activeList:!!config.activeList,compensated:!!config.compensated,fluxVariant:sim.fluxVariant,grid:sim.levels?'local':'uniform',
       geometry:b?'detail':'standard',enabledParts:enabled,maxD:finest.grid.D,blockMode:sim.levels?job.blockMode:'box',
       layout:sim.levels?job.layout:'direction',dispatch:sim.levels?job.dispatch:'direct',surfaceMode:b?job.surfaceMode:'vertex',sparse:Boolean(sim.sparse),
       reduceFlux:Boolean(sim.levels&&config.reduceFlux),doubleRead:Boolean(sim.levels&&config.doubleRead),collision:config.solver.collision??'bgk',forceMode:config.solver.forceMode};
-    const detail = { displayOnlyParts:displayOnlyParts(job.modelId),
+    const detail = { deviceId:backend==='webgpu'?gpu.deviceId:'cpu',displayOnlyParts:displayOnlyParts(job.modelId),
       planId:job.study?wallPlanId(sim.levels?.map(l=>l.grid)??[sim.grid]):undefined, wakeD:wallIndex<0?undefined:sim.levels.at(-1).grid.D, planEpoch:job.planEpoch,requested:{...job.requested,maxD:job.maxD,backend:job.requestedBackend,
         quality:job.requestedQuality,grid:job.requestedGrid,gridPolicy:job.gridPolicy,sparse:job.sparse,
         geometry:job.requestedGeometry,enabledParts:job.enabledParts},applied,reason,blockStats:sim.blockStats,
-      allocation:{gpuBytes:sim.allocatedBytes,hostPlanBytes:sim.grid.hostPlanBytes},sparse:Boolean(sim.sparse), denseBytes:sim.denseBytes??sim.allocatedBytes,
+      allocation:{gpuBytes:sim.allocatedBytes,hostPlanBytes:sim.performanceStats?.hostBytes??sim.grid.hostPlanBytes},sparse:Boolean(sim.sparse), denseBytes:sim.denseBytes??sim.allocatedBytes,
       pressureRefinement:job.pressureSummary,flowRefinement:job.focus,lowSampleIds:b?inspectShape(finest.grid).low:[],planHistory:job.history,
       appliedConditions,geometryKey:key, fluxVariant:sim.fluxVariant, appliedGeometry:b?'detail':'standard', appliedGrid:sim.levels?'local':'uniform',
       minD:D, maxD:finest.grid.D, activeCells:sim.activeCells ?? sim.grid.size,
@@ -402,13 +414,16 @@ async function solvePlan(job,choice) {
       unresolvedParts, unresolvedIds:b && Object.keys(b.hitsById).filter(id=>!b.hitsById[id]),
       counts:b?.counts, hitsById:b?.hitsById,
       boundaryLinks:b?.q.length, fallbackLinks:b?.fallback, fallbackById:b?.fallbackById,fallbackReasons:b?.fallbackReasons,fallbackByPart:b?.fallbackByPart };
-    send(job, 'selected', { ...detail, backend, quality, nx, ny, nz, maxSteps, reason, profile, unavailable, invalidate });
+    // 승인 전 정련 후보의 미리보기가 직전 안전한 벽면 지도를 덮어쓰지 않게 한다.
+    const pendingWall=job.study?.refinement==='owned'&&finest.grid.D>=256;
+    const publish=()=>send(job,'selected',{...detail,backend,quality,nx,ny,nz,maxSteps,reason,profile,unavailable,invalidate});
+    if(!pendingWall)publish();
     const geometry = modelGeometry(job.modelId,enabled);
     const setupMs=now()-planStart;
     const monitor=loadMonitor(config);
     let elapsedMs = 0, steps = 0, passes = 0, check, loads, firstConvergence;
     let nextCheck = maxSteps % period || period;
-    let preview = 6 * D;
+    let preview = pendingWall?Infinity:6*D;
     while (steps < maxSteps) {
       await ready(job);
       const t = now();
@@ -486,12 +501,29 @@ async function solvePlan(job,choice) {
         if(done&&applied.surfaceMode!=='vertex'){
           const checkpoint=async()=>{await yieldTask();await ready(job);};
           const postStart=now();
-          const study=await surfaceStudy(wallSim,geometry,{...applied,planEpoch:job.planEpoch,steps,stable:converged,previous:job.previousStudy,
+          const study=await surfaceStudy(wallSim,geometry,{...applied,tree:cached?.tree,planEpoch:job.planEpoch,steps,stable:converged,previous:job.previousStudy,
             gpu:backend==='webgpu'?gpu:null,checkpoint});
           await checkpoint();
           detail.surfaceMs=now()-postStart;
           delta=study.delta;
           const previousStable=job.previousStudy?.stable;
+          if(job.study?.refinement==='owned'&&finest.grid.D===128&&previousStable&&converged){
+            job.owners={};
+            for(const d of job.study.levels.filter(d=>d>=256)){
+              const plan=wallOwners(finest.grid,cached.tree.parts,job.previousStudy,study.record,d);
+              job.owners[d]=plan.owners;
+              detail.refinementPlan=plan;
+            }
+          }
+          if(job.study?.refinement==='owned'&&finest.grid.D>=256){
+            detail.wallOwners=job.owners[finest.grid.D];
+            if(!acceptRefinement(job.rows?.at(-1),{stable:converged,wallStatus:study.summary.status,
+              mae:study.summary.mae,coverage:study.summary.coverage,...loads?.coefficients,interfaceBalance:sim.interfaceBalance})){
+              send(job,'studyRejected',{rows:job.rows,reason:finest.grid.D+'셀 정련 미채택 · 벽면·하중·수렴 기준 미달',
+                candidate:{d:finest.grid.D,owners:detail.wallOwners,mae:study.summary.mae,coverage:study.summary.coverage,accuracy:detail.accuracy}});
+              return;
+            }
+          }
           if(job.study?.planD>128&&job.previousStudy?.d===64&&finest.grid.D===128){
             detail.refinementPlan=studyRefinement(finest.grid,job.previousStudy,study.record,
               {maxD:job.study.planD,limits:gpu.device.limits});
@@ -509,10 +541,10 @@ async function solvePlan(job,choice) {
             if((job.study?.refinement==='error'||protect)&&!job.replanned&&wallIndex<0){
               job.replanned=true;
               const focus=errorFocus(finest.grid,priorPilot,pilotStudy.record,32,finest.grid.D,protect);
-              if(focus.selected||focus.required?.length){
+              if(protect||focus.selected||focus.required?.length){
                 job.pressureFocus=focus;
                 if(protect){
-                  job.provisional={d:finest.grid.D,planEpoch:job.planEpoch,mae:pilotStudy.summary.mae,
+                  job.provisional={noCandidates:!focus.candidates&&!focus.required?.length,pilotId:job.jobId+'/'+job.planEpoch+'/'+detail.planId,d:finest.grid.D,planEpoch:job.planEpoch,mae:pilotStudy.summary.mae,
                     coverage:pilotStudy.summary.coverage,hitsById:b.hitsById,fallbackById:b.fallbackById};
                   job.protection??={};
                   job.protection[finest.grid.D]=focus;
@@ -544,6 +576,17 @@ async function solvePlan(job,choice) {
             refine=true;
             status='running';
           }
+          if(job.study){
+            const allocation=detail.allocation;
+            const live=sim.performanceStats;
+            const currentBytes=study.record.samples.length*(job.study.exportPairs?768:384);
+            allocation.hostPlanBytes+=(summary.gpu?.cacheBytes??0)+Math.max(0,currentBytes-(live?.sampleBytes??0));
+            if(allocation.hostPlanBytes>768*2**20){
+              if(!job.rows?.length)throw Error('호스트 벽면 표본 예산 초과');
+              send(job,'studyRejected',{rows:job.rows,reason:finest.grid.D+'셀 호스트 벽면 표본 예산 초과',allocation});
+              return;
+            }
+          }
           detail.allocation.peakGpuBytes=(sim.allocatedBytes??0)+(summary.gpu?.allocatedBytes??0);
           diagnostics.vertex={...diagnostics};
           Cp=study.Cp;
@@ -555,7 +598,7 @@ async function solvePlan(job,choice) {
         if(done&&job.study){
           job.rows??=[];
           const s=detail.surfaceStudy,a=detail.accuracy;
-          job.rows.push({d:finest.grid.D,planId:detail.planId,allocation:detail.allocation,planEpoch:job.planEpoch,ownership:s?.ownership,pressure:detail.pressureRefinement,steps,timeD:steps*config.conditions.uLat/D,stable:converged,...loads?.coefficients,
+          job.rows.push({...wallApplication(job.study,detail.planId,detail.pressureRefinement,job.provisional,s,converged),d:finest.grid.D,planId:detail.planId,allocation:detail.allocation,planEpoch:job.planEpoch,ownership:s?.ownership,pressure:detail.pressureRefinement,steps,timeD:steps*config.conditions.uLat/D,stable:converged,...loads?.coefficients,
             window:loads&&{start:loads.startStep,end:loads.endStep,samples:loads.samples,state:loads.state},
             levelAreas:s?.levelAreas,hitsById:b.hitsById,fallbackById:b.fallbackById,invalidByReason:s?.invalidByReason,
             sampleVersion:s?.sampleVersion,byPart:s?.byPart,bias:s?.bias,p95:s?.p95,vertexPass:a?.pass,
@@ -574,12 +617,13 @@ async function solvePlan(job,choice) {
         detail.timing={...sim.performanceStats,firstMs:job.firstMs,totalMs:now()-job.started,
           planSetupMs:setupMs,interrupted:!!job.interrupted};
         if(done&&!refine&&job===current)retainLines(job,sim,steps);
+        if(pendingWall)publish();
         postMessage({ type: 'flowSnapshot', lineSpeedRatio, seedCount:job.seedCount, lineRevision:job.lineRevision, jobId: job.jobId, planEpoch:job.planEpoch,
           status, steps, maxSteps, elapsedMs, loads:showLoads?loads:undefined, firstConvergence,
           Cp, surfaceValid, delta, linePositions, lineOffsets, geometryKey:key, diagnostics:{...diagnostics,...detail,interfaceFluxError:sim.interfaceFluxError}, ...check },
         [Cp.buffer, surfaceValid.buffer, linePositions.buffer, lineOffsets.buffer, lineSpeedRatio.buffer]);
         if(refine) return true;
-      } else if (inspect) {
+      } else if (inspect&&!pendingWall) {
         elapsedMs += now() - stamp;
         send(job, 'progress', { stage: status, steps, maxSteps, elapsedMs, loads:showLoads?loads:undefined, firstConvergence, ...check });
       }

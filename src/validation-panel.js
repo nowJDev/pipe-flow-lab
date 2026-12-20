@@ -1,4 +1,5 @@
 // 일반 모델과 독립적인 검증 조건, 진행률, 오차와 관측 결과를 표시한다.
+import {evidenceRecord} from './guide/record.js';
 import { gradeLabel } from './guide/evidence.js';
 import { dfgOptions, setDfgControls } from './dfg-controls.js';
 import { fmt } from './engineering.js';
@@ -97,9 +98,14 @@ export function validationPanel(run,stop,observe) {
   function display(r) {
     busy(false);
     if(r.status==='cancelled'&&completed.length)r={...partial,...r,rows:completed,suiteStatus:'cancelled',metrics:[]};
+    const record=evidenceRecord({channel:'validation',jobId,caseId:r.caseId??cases.value,
+      geometryKey:r.caseVersion,requested:r.requested??{backend:engine.value},applied:r.applied,
+      conditions:r.applied,policy:r.applied?.solver,rawSource:'#rows'},r.metrics??[]);
+    r={...r,record};
     state.dataset.error=String((r.suiteStatus??r.status)!=='pass');
     state.textContent=[r.observation?'표본 검사':'검증',gradeLabel(r),r.reason,r.interrupted?'일시정지 포함 · 시간 비교 제외':'',
       r.applied?.backend,r.caseVersion?'v'+r.caseVersion:'',r.timing?fmt(r.timing.totalMs/1000)+' s':''].filter(Boolean).join(' · ');
+    note([record.testId,record.codeVersion??'버전 미확인',record.appliedDevice].filter(Boolean).join(' · '));
     notify(r.status==='cancelled'?'cancel':'validationResult',r);
     if(r.suiteStatus&&r.rows?.length)return showDfg(r);
     if(r.geometryStatus) {

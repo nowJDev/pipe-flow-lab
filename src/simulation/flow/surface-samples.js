@@ -146,3 +146,13 @@ export function projectSurface(geometry,samples,values,valid) {
   }
   return {Cp,surfaceValid};
 }
+
+// 저장한 교집합의 표본으로만 부호 차이와 절대 차이를 따로 정점에 투영한다.
+export function projectPolicy(size,pairs,ids){
+  const selected=new Set(ids);
+  const mask=pairs.map(p=>selected.has(p.id)&&Number.isFinite(p.deltaCp));
+  const geometry={attributes:{position:{count:size}}};
+  const signed=projectSurface(geometry,pairs,pairs.map(p=>p.deltaCp),mask);
+  signed.absolute=projectSurface(geometry,pairs,pairs.map(p=>Math.abs(p.deltaCp)),mask).Cp;
+  return signed;
+}

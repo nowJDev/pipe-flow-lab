@@ -93,3 +93,35 @@ test('반복 재생과 비워진 기록, 분할 중 새 벽 접촉은 승인하�
   cpuAdvance(r,.001);
   assert.equal(r.interval.kind,'global');
 });
+
+import {refine,coarsen,advanceMixed,fromState} from '../src/simulation/liquid/refinement.js';
+test('목의 분할은 용량 부족 시 원상 유지하고 전 자식이 같은 구역에 돌아온 뒤에만 병합한다',()=>{
+ const s=pool();s.n=2;s.u[0]=1;
+ const p=fromState(s);
+ assert.equal(refine(p,0,8).ok,false);assert.equal(p.length,2);
+ const split=refine(p,0,9);
+ assert.ok(split.ok&&split.momentumError<1e-10&&split.volumeError===0);
+ assert.equal(p.length,9);
+ p[0].zone='neck';assert.equal(coarsen(p,1).ok,false);
+ p[0].zone=p[1].zone;
+ const before=p.reduce((a,b)=>a+b.mass*b.v[0],0);
+ p[0].v[0]+=10;p[1].v[0]-=10;
+ assert.ok(advanceMixed(p,.01)<=.25*.0025/11);
+ assert.ok(Math.abs(p.reduce((a,b)=>a+b.mass*b.v[0],0)-before)<1e-10);
+ assert.ok(coarsen(p,1).ok);assert.equal(p.length,2);
+});
+
+import * as refinement from '../src/simulation/liquid/refinement.js';
+test('국소·균일 세밀 해를 같은 유입량으로 교차 실행하고 한도가 부족하면 비교를 보류한다',()=>{
+ const s=pool();s.n=4;
+ for(let i=0;i<s.n;i++){
+   s.x[i]=s.z[i]=0;s.y[i]=.015+i*.005;s.v[i]=-.1;
+ }
+ const rows=fromState(s);
+ const a=refinement.compareThroat(rows,{width:.015,capacity:32,until:.6});
+ assert.equal(a.samples.length,5);
+ assert.ok(a.samples.every(r=>r.fluxError===0&&r.retainedError===0));
+ assert.equal(a.samples[0].passedUnits,32);
+ assert.equal(refinement.compareThroat(rows,{width:.015,capacity:31,until:.6}).reason,'capacity');
+ assert.equal(rows.length,4);
+});

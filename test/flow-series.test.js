@@ -30,3 +30,21 @@ test('공통 종료 시각을 요청하지 않은 계열은 진단용 지수만 
  const g=v.series(rows).Cd[1];
  assert.equal(g.consistency,'incomparable');
 });
+
+test('동일 장치의 독립 반복 세 개만 연속 GCI로 연결한다',()=>{
+  for(const values of [[1,1,1],[1,2,1],[1,2,3],[1,3,4],[1e308,-1e308,-1.5e308]]){
+    assert.equal(v.gridConvergence(...values).fine,null);
+  }
+  const rows=[20,40,80,160].map(d=>{
+    const row={...testRow(d),deviceId:'GPU-A'};
+    return {...row,trials:[1,2,3].map(trial=>({...row,trial}))};
+  });
+  assert.equal(v.series(rows).Cd[1].consistency,'pass');
+  rows[1].trials[0].deviceId='GPU-B';
+  assert.equal(v.series(rows).Cd[1].fine,null);
+  rows[1].trials[0].deviceId='GPU-A';
+  rows[1].trials[2].trial=1;
+  assert.equal(v.series(rows).Cd[1].fine,null);
+  rows[1].trials.pop();
+  assert.equal(v.series(rows).Cd[1].fine,null);
+});

@@ -1,8 +1,6 @@
 // 평행 평판 사이의 완전 발달 유동에서 유한체적 운동량·k·ω 방정식을 푼다.
 // 표준 SST 계수와 벽 조건 출처 https://tmbwg.github.io/turbmodels/sst.html
-const betaStar=.09,sigma2=.856;
-const gamma=(beta,sigma)=>beta/betaStar-sigma*.41**2/Math.sqrt(betaStar);
-const g1=gamma(.075,.5),g2=gamma(.0828,sigma2);
+import {betaStar,sst,wallFrequency} from './sst.js';
 
 // 중심선에서 유속 구배와 두 난류 스칼라의 플럭스가 0이다. 벽까지는 반 셀 거리다.
 function solve(diffusion,source,sink,h,wallValue,nu){
@@ -26,19 +24,9 @@ function closure({velocity,k,omega,nu,h,wallOmega}){
   const shear=array();
   for(let i=0;i<n;i++){
     const y=(i+.5)*h,w=omega[i],s=shear[i]=Math.abs(slope(velocity,i));
-    const cross=2*sigma2*slope(k,i)*slope(omega,i,wallOmega)/w;
-    const a=Math.sqrt(k[i])/(betaStar*w*y),b=500*nu/(y*y*w);
-    const f1=Math.tanh(Math.min(Math.max(a,b),4*sigma2*k[i]/(Math.max(cross,1e-20)*y*y))**4);
-    const f2=Math.tanh(Math.max(2*a,b)**2);
-    const blend=(inner,outer)=>outer+f1*(inner-outer);
-    nut[i]=.31*k[i]/Math.max(.31*w,s*f2);
-    dk[i]=nu+blend(.85,1)*nut[i];
-    dw[i]=nu+blend(.5,sigma2)*nut[i];
-    sk[i]=betaStar*w;
-    pk[i]=Math.min(nut[i]*s*s,20*sk[i]*k[i]);
-    const cd=(1-f1)*cross;
-    pw[i]=blend(g1,g2)*s*s+Math.max(0,cd);
-    sw[i]=blend(.075,.0828)*w-Math.min(0,cd)/w;
+    const r=sst(k[i],w,y,nu,s*s,s,slope(k,i)*slope(omega,i,wallOmega));
+    nut[i]=r.nut;dk[i]=r.dk;dw[i]=r.dw;
+    pk[i]=r.pk;pw[i]=r.pw;sk[i]=r.sk;sw[i]=r.sw;
   }
   return {nut,dk,dw,sk,sw,pk,pw,shear};
 }
@@ -53,7 +41,7 @@ export function channel({cells=128,turbulent=true,iterations=3000,halfHeightM=.0
   const forcing=uTau**2/halfHeightM,gradientPaM=densityKgM3*forcing;
   const full=x=>new Float64Array(cells).fill(x);
   const velocity=full(0),k=full(uTau**2/Math.sqrt(betaStar)),omega=full(0);
-  const wallOmega=60*nu/(.075*(h/2)**2),state={velocity,k,omega,nu,h,wallOmega};
+  const wallOmega=wallFrequency(nu,h/2),state={velocity,k,omega,nu,h,wallOmega};
   for(let i=0;i<cells;i++){
     const y=(i+.5)*h;
     velocity[i]=uTau*Math.log1p(.41*y*uTau/nu)/.41;

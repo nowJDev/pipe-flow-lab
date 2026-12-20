@@ -33,3 +33,21 @@ test('실제 입자 ID별 외향 교차만 보간하고 잠깐의 재진입은 �
   assert.equal(first.id,2);
   assert.ok(Math.abs(first.time-.105)<1e-10&&Math.abs(first.angle-.105)<1e-10);
 });
+
+import {tiltTrial} from '../src/simulation/liquid/motion.js';
+import * as validation from '../src/simulation/liquid/validation.js';
+test('입술 접촉만으로 유출되지 않고 회전 시작점을 가로지를 때 회전 시간만 센다',()=>{
+ const p=new Map();
+ keepCrossing(p,1,0,.01,0,0,-1,0);
+ assert.equal(keepCrossing(p,1,.01,.2,0,0,0,0),null);
+ const s={cups:[vessel('glass')],targets:[{}],time:.999};
+ tiltTrial(s,1,.002);
+ assert.ok(Math.abs(s.cups[0].omega-Math.PI/360)<1e-10);
+});
+test('정착 판정은 미수렴 이후 연속 250 ms를 요구한다',()=>{
+ const samples=[];
+ for(let i=0;i<=8;i++){
+   const stable=validation.settled(samples,{time:i*.05,height:.03,speed:.009,converged:i!==2},.005);
+   assert.equal(stable,i===8);
+ }
+});

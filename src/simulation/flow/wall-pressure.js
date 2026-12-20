@@ -122,10 +122,13 @@ function stencil({grid:g,packed},sample,options,candidates,cellRadius,audit) {
   const origin=g.local(...pointD), [ix,iy,iz]=origin.map(Math.round);
   const points=[],indices=[],addresses=[];
   const physical=options.support==='physical';
-  const radius=physical?options.radiusOverD*g.D:cellRadius;
-  if(!(radius>0&&radius<=8)) throw RangeError('복원 반경은 8셀 이내로 설정하세요.');
+  const normalRadius=physical?options.radiusOverD*g.D:cellRadius;
+  const tangentRadius=physical?(options.tangentOverD??options.radiusOverD)*g.D:cellRadius;
+  const radius=audit.radiusCells=Math.max(normalRadius,tangentRadius);
+  if(!(normalRadius>0&&tangentRadius>0&&radius<=8)) throw RangeError('복원 반경은 8셀 이내로 설정하세요.');
   const reach=Math.floor(radius+.5),width=2*reach+1;
-  const scale=physical||options.normalized?radius:1;
+  const scale=physical||options.normalized?normalRadius:1;
+  const tangentScale=physical?tangentRadius:scale;
   const stretch=options.frame==='curvature'?1+(sample.curvature??0)*radius/g.D:1;
   for(let t0=0;t0<(candidates?.length??width**3);t0++) {
     const u=candidates?candidates[t0]:t0;
@@ -138,11 +141,12 @@ function stencil({grid:g,packed},sample,options,candidates,cellRadius,audit) {
     if(x*x+y*y+z*z>radius**2) continue;
     if(distance<=1e-7){opposite++;continue;}
     const t1=a*x+b*y+c*z,t2=other[0]*x+other[1]*y+other[2]*z;
-    if(stretch>1 && (t1*t1+t2*t2)*stretch**2+distance**2>radius**2) continue;
+    if((stretch>1||normalRadius!==tangentRadius)&&
+       (t1*t1+t2*t2)*(stretch/tangentRadius)**2+(distance/normalRadius)**2>1) continue;
     const address=packed?.map[t]??t;
     if(address<0) continue;
     if(g.boundary?.tree.blocked(pointD,g.world(i,j,k))) {blocked++;continue;}
-    points.push([t1/scale,t2/scale,distance/scale]);
+    points.push([t1/tangentScale,t2/tangentScale,distance/scale]);
     indices.push(t);
     addresses.push(address);
   }

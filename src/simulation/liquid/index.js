@@ -26,6 +26,7 @@ function remember(bucket,v){
   memory.set(bucket,v);
   try{localStorage.setItem(key,JSON.stringify(Object.fromEntries(memory)));}catch{/* 메모리만 사용한다. */}
 }
+import {buildRevision} from '../../guide/record.js';
 import {assess,confidencePanel} from '../../guide/confidence.js';
 export function createLiquid(panel,publish){
   const evidence=confidencePanel('liquid');
@@ -289,10 +290,10 @@ export function createLiquid(panel,publish){
       spec.height=Math.max(170,Math.ceil(1000*pair[0].y+(port?.center[1]??0)+35))/1000;
     }
     const resident=useResident(spec,special);
-    const bucket=[5,$('quality').value,...nextTypes,spec.height,spec.rate,spec.nozzle,spec.fluid,spec.fill,spec.model,Math.ceil(spec.fill/50),spec.mm,Math.ceil(innerWidth*innerHeight*devicePixelRatio**2/1e6)];
+    const bucket=[buildRevision,spec.device,spec.mode,5,$('quality').value,...nextTypes,spec.height,spec.rate,spec.nozzle,spec.fluid,spec.fill,spec.model,Math.ceil(spec.fill/50),spec.mm,Math.ceil(innerWidth*innerHeight*devicePixelRatio**2/1e6)];
     if(special)bucket.push('resident-v2',...nextTypes,spec.fluid,spec.fill);
     const cacheKey=bucket.join('/');
-    const canCache=planned!=null&&spec.mode==='legacy'&&!spec.profile;
+    const canCache=!!buildRevision&&!buildRevision.endsWith('-dirty')&&planned!=null&&spec.mode==='legacy'&&!spec.profile;
     if(canCache&&!spec.full&&spec.model==='pbf'&&!['cpu','wasm'].includes(spec.device)&&(special?spec.device==='auto':spec.device!=='resident'))spec.record=cached(cacheKey);
 
     // 새 모드의 메모리 할당이 성공할 때까지 이전 작업과 화면을 유지한다.

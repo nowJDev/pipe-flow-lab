@@ -17,7 +17,7 @@ export function pocketSpacing(key){
 }
 export function openLog(){
   return {serial:0,previous:new Map(),ports:{},firstWater:null,firstGas:null,
-    incomingGas:0,arrivals:[],peak:0,leaks:0,exchanges:[],cycles:[],lastSign:0};
+    incomingGas:0,ventMassG:0,arrivals:[],peak:0,leaks:0,exchanges:[],cycles:[],lastSign:0};
 }
 
 // direction은 각 통과면의 법선 방향이 양수다. 상별 입자 질량은 g 단위다.
@@ -31,10 +31,14 @@ export function exchange(log,s,id,phase,direction,time,external,density=1){
   entry.events.push([time,phase,direction*s.unit/density]);
   entry.first=Math.min(entry.first,time);entry.last=Math.max(entry.last,time);
   if(s.siphon){
-    if(id==='drain'&&!phase&&direction===1)log.lastDrain=time;
+    if(id==='drain'&&!phase&&direction===1){
+      if(time-log.lastDrain>=.05-1e-10)log.draining=null;
+      log.lastDrain=time;
+    }
     if(phase&&((id==='drain'||id==='vent')&&direction===-1||id==='intake'&&direction===1))
       log.lastEntry=time;
   }
+  if(external&&phase)log.ventMassG-=direction*mass;
   if(!external||direction!==(phase?-1:1))return;
   s.flux[phase]++;
   if(phase){
@@ -140,6 +144,15 @@ export function observe(log,s,pair){
     used.add(a.id);
     a.age=a.inside>=8&&!a.outer?(largest?.age||0)+1:0;
     center(a);
+    const gamma=s.gasGamma??1,atmosphere=s.atmospherePa??101325;
+    if(!(Number.isFinite(gamma)&&gamma>=1&&atmosphere>0))throw RangeError('기체 기준 상태 오류');
+    a.absolutePa=atmosphere+a.pressure;
+    const fixed=!a.outer&&parents.length===1&&!largest?.outer&&largest?.n===a.n&&
+      a.inheritedG[largest.id]===a.massG;
+    const reference=fixed?largest.reference:null;
+    a.predictedPa=reference?reference.pressure*(reference.volume/a.volume)**gamma:null;
+    a.reference=a.outer?null:reference??{volume:a.volume,pressure:a.absolutePa};
+    a.ventedMassG=a.outer?a.massG-parents.reduce((sum,p)=>sum+(p.outer?a.inheritedG[p.id]:0),0):0;
     a.delta=external==null?null:a.pressure-external;
     if(a.age>=3){count++;volume+=a.volume;sum+=a.pressure*a.volume;}
   }
@@ -283,18 +296,7 @@ export function readPockets(s,pair){
     }else levels[k]=Math.max(levels[k],y);
   }
   const state=observe(log,s,pair);
-  if(state.column){
-    log.connected??=s.time;
-    // 배출구의 실제 교차만 본다. 잔 위로 넘친 물은 관내 지속 유출에 넣지 않는다.
-    if(log.lastDrain>=log.connected&&s.time-log.lastDrain<=.05){
-      log.draining??=s.time;
-      if(s.time-log.draining>=.25)log.siphonFlow??=s.time;
-    }else log.draining=null;
-  }else if(s.siphon){
-    if(log.connected!=null&&log.siphonFlow!=null&&log.lastEntry>=Math.max(log.connected,log.siphonFlow))
-      log.siphonBreak??=s.time;
-    log.connected=log.draining=null;
-  }
+  if(s.siphon)siphonStatus(log,state.column,s.time,log.lastDrain);
   if(s.cups[0].type.startsWith('twin')){
     if(levels.every(h=>h>=24)&&Math.abs(levels[0]-levels[1])<2000*s.d)log.balanced??=s.time;
     else log.balanced=null;
@@ -335,6 +337,48 @@ export function pocketSummary(s){
   return {...rest,count,volume,pressure,gauge,delta,sensitivity,column,ports,leaks,peak,
     peakTime:s.log.peakTime??null,gasLag:s.log.peakTime==null||firstGas==null?null:s.log.peakTime-firstGas,
     maxResidual:s.log.maxResidual,siphonFlow:s.log.siphonFlow??null,siphonBreak:s.log.siphonBreak??null,
-    firstGas,firstWater,incomingGas,toeOpen,equilibrium,cycles:Math.max(0,cycles.length-1),period:null,
+    firstGas,firstWater,incomingGas,ventMassG:s.log.ventMassG,toeOpen,equilibrium,cycles:Math.max(0,cycles.length-1),period:null,
     components:components.filter(a=>a.age>=3),details:parts.join(' · ')};
+}
+
+export function siphonStatus(log,column,time,drain){
+  if(!column){
+    log.connected=log.draining=null;
+    if(log.siphonFlow!=null&&log.lastEntry>=log.siphonFlow&&time-Math.max(log.lastEntry,drain)>=.05-1e-10)
+      log.siphonBreak??=time;
+    return;
+  }
+  log.connected??=time;
+  if(drain-log.previousDrain>=.05-1e-10)log.draining=null;
+  log.previousDrain=drain;
+  if(drain>=log.connected&&time-drain<.05-1e-10){
+    log.draining??=drain;
+    if(time-log.draining>=.25-1e-10)log.siphonFlow??=time;
+  }else log.draining=null;
+}
+
+import {labelGas} from './gpu/gas.js';
+// 대응이 일대일일 때만 동일한 기체 입자 집합, 질량과 대기 연결을 갖는다.
+export function verifyGasLabels(s,pair,labels,converged){
+  const cpu=groups(s,pair,1.5,false),parts=new Map(),reverse=new Map();
+  const fail={agrees:false,components:[]};
+  if(!converged||labels.length!==s.n)return fail;
+  for(let i=0;i<s.n;i++)if(s.phase[i]){
+    const k=labels[i],id=cpu[i];
+    if(!Number.isInteger(k)||k<1||k>s.n||reverse.has(id)&&reverse.get(id)!==k)return fail;
+    if(!parts.has(k))parts.set(k,{id,outer:false,massG:0,volume:0});
+    const part=parts.get(k);
+    if(part.id!==id||!(s.rho[i]>0))return fail;
+    reverse.set(id,k);
+    part.outer||=exterior(s,i);
+    part.massG+=s.unit*s.ref[1]/1000;
+    part.volume+=s.unit/s.rho[i];
+  }
+  return {agrees:true,components:[...parts.values()]};
+}
+export async function compareGasGPU(device,s,pair,signal){
+  const step=s.step;
+  const result=await labelGas(device,s,pair,signal);
+  if(s.step!==step)throw Error('기체 시험 중 승인 스텝 변경');
+  return {...verifyGasLabels(s,pair,result.labels,result.converged),passes:result.passes};
 }

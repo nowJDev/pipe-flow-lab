@@ -62,11 +62,39 @@ export function spillAngle(c,ml){
 
 // 입자가 경계면을 다시 통과하면 이전의 외향 기록은 무효다.
 export function keepCrossing(pending,id,t0,t1,a0,a1,h0,h1){
-  if(h1<0){pending.delete(id);return null;}
-  if(h0<0&&h1>=0){
+  if(h1<=0){pending.delete(id);return null;}
+  if(h0<=0&&h1>0){
     const f=-h0/(h1-h0);
     pending.set(id,{id,time:t0+f*(t1-t0),angle:a0+f*(a1-a0)});
   }
   const crossing=pending.get(id);
   return crossing&&t1-crossing.time>=.1?crossing:null;
+}
+
+export function settled(window,sample,d){
+  const {time,height,speed,converged}=sample;
+  if(!converged||!Number.isFinite(height+speed)||speed>.01){window.length=0;return false;}
+  window.push(sample);
+  while(window.length>1&&window[1].time<=time-.25)window.shift();
+  if(time-window[0].time<.25-1e-10)return false;
+  const heights=window.map(p=>p.height);
+  return Math.max(...heights)-Math.min(...heights)<=.1*d;
+}
+
+export function wallStats(s){
+  const c=s.cups[0],bins=Array.from({length:3},()=>({count:0,bias:0}));
+  let kinetic=0;
+  const heights=new Map();
+  for(let i=0;i<s.n;i++){
+    kinetic+=.5*s.material.density*s.d**3*(s.u[i]**2+s.v[i]**2+s.w[i]**2);
+    if(s.inv.place[i]!==1)continue;
+    const r=Math.hypot(s.x[i]-c.x,s.z[i]-c.z);
+    const bin=bins[Math.max(0,Math.min(2,Math.floor((c.R-r)/s.d)))];
+    bin.count++;bin.bias+=s.rho[i]-1;
+    if(r>c.R/2)continue;
+    const key=Math.round(s.x[i]/s.d)*1024+Math.round(s.z[i]/s.d);
+    heights.set(key,Math.max(heights.get(key)||0,s.y[i]-c.y+s.d/2));
+  }
+  return {kinetic,bias:bins.map(b=>b.count?b.bias/b.count:null),
+    center:[...heights.values()].sort((a,b)=>a-b)[Math.floor(heights.size/2)]??null};
 }

@@ -14,14 +14,18 @@ export function instrument(first=false){
     if(document.hidden&&window.trace)window.trace.invalid='탭 숨김';
   });
   window.Worker=class extends window.Worker{
+    constructor(url,...args){
+      super(url,...args);
+      this.build=new URL(url,location.href).pathname.split('/').pop();
+    }
     postMessage(m,...rest){
       if(window.plan&&m.type==='init'&&m.spec?.device===(window.plan.first?'auto':window.plan.device??'resident')){
-        const {kind,profile,adaptive,first,device}=window.plan;
+        const {kind,profile,adaptive,first,device,stableCells,reuseSteps,indirect}=window.plan;
         window.plan=null;
-        m={...m,spec:{...m.spec,validation:kind,...(first?{}:{profile,adaptive,seed:17})}};
+        m={...m,spec:{...m.spec,validation:kind,...(first?{}:{profile,adaptive,stableCells,reuseSteps,indirect,seed:17})}};
         const {mode,mm,capacity,fill,height,rate,nozzle}=m.spec;
-        const trace=this.trace=window.trace={mode,mm,capacity,fill,height,rate,nozzle,jobId:m.jobId,kind,
-          approvals:[],frames:[],samples:[]};
+        const trace=this.trace=window.trace={mode,mm,capacity,fill,height,rate,nozzle,jobId:m.jobId,kind,worker:this.build,
+          approvals:[],frames:[],samples:[],rejections:[]};
         this.addEventListener('message',({data:s})=>{
           if(trace!==window.trace||s.jobId!==trace.jobId)return;
           const receivedAtMs=stamp();
@@ -34,6 +38,7 @@ export function instrument(first=false){
             case 'frame':
               if(trace.start&&s.step>trace.start.step)trace.frames.push({...s,receivedAtMs});
               break;
+            case 'reject':trace.rejections.push(s.failure);if(s.replay)trace.replay=s.replay;break;
             case 'profile':trace.profile=s.profile;break;
             case 'sample':
               if(trace.backend&&trace.backend!==s.backend)trace.invalid='계산 장치 변경';
@@ -80,7 +85,8 @@ export async function checkFirst(page){
   return click.pass&&applied.pass;
 }
 export async function collectSupply(page,kind,profile=false,adaptive=true,device){
-  await page.evaluate(plan=>{window.trace=null;window.plan=plan;},{kind,profile,adaptive,device});
+  await page.evaluate(plan=>{window.trace=null;window.plan=plan;},{kind,profile,adaptive,device,stableCells:process.argv.includes('--stable-cells'),
+    indirect:process.argv.includes('--indirect'),reuseSteps:!process.argv.includes('--single-list')});
   await page.click('#l-apply');
   await page.waitForFunction(()=>window.trace?.invalid||window.trace?.reason!=null);
   if(!await page.evaluate(()=>!!trace.invalid)){
@@ -110,7 +116,7 @@ export function printProfile(trace){
   const {approvals,samples,frames,start,backend,reason,profile,invalid}=trace;
   const begin=start?.appliedAtMs??trace.sentAtMs;
   const costs=samples.map(s=>s.ms).filter(Number.isFinite).sort((a,b)=>a-b);
-  const stats={backend,reason,invalid,measured:!!start,approvals:approvals.length,
+  const stats={backend,reason,invalid,rejections:trace.rejections,measured:!!start,approvals:approvals.length,
     first:samples[0],last:samples.at(-1),hostMedianMs:costs[Math.floor(costs.length/2)]??null,
     display:displayStats(frames,begin,6000,approvals),profile:profile??null};
   console.log(JSON.stringify(stats));
@@ -134,18 +140,22 @@ export async function checkSupply(page,{mode,runs,kind,device}){
     if(!backend?.startsWith('WebGPU'))trace.invalid=reason||'WebGPU 미지원';
     const row=validateSupply(trace);
     const sample=samples.findLast(s=>s.step<=trace.start?.step+row.steps);
-    console.log(JSON.stringify({mode,mm,backend,reason,index,adaptive,kind:k,...row,lastSampleA:sample?.a,lastSampleStep:sample?.step}));
+    const request={device,worker:trace.worker,fill,height,rate,nozzle,seed:17,capacity:trace.capacity,
+      stableCells:process.argv.includes('--stable-cells'),reuseSteps:!process.argv.includes('--single-list'),
+      indirect:process.argv.includes('--indirect')};
+    console.log(JSON.stringify({mode,mm,backend,reason,index,adaptive,kind:k,request,rejections:trace.rejections,...row,lastSampleA:sample?.a,lastSampleStep:sample?.step}));
     return row;
   }
   if(kind==='audit6')return run('audit6',1);
-  const real=[],sim=[];
+  const real=[],sim=[],warmups=[];
   for(const k of ['real','sim']){
     if(kind&&kind!==k)continue;
     const list=k==='real'?real:sim;
     for(let i=runs===5?0:1;i<=runs;i++){
       const row=await run(k,i);
       if(i)list.push(row);
-      if(!row.safe)break;
+      else warmups.push(row);
+      // 실패한 작업은 중단하되 새 실험으로 다음 독립 회차도 측정한다.
     }
   }
   let audit;
@@ -160,6 +170,11 @@ export async function checkSupply(page,{mode,runs,kind,device}){
     realMl:seriesSummary(real,runs,r=>r.ml),progress:seriesSummary(real,runs,r=>r.progress),
     fps:seriesSummary(real,runs,r=>r.display?.fps),p95:seriesSummary(real,runs,r=>r.display?.p95,false),
     simMs:seriesSummary(sim,runs,r=>r.elapsedMs,false),audit,...qualifySeries(real,sim,audit)};
+  if(warmups.some(row=>!row.safe)){
+    results.safe=false;
+    results.pass=false;
+    results.warmupErrors=warmups.filter(row=>!row.safe).map(row=>row.errors);
+  }
   console.log('급수·표시·단기 관통 및 수치 대조',JSON.stringify(results));
   return results;
 }

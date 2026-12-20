@@ -1,6 +1,6 @@
 // 입자별 마지막 소속과 출발점을 추적해 유량, 전달량, 질량 수지를 구한다.
 import {model} from './geometry/compile.js';
-import {observe,flows} from './ports.js';
+import {observe,flows,openings} from './ports.js';
 import {fields} from './particles.js';
 import {local,lip,radius} from './vessels.js';
 
@@ -9,6 +9,7 @@ export function measure(s){
     tracks:[new Map(),new Map()],flux:{},transfer:0,returned:0,leaks:0,first:null};
   const {place,origin,events}=inv;
   const counts=[0,0,0,0],zones={};
+  const rims=s.recordPorts?s.cups.map(c=>c.shape?null:{ports:openings(c),region:()=>''}):null;
   for(let i=0;i<s.n;i++){
     const old=place[i];
     let dest=s.y[i]<=.006?3:0;
@@ -18,7 +19,7 @@ export function measure(s){
       const [x,y,z]=local(c,s.x[i],s.y[i],s.z[i]);
       if(c.shape){
         const spec=model(c.type);
-        const {zone,exited}=observe(inv,k,s.id[i],spec,[x*1000,y*1000,z*1000],s.d,s.time,s.unit);
+        const {zone,exited}=observe(inv,k,s.id[i],spec,[x*1000,y*1000,z*1000],s.d,s.time,s.unit,s.recordPorts?c:null);
         if(zone){
           dest=k+1;
           const id=(k?'B.':'A.')+zone;
@@ -27,6 +28,7 @@ export function measure(s){
         if(old===k+1)opening=exited;
         continue;
       }
+      if(rims)observe(inv,k,s.id[i],rims[k],[x*1000,y*1000,z*1000],s.d,s.time,s.unit,c);
       const t=Math.atan2(z,x),h=lip(c,t);
       const above=y-h;
       const side=x*x+z*z<=radius(c,y,t)**2;

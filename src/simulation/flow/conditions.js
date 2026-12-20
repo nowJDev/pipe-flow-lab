@@ -93,13 +93,43 @@ export function resolveConditions(input={},levels=[8],angle=270) {
 
 // 실험 자료와 외부 연구 해석기의 SI 조건만 정규화한다. 예제 LBM의 Re 허용 범위와 독립적이다.
 export function researchConditions(input){
-  const keys=['densityKgM3','muPaS','speedMs','areaM2','lengthM','turbulenceIntensity','turbulenceLengthM'];
+  const keys=['densityKgM3','speedMs','areaM2','lengthM','turbulenceIntensity','turbulenceLengthM'];
   if(keys.some(k=>!Number.isFinite(input?.[k])||input[k]<=0)||!Number.isFinite(input.yawDeg)||
       input.turbulenceIntensity>1)invalid('SI 물성·기준량과 난류 유입 조건 누락');
   if(input.groundMs!==0||input.wheelRadS!==0||input.transition!=='fully-turbulent'||input.wall!=='resolved')
     invalid('고정 지면·정지 형상·완전 난류·벽 직접 해상 조건만 대조할 수 있습니다.');
-  const {speedMs,densityKgM3,muPaS,lengthM}=input;
+  const {speedMs,densityKgM3,lengthM,mach}=input;
+  if(input.compressible||mach!==undefined&&!(Number.isFinite(mach)&&mach>=0&&mach<.3))
+    invalid('압축성 또는 Mach 범위 미지원');
+  const muPaS=input.muPaS===undefined?densityKgM3*input.nuM2S:input.muPaS;
+  const nuM2S=muPaS/densityKgM3;
+  const consistent=(x,y)=>x===undefined||Number.isFinite(x)&&Math.abs(x-y)<=1e-9*y;
+  if(!Number.isFinite(muPaS)||muPaS<=0||!consistent(input.nuM2S,nuM2S))
+    invalid('점성계수와 동점성계수 누락 또는 불일치');
   const reD=speedMs*lengthM*densityKgM3/muPaS,dynamicPressurePa=.5*densityKgM3*speedMs**2;
   if(![reD,dynamicPressurePa].every(v=>Number.isFinite(v)&&v>0))invalid('실험 물성 환산 범위 초과');
-  return {...input,reD,dynamicPressurePa};
+  if(!consistent(input.reD,reD))invalid('입력 Re와 물성 불일치');
+  return {...input,muPaS,nuM2S,reD,dynamicPressurePa};
+}
+
+export function fvmConditions(input){
+  const c=researchConditions(input);
+  if(!Number.isFinite(c.pressurePa)||c.inletPressurePa!==undefined&&
+    (!Number.isFinite(c.inletPressurePa)||c.inletPressurePa<=c.pressurePa))invalid('압력 기준 또는 구동 압력 오류');
+  const alpha=(c.alphaDeg??0)*Math.PI/180,yaw=c.yawDeg*Math.PI/180;
+  if(!Number.isFinite(c.alphaDeg??0)||!Number.isFinite(alpha)||!Number.isFinite(yaw))invalid('받음각·편요각 오류');
+  const dragAxis=[Math.cos(alpha)*Math.cos(yaw),Math.sin(alpha),Math.cos(alpha)*Math.sin(yaw)];
+  const liftAxis=[-Math.sin(alpha)*Math.cos(yaw),Math.cos(alpha),-Math.sin(alpha)*Math.sin(yaw)];
+  const k=1.5*(c.speedMs*c.turbulenceIntensity)**2;
+  const omega=Math.sqrt(k)/(.09**.25*c.turbulenceLengthM);
+  const inflow=dragAxis.map(x=>x*c.speedMs);
+  for(const [key,values] of Object.entries({dragAxis,liftAxis,inflow})){
+    const a=c[key];
+    if(a!==undefined&&(!Array.isArray(a)||a.length!==3||
+      !values.every((x,i)=>Number.isFinite(a[i])&&Math.abs(x-a[i])<=1e-9*Math.max(1,Math.abs(x)))))
+      invalid('유입 속도와 기준축 불일치 · '+key);
+  }
+  for(const [key,x] of Object.entries({k,omega}))if(!Number.isFinite(x)||x<=0||c[key]!==undefined&&
+    (!Number.isFinite(c[key])||Math.abs(c[key]-x)>1e-9*x))invalid('유입 난류량 불일치 · '+key);
+  return {...c,dragAxis,liftAxis,inflow,k,omega};
 }

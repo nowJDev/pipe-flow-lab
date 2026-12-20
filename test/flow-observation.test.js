@@ -43,3 +43,23 @@ test('평균창은 지연, 중복·누락·구간 실패와 압력 진동을 처
   assert.equal(watch(88,{...s,fluxImbalance:.002}).stable,false);
   assert.equal(watch(92,{...s,Cl:NaN}).count,0);
 });
+
+import {buildD2Case,d2Directions} from '../src/simulation/flow/d2q9.js';
+test('축방향 원점 이동 후 원통 교점과 이차장 탐침은 물리 좌표에 고정된다',()=>{
+  for(const originShift of [0,.25,.5]){
+    const {grid:g}=buildD2Case(10,{storage:'f64',originShift,intersectionRule:'stable'});
+    const at=k=>1+1e-5*(k%g.nx-.5+originShift)**2;
+    const pressure=o.probe(g,at,.04,'both');
+    assert.ok(Math.abs(pressure-1e-5*(15**2-25**2)*25/3)<1e-11);
+    for(const [k,row] of g.boundary.map.entries())if(row&&row!==0xffffffff){
+      for(let i=1;i<=8;i++){
+        const q=g.boundary.qGeom[row+i-2];
+        if(!q)continue;
+        const x=k%g.nx-.5+originShift+q*d2Directions[i][0];
+        const y=Math.floor(k/g.nx)+.5+q*d2Directions[i][1];
+        assert.ok(Math.abs(Math.hypot(x-20,y-20)-5)<1e-12);
+      }
+    }
+  }
+  assert.throws(()=>buildD2Case(10,{originShift:1}));
+});

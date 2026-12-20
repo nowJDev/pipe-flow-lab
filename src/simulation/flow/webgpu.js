@@ -23,6 +23,12 @@ export async function timed(promise, ms, release) {
 
 export class NumericError extends Error {}
 
+// popErrorScope 순서는 메모리, 검증이다. 장치 손실과 검증 오류는 재계획으로 가리지 않는다.
+export function checkAllocation([memory,validation],lost){
+  if(lost||validation)throw Error(lost||validation.message);
+  if(memory)throw Object.assign(Error(memory.message||'GPU 메모리 준비 실패'),{code:'grid-budget'});
+}
+
 // 단일 버퍼 상한만 장치 범위 안에서 요청한다. 실패한 어댑터를 재사용하지 않는다.
 export async function flowDevice(gpu,timestamps=false) {
   for(const extended of [true,false]) {
@@ -61,6 +67,8 @@ export async function connect({timestamps=false}={}) {
     const l = device.limits;
     context.limits = [l.maxBufferSize, l.maxStorageBufferBindingSize, l.maxStorageBuffersPerShaderStage,
       l.maxComputeWorkgroupsPerDimension, l.maxComputeInvocationsPerWorkgroup, l.maxComputeWorkgroupSizeX].join('/');
+    const info=device.adapterInfo;
+    context.deviceId=JSON.stringify([info?.vendor,info?.architecture,info?.device,info?.description,context.limits]);
     return context;
   } catch (error) {
     device.destroy();
@@ -89,6 +97,20 @@ function uniforms({ D, size, nx, ny, ghosts, channel }, { maxSteps, ramp, condit
   return values;
 }
 
+// 링크 뒤에 갱신할 셀 주소와 길이를 붙인다. 기존 벽면 링크의 절대 주소는 바뀌지 않는다.
+export function activeLinks(links,n){
+  if(!Number.isSafeInteger(n)||n<=0||n>links.length)throw RangeError('활성 셀 주소 길이 오류');
+  let count=0;
+  for(let k=0;k<n;k++)if(links[k]!==0xffffffff)count++;
+  if(!count)throw Error('갱신 가능한 셀이 없습니다.');
+  const packed=new Uint32Array(links.length+count+1);
+  packed.set(links);
+  let i=links.length;
+  for(let k=0;k<n;k++)if(links[k]!==0xffffffff)packed[i++]=k;
+  packed[i]=count;
+  return {links:packed,count};
+}
+
 export async function gpuLattice(context, grid, config) {
   if(config.solver?.storage?.startsWith('f64')) throw Error('GPU 장치는 배정밀 기준 경로를 지원하지 않습니다.');
   const { device, layout } = context;
@@ -105,13 +127,14 @@ export async function gpuLattice(context, grid, config) {
   const deltaField=shifted && config.localTransfer===true;
   if(grid.ghosts && shifted && !deltaField)throw Error('국소 격자 교환은 원래 분포만 지원합니다.');
   const block=Boolean(grid.packed?.block);
-  const variant={workgroupSize,population,forceMode,wallRule,block,deltaField};
+  const activeList=Boolean(config.activeList);
+  const variant={workgroupSize,population,forceMode,wallRule,block,deltaField,activeList};
   const extended=grid.solver?.wallRule==='quadratic';
   const face=config.solver?.inletRule==='face';
   const loadStride=extended?11:9;
   let pipeline=context.pipeline,outlet;
   const key=JSON.stringify([rates,extended,face,variant]);
-  if(rates.collision!=='bgk' || extended || face || shifted || block || wallRule==='conservative' || workgroupSize!==128){
+  if(activeList || rates.collision!=='bgk' || extended || face || shifted || block || wallRule==='conservative' || workgroupSize!==128){
     if(context.variant?.key!==key) {
       const code=flowShader(rates,extended,face,variant);
       const candidate=await device.createComputePipelineAsync({
@@ -134,6 +157,7 @@ export async function gpuLattice(context, grid, config) {
   const { links, ends } = grid.packed ?? planLinks(grid, true, true);
   if (grid.hidden) for(let k=0;k<n;k++) if(grid.hidden[k]) links[k]=0xffffffff;
   if (grid.ghosts && !grid.packed) for(const k of grid.ghosts) links[k]=0xffffffff;
+  const dispatch=activeList?activeLinks(links,n):{links,count:n};
   const initial = new Float32Array(19*n);
   const {conditions}=config;
   const speed=config.initialSpeed??conditions?.uLat??U;
@@ -152,7 +176,7 @@ export async function gpuLattice(context, grid, config) {
   const data=plan?.data;
   const accumulation=config.solver?.accumulation??'plain';
   if(data && !data.length) throw Error('벽 교점 누락');
-  const spec = {accumulation,loadStride,loadLinks:data?data.length/loadStride:0,size:n,linkBytes:links.byteLength,paramsBytes:params.byteLength,masked:Boolean(grid.active)};
+  const spec = {accumulation,loadStride,loadLinks:data?data.length/loadStride:0,size:n,linkBytes:dispatch.links.byteLength,paramsBytes:params.byteLength,masked:Boolean(grid.active)};
   if (!allows(device.limits,D,spec)) throw Error('경계 자료가 GPU 한도를 초과합니다.');
   const massSpec=massPlan(grid,config,directions,opposite);
   const budget=estimateBuffers(spec);
@@ -180,7 +204,7 @@ export async function gpuLattice(context, grid, config) {
       }
       const a = allocate(initial.byteLength, B.STORAGE, initial);
       const b = allocate(initial.byteLength, B.STORAGE);
-      const ids = allocate(links.byteLength, B.STORAGE, links);
+      const ids = allocate(dispatch.links.byteLength, B.STORAGE, dispatch.links);
       field = allocate(n*16, B.STORAGE | B.COPY_SRC);
       fault = allocate(4, B.STORAGE | B.COPY_SRC);
       defaultStaging = allocate(n*16+header, B.COPY_DST | B.MAP_READ);
@@ -189,7 +213,12 @@ export async function gpuLattice(context, grid, config) {
       if(massSpec)mass=await massSpec.create(device,allocate,populations,ids,initial);
       if(data) loads=await gpuLoads(context,allocate,populations,data,accumulation,loadStride,variant,plan.reference);
       if(deltaField && !context.deltaReduce) context.deltaReduce=await reducers(device,true);
-      reduce = reduction(deltaField?{device,reduce:context.deltaReduce}:context,allocate,n,field,constants,grid.active);
+      let pipelines=deltaField?context.deltaReduce:context.reduce;
+      if(config.compensated){
+        const id=deltaField?'deltaCompensated':'compensated';
+        pipelines=context[id]??=await reducers(device,deltaField,true);
+      }
+      reduce = reduction({device,reduce:pipelines},allocate,n,field,constants,grid.active);
       groups = [[a, b], [b, a]].map(pair => device.createBindGroup({
         layout, entries: [...pair, ids, field, constants, fault].map((buffer, binding) =>
           ({ binding, resource: binding === 4 ? { buffer, size: 32 } : { buffer } })),
@@ -197,7 +226,7 @@ export async function gpuLattice(context, grid, config) {
       await timed(device.queue.onSubmittedWorkDone(), 3000);
     } finally {
       const errors = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
-      if (errors.some(Boolean) || context.failed) throw Error(context.failed || 'GPU 메모리 준비 실패');
+      checkAllocation(errors,context.failed);
     }
   } catch (error) {
     dispose();
@@ -210,7 +239,7 @@ export async function gpuLattice(context, grid, config) {
     pass.setPipeline(pipeline);
     pass.setBindGroup(0,groups[step%2],[step*stride]);
     if(indirect)pass.dispatchWorkgroupsIndirect(indirect,0);
-    else pass.dispatchWorkgroups(Math.ceil(n/workgroupSize));
+    else pass.dispatchWorkgroups(Math.ceil(dispatch.count/workgroupSize));
     if(grid.channel) {
       pass.setPipeline(outlet);
       pass.setBindGroup(0,groups[step%2],[step*stride]);
@@ -268,6 +297,6 @@ export async function gpuLattice(context, grid, config) {
   }
 
   return { grid, rho, deltaRho, velocity, conditions, takeLoads:loads?.take, check:createCheck(rho,velocity,ends), advance, dispose,
-    allocatedBytes, massBalance:mass?.massBalance, stagingBytes:n*16+header, header, encodeStep, copy, read, reduce, populations, field, fault,
+    dispatchCount:dispatch.count, allocatedBytes, massBalance:mass?.massBalance, stagingBytes:n*16+header, header, encodeStep, copy, read, reduce, populations, field, fault,
     readField:()=>advance(0,0,false,true) };
 }

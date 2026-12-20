@@ -1,0 +1,95 @@
+{
+  "chrome": "159.0.8154.112",
+  "results": [
+    {
+      "scenario": "bootUp",
+      "agrees": true,
+      "passes": 32,
+      "components": 1,
+      "outer": 1,
+      "massG": 457.6749999997207,
+      "errorG": 2.794422471197322e-10
+    },
+    {
+      "scenario": "bootSide",
+      "agrees": true,
+      "passes": 32,
+      "components": 1,
+      "outer": 1,
+      "massG": 229.6124999999281,
+      "errorG": 7.196376827778295e-11
+    },
+    {
+      "scenario": "bootDown",
+      "agrees": true,
+      "passes": 32,
+      "components": 1,
+      "outer": 1,
+      "massG": 458.0999999997203,
+      "errorG": 2.7984015105175786e-10
+    },
+    {
+      "scenario": "hourglass",
+      "agrees": true,
+      "passes": 24,
+      "components": 2,
+      "outer": 0,
+      "massG": 5.572799999999877,
+      "errorG": 1.2256862191861728e-13
+    },
+    {
+      "scenario": "hourglassWide",
+      "agrees": true,
+      "passes": 24,
+      "components": 1,
+      "outer": 0,
+      "massG": 7.538399999999823,
+      "errorG": 1.7674750552032492e-13
+    },
+    {
+      "scenario": "dry",
+      "agrees": true,
+      "passes": 48,
+      "components": 1,
+      "outer": 1,
+      "massG": 97.97220000002949,
+      "errorG": 2.948752353404416e-11
+    },
+    {
+      "scenario": "primed",
+      "agrees": true,
+      "passes": 40,
+      "components": 1,
+      "outer": 1,
+      "massG": 97.18380000002821,
+      "errorG": 2.8208546609675977e-11
+    },
+    {
+      "scenario": "vented",
+      "agrees": true,
+      "passes": 40,
+      "components": 1,
+      "outer": 1,
+      "massG": 97.15140000002816,
+      "errorG": 2.816591404553037e-11
+    },
+    {
+      "scenario": "twin",
+      "agrees": true,
+      "passes": 32,
+      "components": 1,
+      "outer": 1,
+      "massG": 83.19999999999189,
+      "errorG": 8.114398042380344e-12
+    },
+    {
+      "scenario": "twinClosed",
+      "agrees": true,
+      "passes": 32,
+      "components": 2,
+      "outer": 1,
+      "massG": 82.50879999999302,
+      "errorG": 6.991740519879386e-12
+    }
+  ]
+}

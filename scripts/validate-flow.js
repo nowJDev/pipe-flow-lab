@@ -107,7 +107,7 @@ async function cylinder(gpu,tick,request) {
       for(let run=1;run<=request.repeats;run++){
         const row=await steady(gpu,setup,v=>tick({...v,run}),request,q9?.d2Lattice);
         if(gpu?.failed)throw Error(gpu.failed);
-        const graded=gradeDfg(row,dfg,profile);
+        const graded=gradeDfg({...row,trial:run},dfg,profile);
         if(request.stopT){
           const other=profile==='target'?'precision':'target';
           const {status,metrics,reasons}=regradeDfg(row,dfg,other);

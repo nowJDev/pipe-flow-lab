@@ -39,3 +39,41 @@ export function blocked(cache,i,j,d){
   }
   return false;
 }
+
+// 반경 2d의 poly6을 중점 적분한다. 기울기는 PBF에서 쓰는 무차원 좌표 기준이다.
+const quadrature=[];
+let sum=0;
+for(let i=-8;i<8;i++)for(let j=-8;j<8;j++)for(let k=-8;k<8;k++){
+  const x=(i+.5)/4,y=(j+.5)/4,z=(k+.5)/4,q=1-(x*x+y*y+z*z)/4;
+  if(q<=0)continue;
+  sum+=q**3;
+  quadrature.push([x,y,z,q**3,1.5*q*q]);
+}
+export function volumeField(d,distance,axial){
+  const nodes=new Map(),step=d/4;
+  function sample(i,j,k){
+    const key=(i*4096+j)*4096+k;
+    if(nodes.has(key))return nodes.get(key);
+    let b=0,u=0,v=0,w=0;
+    for(const [x,y,z,r,g] of quadrature)if(distance(i*step+x*d,j*step+y*d,k*step+z*d)<0){
+      b+=r;u+=x*g;v+=y*g;w+=z*g;
+    }
+    const row=[b/sum,u/sum,v/sum,w/sum];
+    if(nodes.size>=65536)nodes.clear();
+    nodes.set(key,row);
+    return row;
+  }
+  return (X,Y,Z)=>{
+    const radius=Math.hypot(X,Z);
+    const x=(axial?radius:X)/step,y=Y/step,z=axial?0:Z/step;
+    const a=Math.floor(x),b=Math.floor(y),c=Math.floor(z),out=[0,0,0,0];
+    for(let i=a;i<=a+1;i++)for(let j=b;j<=b+1;j++)for(let k=c;k<=c+1;k++){
+      const weight=(1-Math.abs(x-i))*(1-Math.abs(y-j))*(1-Math.abs(z-k));
+      if(!weight)continue;
+      const row=sample(i,j,k);
+      for(let l=0;l<4;l++)out[l]+=weight*row[l];
+    }
+    if(axial){out[3]=out[1]*Z/(radius||1);out[1]*=X/(radius||1);}
+    return out;
+  };
+}

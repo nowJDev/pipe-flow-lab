@@ -43,8 +43,16 @@ export function metrics([delta,norm,input,output]) {
     fluxImbalance:Math.abs(input-output)/Math.max(Math.abs(input),1e-10)};
 }
 
-export async function reducers(device,deltaField=false) {
-  const code=deltaField?reduceCode.replaceAll('f.x*u.x','(1.+f.x)*u.x'):reduceCode;
+export async function reducers(device,deltaField=false,compensated=false) {
+  let code=deltaField?reduceCode.replaceAll('f.x*u.x','(1.+f.x)*u.x'):reduceCode;
+  if(compensated)code=code.replace('for(var k=i;k<arrayLength(&partial);k+=128u){v+=partial[k];}',`
+ var correction=vec4f(0.);
+ for(var k=i;k<arrayLength(&partial);k+=128u){
+   let term=partial[k]-correction;
+   let next=v+term;
+   correction=(next-v)-term;
+   v=next;
+ }`);
   const module = device.createShaderModule({code});
   return Promise.all(['first','last'].map(entryPoint=>
     device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})));

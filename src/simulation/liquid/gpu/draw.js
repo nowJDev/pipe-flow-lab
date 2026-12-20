@@ -16,13 +16,14 @@ export async function createDraw(device,canvas,buffers,onMesh){
     color:{operation:'add',srcFactor:'one',dstFactor:'one'},
     alpha:{operation:'max',srcFactor:'one',dstFactor:'one'},
   }};
-  const [opaque,particles,front,post,grid]=await Promise.all([
+  const [opaque,particles,front,post,grid,ids]=await Promise.all([
     {vertex:{entryPoint:'opaque',module,buffers:[{arrayStride:12,attributes:[{shaderLocation:0,format:'float32x3',offset:0}]}]},fragment:{module,entryPoint:'mask',targets:[]},depthStencil},
     {vertex:{entryPoint:'particle',module},fragment:{module,entryPoint:'accumulate',targets:[{format}]},depthStencil},
     {vertex:{entryPoint:'particle',module},fragment:{module,entryPoint:'accumulate',targets:[target]},
       depthStencil:{...depthStencil,depthWriteEnabled:false}},
     {vertex:{entryPoint:'screen',module},fragment:{module,entryPoint:'water',targets:[{format}]}},
     {vertex:{entryPoint:'gridCell',module},fragment:{module,entryPoint:'gridColor',targets:[{format}]},depthStencil},
+    {vertex:{entryPoint:'particle',module},fragment:{module,entryPoint:'identity',targets:[{format:'rg32uint'}]},depthStencil},
   ].map(desc=>device.createRenderPipelineAsync({layout:'auto',...desc})));
   const blur=await Promise.all([0,1,2,3].map(direction=>device.createRenderPipelineAsync({
     layout:'auto',vertex:{entryPoint:'screen',module},fragment:{module,entryPoint:'blur',constants:{direction},targets:[{format:'rgba16float'}]}
@@ -33,8 +34,17 @@ export async function createDraw(device,canvas,buffers,onMesh){
   const resource=(binding,buffer)=>({binding,resource:{buffer}});
   const bind=(pipeline,entry)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[resource(0,uniform),entry]});
   const args=make(16,U.STORAGE|U.INDIRECT|U.COPY_SRC);
-  const layers=buffers.map(buffer=>[front,particles].map(pipeline=>device.createBindGroup({
-    layout:pipeline.getBindGroupLayout(0),entries:[resource(0,uniform),resource(1,buffer),resource(7,args)]})));
+  const capacity=buffers[0].size/pointBytes;
+  const links=make(4*capacity,U.STORAGE),streams=make(4*capacity,U.STORAGE),axes=make(16*capacity,U.STORAGE);
+  const jets=await Promise.all(['jetBin','jetShapes'].map(async(entryPoint,i)=>{
+    const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}});
+    const groups=buffers.map(buffer=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
+      entries:[resource(0,uniform),resource(1,buffer),resource(4,cells),resource(8,links),
+        ...(i?[resource(9,axes),resource(11,streams)]:[])]}));
+    return {pipeline,groups};
+  }));
+  const layers=buffers.map(buffer=>[front,particles,ids].map(pipeline=>device.createBindGroup({
+    layout:pipeline.getBindGroupLayout(0),entries:[resource(0,uniform),resource(1,buffer),resource(7,args),resource(10,axes),resource(11,streams)]})));
   let mesh,meshPipeline,meshGroup,meshError,request;
   device.pushErrorScope('out-of-memory');
   device.pushErrorScope('validation');
@@ -53,7 +63,7 @@ export async function createDraw(device,canvas,buffers,onMesh){
     entries:[resource(0,uniform),resource(1,buffer),resource(4,cells)]}));
   const meshes=new Map();
   let ping=[],filters=[];
-  let depth,wallDepth,glass,volume,quad,frame;
+  let depth,wallDepth,glass,volume,nearest,quad,frame;
   const masks=new Map();
   function camera(m){
     frame=m;
@@ -80,22 +90,24 @@ export async function createDraw(device,canvas,buffers,onMesh){
     const kind=['surface','particles','speed','density','grid'].indexOf(mode);
     const water=kind===0;
     if(!depth||canvas.width!==width||canvas.height!==height){
-      wallDepth?.destroy();depth?.destroy();glass?.destroy();volume?.destroy();
+      wallDepth?.destroy();depth?.destroy();glass?.destroy();volume?.destroy();nearest?.destroy();
       canvas.width=width;canvas.height=height;
       const size={width,height};
       const usage=GPUTextureUsage.RENDER_ATTACHMENT;
       depth=device.createTexture({size,format:'depth24plus',usage:usage|GPUTextureUsage.COPY_SRC});
       wallDepth=device.createTexture({size,format:'depth24plus',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING});
       glass=device.createTexture({size,format:'depth24plus',usage:usage|GPUTextureUsage.TEXTURE_BINDING});
-      for(const pipeline of [particles,front,grid,post]){
+      for(const pipeline of [particles,front,grid,post,ids]){
         masks.set(pipeline,device.createBindGroup({layout:pipeline.getBindGroupLayout(1),
-          entries:[{binding:0,resource:glass.createView()},...([particles,front].includes(pipeline)?[{binding:1,resource:wallDepth.createView()}]:[])]}));
+          entries:[{binding:0,resource:glass.createView()},...([particles,front,ids].includes(pipeline)?[{binding:1,resource:wallDepth.createView()}]:[])]}));
       }
       volume=device.createTexture({size,format:'rgba16float',usage:usage|GPUTextureUsage.TEXTURE_BINDING});
+      nearest=device.createTexture({size,format:'rg32uint',usage:usage|GPUTextureUsage.TEXTURE_BINDING});
       for(const t of ping)t.destroy();
       ping=[0,1].map(()=>device.createTexture({size,format:'rgba16float',usage:usage|GPUTextureUsage.TEXTURE_BINDING}));
       filters=blur.map((pipeline,i)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
-        entries:[resource(0,uniform),{binding:2,resource:(i?ping[1-i%2]:volume).createView()},{binding:6,resource:volume.createView()}]}));
+        entries:[resource(0,uniform),{binding:2,resource:(i?ping[1-i%2]:volume).createView()},{binding:6,resource:volume.createView()},
+          {binding:12,resource:nearest.createView()},{binding:13,resource:glass.createView()}]}));
       quad=bind(post,{binding:2,resource:ping[1].createView()});
     }
     const enc=device.createCommandEncoder(),output=context.getCurrentTexture().createView();
@@ -115,6 +127,15 @@ export async function createDraw(device,canvas,buffers,onMesh){
       }else onMesh?.({step,selected,resolution,applied:null,reason:resolution+'³ 요청 · 수면 유지 · '+(meshError||(resolution>mesh?.size?'GPU 격자 한도 초과':'수직 유리컵·긴 유리컵·비커에서 모인 물이 필요합니다.'))});
     }
     request=key;
+    if(water&&n)device.queue.writeBuffer(streams,0,state.stream,0,n);
+    if(water&&frame.rounds===4&&n){
+      enc.clearBuffer(cells);
+      const compute=enc.beginComputePass();
+      for(const {pipeline,groups} of jets){
+        compute.setPipeline(pipeline);compute.setBindGroup(0,groups[read]);compute.dispatchWorkgroups(Math.ceil(n/64));
+      }
+      compute.end();
+    }
     if(kind===4){
       enc.clearBuffer(cells);
       const count=enc.beginComputePass();
@@ -154,6 +175,10 @@ export async function createDraw(device,canvas,buffers,onMesh){
     }
     pass.end();
     if(water){
+      const idPass=enc.beginRenderPass({colorAttachments:[layer(nearest.createView())],
+        depthStencilAttachment:{...ds,depthLoadOp:'load'}});
+      idPass.setPipeline(ids);idPass.setBindGroup(0,layers[read][2]);idPass.setBindGroup(1,masks.get(ids));
+      idPass.draw(6,n);idPass.end();
       for(let i=0;i<2*(frame.rounds||2);i++){
         const j=i<2?i:2+i%2;
         const filter=enc.beginRenderPass({colorAttachments:[layer(ping[i%2].createView())]});

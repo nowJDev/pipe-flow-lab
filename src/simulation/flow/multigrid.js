@@ -1,5 +1,5 @@
 // 레벨별 두 번의 하위 스텝을 제출하고 같은 물리 시각의 활성 셀만 집계한다.
-import { gpuLattice, timed } from './webgpu.js';
+import { gpuLattice, timed, checkAllocation } from './webgpu.js';
 import { metrics } from './reduce.js';
 import { couple, selectExchange, balanceReport } from './coupling.js';
 import { localRates,tau } from './conditions.js';
@@ -40,10 +40,14 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
   if(config.solver?.wallRule==='quadratic'||grids.some(g=>g.solver?.wallRule==='quadratic'))
     throw Error('국소 격자의 이차 벽 보간은 지원하지 않습니다.');
   const plans=[],args=[];
-  let estimate=0,hostBytes=0;
+  // 직전 해석기는 dispose 후 교체한다. 남아 있는 표본·표시 배열과 호스트 준비 단계의 최고값은 별도 계상한다.
+  const {hostLive=0,gpuLive=0,sampleBytes=0}=config;
+  if(![hostLive,gpuLive,sampleBytes].every(v=>Number.isSafeInteger(v)&&v>=0))throw Error('격자 메모리 추정 오류');
+  let estimate=gpuLive,hostBytes=hostLive+sampleBytes,temporaryBytes=0;
   for(const [i,g] of grids.entries()) {
     const candidate=config.sparse||g.tiles?packLocal(g,grids[i+1],config):g;
     const plan=g.tiles||compressedBytes(candidate)<0?candidate:g;
+    temporaryBytes=Math.max(temporaryBytes,candidate.packed?.temporaryBytes??0);
     plans.push(plan);
     args.push(dispatchArgs(limits,plan.size,workgroupSize));
     // 19개 예외 주소 한 행의 최대 수는 옆면 셀과 물체 교차 링크 수의 합이다.
@@ -51,8 +55,9 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     const rows=Math.min(g.size,2*g.nx*(g.ny+g.nz)+hits);
     const shape={accumulation:config.solver?.accumulation,loadLinks:config.conditions?.requestLoads&&!config.loadError?hits:0,size:plan.size,linkBytes:plan.packed?.links.byteLength??4*(g.size+19*rows+3*hits),masked:true,
       paramsBytes:config.maxSteps*substeps(g)*Math.max(32,limits.minUniformBufferOffsetAlignment)};
+    if(config.activeList)shape.linkBytes+=4*(plan.size+1);
     if(!allows(limits,g.D,shape) || limits.maxStorageBuffersPerShaderStage<(auditFlux?7:6))
-      throw Error('국소 격자 버퍼 한도 초과');
+      throw Object.assign(Error('국소 격자 버퍼 한도 초과'),{code:'grid-budget'});
     const spec=estimateBuffers(shape);
     estimate+=spec.total+(doubleRead?spec.inspect:0)+(dispatch==='indirect'?12:0);
     if(population==='shifted') hostBytes+=4*(plan.size+(plan.packed?g.size:0));
@@ -65,11 +70,12 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
       const errors=planes*(g.faces.byteLength+(reduceFlux?16:0));
       if(Math.max(index,errors)>Math.min(limits.maxStorageBufferBindingSize,limits.maxBufferSize)
         || Math.ceil(Math.max(g.ghosts.length,g.covered.length/2,g.faces.length/4)/128)>limits.maxComputeWorkgroupsPerDimension)
-        throw Error('격자 교환 버퍼 한도 초과');
+        throw Object.assign(Error('격자 교환 버퍼 한도 초과'),{code:'grid-budget'});
       estimate+=index+errors+(reduceFlux?planes*(doubleRead?32:16):errors)+80;
       hostBytes+=index+g.ghosts.byteLength+g.covered.byteLength+g.faces.byteLength;
     }
   }
+  hostBytes=Math.max(hostBytes+temporaryBytes,(grids[0].hostPlanBytes??0)+hostLive+sampleBytes);
   if(hostBytes>Math.min(config.hostBudget??Infinity,768*2**20)) throw Object.assign(Error('국소 격자 호스트 메모리 예산 초과 · 호스트 '+hostBytes+' B, GPU '+estimate+' B'),{code:'grid-budget'});
   if(estimate>Math.min(config.gpuBudget??Infinity,768*2**20)) throw Object.assign(Error('국소 격자 메모리 예산 초과 · GPU '+estimate+' B'),{code:'grid-budget'});
   const levels=[], buffers=[], interfaces=[],indirect=[],headers=[];
@@ -99,13 +105,14 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     device.pushErrorScope('out-of-memory');
     try {
       for(const [i,level] of levels.entries()) {
+        if(config.activeList)args[i]=dispatchArgs(limits,level.dispatchCount,workgroupSize);
         if(dispatch==='indirect') indirect.push(allocate(12,GPUBufferUsage.INDIRECT,args[i]));
         if(doubleRead) headers.push(allocate(level.header,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST));
         if(i) interfaces.push(couple({device,exchange,reduceFlux,doubleRead,solver:transferSolver},levels[i-1],level,allocate));
       }
     } finally {
       const errors=await Promise.all([device.popErrorScope(),device.popErrorScope()]);
-      if(errors.some(Boolean)) throw Error(errors.find(Boolean).message);
+      checkAllocation(errors,context.failed);
     }
   } catch(error) {
     dispose();
@@ -123,7 +130,7 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
   }
 
   const performanceStats={submissions:0,readBytes:0,setupMs:performance.now()-start,solveMs:0,
-    dispatch,workgroupSize,doubleRead,reduceFlux,layout,hostBytes,estimatedBytes:estimate};
+    dispatch,workgroupSize,doubleRead,reduceFlux,layout,hostBytes,hostLive,sampleBytes,temporaryBytes,estimatedBytes:estimate};
   async function advance(from,to,inspect=false,display=true) {
     const ticket=await reads.acquire(to,display);
     try {
@@ -185,7 +192,7 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
     :levels.at(-1).takeLoads;
   const sim={...levels[0],encodeStep:(pass,step)=>encode(pass,0,step),takeLoads,fluxVariant:exchange.variant,levels,advance,dispose,readField:()=>advance(0,0,false,true),
     performanceStats,blockStats:grids.map((g,i)=>({d:g.D,blocks:g.tiles?.length??1,candidates:g.candidates??1,
-      slots:plans[i].size,ghosts:g.ghosts?.length??0,planEpoch})),
+      slots:plans[i].size,dispatched:levels[i].dispatchCount,ghosts:g.ghosts?.length??0,planEpoch})),
     allocatedBytes:levels.reduce((s,l)=>s+l.allocatedBytes,0)+buffers.reduce((s,b)=>s+b.size,0),
     sparse:Boolean(config.sparse&&plans.some(g=>g.packed)),activeCells:grids.reduce((s,g)=>s+g.activeCells,0)};
   sim.denseBytes=sim.allocatedBytes-plans.reduce((s,g)=>s+compressedBytes(g),0);

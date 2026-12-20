@@ -60,3 +60,25 @@ test('벽면 재구성은 동압으로 정규화하며 표시용 색 범위로 �
   assert.equal(summary.orderCounts[2],summary.count);
   assert.equal(summary.gpu.used,false);
 });
+
+test('0.025D 물리 반경과 독립 접선 반경은 5셀 제한 없이 제조 압력 극값을 복원한다',()=>{
+  const grid=domain(null,270,8);
+  const sample={pointD:[0,0,0],normal:[0,0,1],partId:'plate'};
+  const opts={support:'physical',radiusOverD:.025,wallBackend:'gpu'};
+  for(const [d,r] of [[64,1.6],[128,3.2],[256,6.4]]){
+    grid.D=d;
+    const audit={};
+    const st=wallStencil({grid},sample,opts,undefined,audit);
+    assert.equal(audit.radiusCells,r);
+    if(d===64)continue;
+    assert.equal(st.order,2);
+    const peak=st.weights.reduce((sum,w,i)=>sum+w*(8-st.points[i].reduce((n,x)=>n+x*x,0)),0);
+    assert.ok(Math.abs(peak-8)<1e-8);
+    const narrow=wallStencil({grid},sample,{...opts,tangentOverD:.02});
+    assert.ok(narrow.indices.length<st.indices.length);
+    assert.ok(narrow.points.every(([x,y])=>x*x+y*y<=1+1e-10));
+  }
+  assert.equal(wallWeights(points.filter(p=>p[2]===1)),null);
+  const sharp=wallStencil({grid},{...sample,curvature:1000},{...opts,frame:'curvature'});
+  assert.equal(sharp,null);
+});

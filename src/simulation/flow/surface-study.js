@@ -1,4 +1,5 @@
 // 동일 시각·면·거리의 표본만 대응시키고 면적 가중 압력 통계를 반환한다.
+import { sampleOwners } from './coupling.js';
 import { U } from './lbm.js';
 import { interpolate } from './sample.js';
 import { localFallback } from './mesh-boundary.js';
@@ -55,7 +56,7 @@ export function pairWallSamples(previous,record) {
     const coarse=j!==undefined&&matching(p,previous.samples[j])?observation(previous,j):null;
     const fine=observation(record,i);
     const deltaCp=coarse?.valid&&fine.valid?fine.cp-coarse.cp:null;
-    return {partId,id,side,areaD2,coarse,fine,deltaCp};
+    return {partId,id,side,areaD2,pointD:p.pointD,indices:p.indices,barycentric:p.barycentric,coarse,fine,deltaCp};
   });
 }
 
@@ -169,7 +170,7 @@ function offset(levels,tree,p,r,row,i) {
 // 격자 인스턴스가 수명을 소유한다. 주소·경계·표본 버전이 바뀌면 재사용하지 않는다.
 const caches=new WeakMap();
 function weightsCache(level,geometry,study,epoch,version){
-  const key=JSON.stringify([epoch,version,study.support,study.radiusOverD,study.normalized,
+  const key=JSON.stringify([epoch,version,study.support,study.radiusOverD,study.tangentOverD,study.normalized,
     study.frame,study.expand,study.regularization,study.wallBackend,study.audit]);
   const old=caches.get(level);
   if(old?.key===key&&old.geometry===geometry&&old.boundary===level.grid.boundary&&old.map===level.packed?.map)
@@ -203,14 +204,13 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
   const n=samples.length,output=new Float32Array(n);
   const info={used:false,maxCpError:null,allocatedBytes:0,reason:null,cacheHits:0,cacheBytes:0,
     searchChecked:0,searchMismatch:0,audit:study.audit??'full',checked:0,searchMs:0,weightsMs:0,qrRows:0,qrRejected:0,qrBytes:0,qrMs:0};
-  const byOwner=new Map(),assigned=new Map();
-  for(const level of levels) if(level.grid.ownsWalls)
-    for(const part of level.grid.boundary.tree.parts) assigned.set(part.id,level);
+  const byOwner=new Map();
+  const assigned=levels.some(l=>l.grid.ownsWalls)?sampleOwners(levels,samples):null;
   row.localD=new Uint16Array(n);
   row.order=new Uint8Array(n);
   for(const key of ['gain','condition','fallbackRate','radiusOverD','residual']) row[key]=new Float32Array(n).fill(NaN);
   for(let i=0;i<n;i++) {
-    const l=assigned.get(samples[i].partId)??levels.at(-1);
+    const l=assigned?.[i]??levels.at(-1);
     if(!byOwner.has(l)) byOwner.set(l,[]);
     byOwner.get(l).push(i);
     row.owner[i]=levels.indexOf(l);
@@ -234,7 +234,7 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
           const t=performance.now();
           try {
             neighbors=await session.neighbors(grid,batchIds.map(i=>samples[i]),
-              study.support==='physical'?study.radiusOverD*grid.D:3.2);
+              study.support==='physical'?Math.max(study.radiusOverD,study.tangentOverD??0)*grid.D:3.2);
           } catch(error) {info.reason=error.message;}
           info.searchMs+=performance.now()-t;
         }
@@ -346,6 +346,11 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
     else if(info.maxCpError>1e-4) info.reason='GPU 압력 대조 오차 초과';
     else {row.values=output;info.used=true;}
   }
+  const valid=row.valid.reduce((n,x)=>n+x,0);
+  info.invalid=n-valid;
+  info.linearRows=row.order.reduce((n,x)=>n+Number(x===1),0);
+  info.cpuWeights=valid-info.qrRows;
+  info.cpuPressure=info.used?0:valid;
   return info;
 }
 
@@ -362,7 +367,7 @@ export async function surfaceStudy(sim,geometry,options={}) {
   if(mode!=='wall' && (mode!=='offset' || !Array.isArray(distancesOverD) || !distancesOverD.length ||
     distancesOverD.some(r=>!(r>0 && Number.isFinite(r))))) throw RangeError('표면 거리 설정 오류');
   const plan=surfaceSamples(geometry,tree,options.partitionTree), {samples}=plan, n=samples.length;
-  if(options.study?.frame==='curvature') estimateCurvature(samples);
+  if(options.study?.frame==='curvature'||options.study?.refinement==='owned') estimateCurvature(samples);
   const rows=(mode==='wall'?[0]:distancesOverD).map(distanceOverD=>({distanceOverD,values:new Float64Array(n),
     valid:new Uint8Array(n),owner:new Int16Array(n).fill(-1),reasons:new Array(n)}));
   let gpu;
@@ -411,8 +416,8 @@ export async function surfaceStudy(sim,geometry,options={}) {
   }
   const result={record,summary,...projectSurface(geometry,samples,rows[0].values,rows[0].valid)};
   if(mode==='wall'&&options.study){
-    if(options.study.exportPairs) summary.samples=samples.map(({id,partId,side,areaD2},i)=>
-      ({id,partId,side,areaD2,...observation(record,i)}));
+    if(options.study.exportPairs) summary.samples=samples.map(({id,partId,side,areaD2,pointD},i)=>
+      ({id,partId,side,areaD2,pointD,...observation(record,i)}));
     if(previous && summary.commonCount && previous.stable && record.stable && !summary.ownership.reducedAreaD2){
       const pairs=pairWallSamples(previous,record);
       result.delta=projectDifferences(geometry,samples,pairs);

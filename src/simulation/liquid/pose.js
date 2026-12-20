@@ -36,3 +36,9 @@ export function extent(c){
   }
   return a;
 }
+
+export function poseAt(c,t,f){
+  const e=new Euler().setFromQuaternion(interpolate(c,t,f),'ZYX');
+  const lerp=k=>c[k]+f*(t[k]-c[k]);
+  return {...c,x:lerp('x'),y:lerp('y'),z:lerp('z'),a:-e.z,rx:e.x,ry:e.y};
+}

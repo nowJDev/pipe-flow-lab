@@ -11,11 +11,14 @@ export function schedule(d,u,stopT){
 
 export function probe(grid,at,u,method){
   const d=grid.D;
-  const wx=['quadratic','both'].includes(method)?[1.875,-1.25,.375]:[1.5,-.5];
+  const quadratic=['quadratic','both'].includes(method);
   const wy=['transverse','both'].includes(method)?[1.125,-.125]:[1];
   const pressure=[];
   for(const sign of [-1,1]){
     const x=sign<0?1.5*d:2.5*d+1;
+    // 고정된 x/D=1.5, 2.5까지 유체 측 셀 중심에서 외삽한다.
+    const t=.5+sign*(grid.solver?.originShift??0);
+    const wx=quadratic?[(1+t)*(2+t)/2,-t*(2+t),t*(1+t)/2]:[1+t,-t];
     let sum=0;
     for(let j=0;j<wy.length;j++)for(const y of [2*d-1-j,2*d+j]){
       let row=0;
@@ -85,7 +88,7 @@ export function windowMonitor(period,profile){
     if(end<=last)return result;
     if(end-last!==period)rows.length=0;
     last=end;
-    if(!keys.concat('residual','fluxImbalance').every(k=>Number.isFinite(sample[k]))){
+    if(sample.residual<0||sample.fluxImbalance<0||!keys.concat('residual','fluxImbalance').every(k=>Number.isFinite(sample[k]))){
       rows.length=0;
       return result={count:0,stable:false,reason:'구간 표본 결측'};
     }

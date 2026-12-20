@@ -13,7 +13,7 @@ function collisionSource(rates,shifted) {
     `(.5*p.omega*(d${i}+d${opposite[i]})+.5*${rates.odd}f*(d${i}-d${opposite[i]}))`};
 }
 
-export function flowShader(rates,extended=false,face=false,{population,workgroupSize=128,wallRule,block,deltaField}={}) {
+export function flowShader(rates,extended=false,face=false,{population,workgroupSize=128,wallRule,block,deltaField,activeList}={}) {
   const conservative=wallRule==='conservative';
   const shifted=population==='shifted';
   const collision=collisionSource(rates,shifted);
@@ -47,9 +47,12 @@ fn population(base:u32, i:u32, regular:u32${conservative?',leak:ptr<function,f32
 }
 @compute @workgroup_size(${workgroupSize})
 fn main(@builtin(global_invocation_id) id:vec3u) {
- let k=id.x;
  let n=p.size;
- if (k>=n || link[k]==0xffffffffu) {return;}
+ ${activeList?`let end=arrayLength(&link)-1u;
+ let count=link[end];
+ if(id.x>=count){return;}
+ let k=link[end-count+id.x];`:`let k=id.x;
+ if(k>=n || link[k]==0xffffffffu){return;}`}
  ${block?`let base=(k>>9u)<<9u;
  let width=min(512u,n-base);
  let cell=k+18u*base;

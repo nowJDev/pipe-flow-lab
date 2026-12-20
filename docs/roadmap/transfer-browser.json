@@ -1,0 +1,58 @@
+{
+  "chrome": "159.0.8154.112",
+  "rows": [
+    {
+      "a": "glass",
+      "b": "glass",
+      "backend": "gpu",
+      "reason": null,
+      "count": 4,
+      "agrees": true
+    },
+    {
+      "a": "banana",
+      "b": "glass",
+      "backend": "gpu",
+      "reason": null,
+      "count": 4,
+      "agrees": true
+    },
+    {
+      "a": "heart",
+      "b": "glass",
+      "backend": "gpu",
+      "reason": null,
+      "count": 4,
+      "agrees": true
+    },
+    {
+      "a": "boot",
+      "b": "glass",
+      "backend": "gpu",
+      "reason": null,
+      "count": 4,
+      "agrees": true
+    },
+    {
+      "a": "wateringCan",
+      "b": "glass",
+      "backend": "gpu",
+      "reason": null,
+      "count": 32,
+      "agrees": true
+    },
+    {
+      "a": "glass",
+      "b": "teapot",
+      "backend": "gpu",
+      "reason": null,
+      "count": 4,
+      "agrees": true
+    }
+  ],
+  "manual": "cancelled",
+  "replaced": "cancelled",
+  "aborted": "cancelled",
+  "time": 0,
+  "angle": 0.3
+}

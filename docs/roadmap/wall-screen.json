@@ -1,0 +1,48 @@
+{
+  "chrome": "159.0.8154.112",
+  "script": "check-wall-browser.mjs",
+  "modelId": "car",
+  "angle": 45,
+  "levels": [
+    64,
+    128
+  ],
+  "collision": "trt",
+  "population": "shifted",
+  "mae": 0.04396114350686208,
+  "coverage": 0.9884149446676855,
+  "status": "fail",
+  "gpu": {
+    "used": true,
+    "maxCpError": 0.0000037231998537556876,
+    "allocatedBytes": 3440396,
+    "reason": null,
+    "cacheHits": 0,
+    "cacheBytes": 16777184,
+    "searchChecked": 54962,
+    "searchMismatch": 0,
+    "audit": "full",
+    "checked": 51693,
+    "searchMs": 130.46999993920326,
+    "weightsMs": 16539.915000081062,
+    "qrRows": 45809,
+    "qrRejected": 174,
+    "qrBytes": 1703996,
+    "qrMs": 633.5199999213219,
+    "partial": {
+      "area": 1.6458708649261098,
+      "absolute": 0.07235436490162783,
+      "signed": -0.005622584190163593,
+      "count": 50827,
+      "groups": 859,
+      "matches": true
+    },
+    "readBytes": 2651920,
+    "submissions": 109,
+    "allocations": 18,
+    "invalid": 3269,
+    "linearRows": 5501,
+    "cpuWeights": 5884,
+    "cpuPressure": 0
+  }
+}

@@ -20,7 +20,9 @@ export function domain(key, degrees, D = 8, patch) {
   const index = (x, y, z) => x + nx * (y + ny * z);
   const size = nx * ny * nz;
   const solid = new Uint8Array(size);
-  const center = 2 * D - 0.5;
+  const shiftD=patch?.shiftD??0;
+  if(!Number.isFinite(shiftD))throw RangeError('격자 원점 이동 오류');
+  const center = 2 * D - 0.5 - shiftD*D;
   const world = (x, y, z) => basis.world((x + offset[0] - center) / D, (y + offset[1] - center) / D, (z + offset[2] - center) / D);
   const local = (x, y, z) => basis.local(x, y, z).map((v,i) => v * D + center - offset[i]);
   const inside = (x, y, z) => x >= 0 && x < nx && y >= 0 && y < ny && z >= 0 && z < nz;
@@ -50,7 +52,7 @@ export function domain(key, degrees, D = 8, patch) {
       if (!fluid(local(i / D, 0, 0))) throw Error('파이프 통로의 격자 해상도가 부족합니다.');
     }
   }
-  return { D, offset, angle:degrees, nx, ny, nz, size, solid, thin: counts.includes(0) || margin > 0, basis, index, inside, fluid, world, local };
+  return { D, offset, shiftD, angle:degrees, nx, ny, nz, size, solid, thin: counts.includes(0) || margin > 0, basis, index, inside, fluid, world, local };
 }
 
 // 채널은 셀 중심에서 벽까지 반 셀이며 유입 단면의 연속 평균값을 1로 둔다.

@@ -66,7 +66,13 @@ fn emitInlet(us:u32){
 // 앞 스텝의 최댓값은 별도 디스패치가 끝난 뒤에만 읽는다.
 @compute @workgroup_size(1)
 fn selectDt(){
-  if(word(30u)>0u){put(31u,word(8u));}
+  // 이전 행에 실패가 있으면 다음 작업은 빈 디스패치로 남긴다.
+  if(word(30u)>0u){
+    if(word(10u)!=0u||word(14u)>1024u||word(0u)+word(1u)+word(2u)+word(3u)!=word(16u)){
+      put(18u,0u);put(80u,0u);return;
+    }
+    put(31u,word(8u));
+  }
   let v=max(number(31u),select(0.,number(24u),word(19u)>0u));
   let dx=.25*cfg.fluid.y;
   let bound=min(dx/max(v,1e-8),sqrt(dx/max(abs(cfg.tap.z),1e-8)));
@@ -81,8 +87,11 @@ fn selectDt(){
   if(us==0u&&word(17u)>0u){put(10u,4u);}
   put(35u,0u);put(36u,0u);put(37u,0u);put(72u,0u);
   // 단일 구축 연결 목록은 별도 markList 디스패치를 거치지 않는다.
-  put(38u,1u);put(39u,word(76u));
+  put(39u,0u);
   emitInlet(us);
+  put(80u,select(0u,(word(16u)+63u)/64u,us>0u));put(81u,1u);put(82u,1u);
+  let reuse=word(79u)!=0u&&word(30u)>1u&&word(26u)==0u;
+  put(38u,select(1u,0u,reuse));
 }
 fn particleCount()->u32 {
   if(cfg.tap.w>0.){return select(0u,word(16u),word(18u)>0u);}
@@ -121,9 +130,17 @@ fn decide(){
   let minimum=select(1u,2u,word(19u)>0u);
   if(particleCount()==0u||(iteration>=minimum&&e<.0005&&d<=.01)||(iteration>=4u&&e<=.02&&d<=.05)){
     put(72u,1u);
-  }else if(iteration==4u&&word(74u)==4u){
-    if(word(10u)==0u){put(10u,8u);}
-    put(72u,1u);
-  }else if(iteration>=6u){put(10u,5u);put(72u,1u);}
-  else{put(37u,iteration+1u);put(35u,0u);put(36u,0u);}
+  }else{
+    if(iteration==4u||iteration==6u||iteration==8u||iteration==12u||iteration==16u){
+      let score=max(e/.02,d/.05);
+      let progress=iteration==4u||score<number(78u);
+      put(78u,bitcast<u32>(score));
+      if(!progress||iteration>=word(74u)){
+        if(word(10u)==0u){put(10u,select(5u,8u,progress&&iteration<16u));}
+        put(72u,1u);
+        return;
+      }
+    }
+    put(37u,iteration+1u);put(35u,0u);put(36u,0u);
+  }
 }

@@ -1,4 +1,5 @@
 // 상세 벽면 연구 조건과 부품별 격자 차이 지도를 관리한다.
+import { projectPolicy } from './simulation/flow/surface-samples.js';
 import { policyMask } from './simulation/flow/wall-series.js';
 const $=id=>document.getElementById(id);
 export function wallPanel(view,run) {
@@ -9,7 +10,7 @@ export function wallPanel(view,run) {
     const d=data?.diagnostics,s=d?.surfaceStudy,study=d?.applied?.study;
     if(!study||!s?.pairs||data.status!=='converged'||d.maxD!==study.levels.at(-1))return;
     const {refinement,expand,...fixed}=study;
-    const key=JSON.stringify([d.geometryKey,d.appliedConditions,d.applied.population,fixed,
+    const key=JSON.stringify([d.deviceId,d.geometryKey,d.appliedConditions,d.applied.population,fixed,
       s.fromD,s.toD,s.sampleVersion,s.steps]);
     const id=refinement==='geometry'?(expand?'C':'A'):refinement==='protected'?(expand?'D':'B'):'기타';
     if(s.status==='incomparable'){
@@ -23,7 +24,7 @@ export function wallPanel(view,run) {
       return;
     }
     const {sets,plans}=reference;
-    sets[id]=s.pairs.map(({id,partId,side,areaD2,deltaCp})=>({id,partId,side,areaD2,deltaCp}));
+    sets[id]=s.pairs.map(({id,partId,side,areaD2,pointD,deltaCp})=>({id,partId,side,areaD2,pointD,deltaCp}));
     plans[id]=layout;
     if(id==='A'){
       note.textContent='기준 A 표본 보관 · 같은 조건에서 B 보호, C 반경 확장, D 두 설정을 비교합니다.';
@@ -33,7 +34,8 @@ export function wallPanel(view,run) {
     const batch=id==='기타'?{A:sets.A,기타:sets['기타']}:sets;
     const mismatch=id!=='기타'&&((plans.C&&plans.C!==plans.A)||(plans.B&&plans.D&&plans.B!==plans.D));
     const result=mismatch?{status:'incomparable',reason:'정책별 배치 불일치 · 같은 배치로 재실행하세요.'}:policyMask(batch);
-    d.policyIntersection={...result,plans:{...plans},baseline:result.mae?.A,candidate:result.mae?.[id]};
+    if(result.commonIds)data.delta=projectPolicy(data.Cp.length,s.pairs,result.commonIds);
+    d.policyIntersection={...result,policy:id,plans:{...plans},baseline:result.mae?.A,candidate:result.mae?.[id]};
     note.textContent=result.reason??('교집합 '+(100*result.coverage).toFixed(1)+'% · MAE '+
       Object.entries(result.mae).map(([policy,v])=>policy+' '+v.toFixed(5)).join(' · ')+' · 단일 실행');
   }
@@ -48,10 +50,14 @@ export function wallPanel(view,run) {
     });
     if(!snapshot) return;
     const field=choice==='cp'?snapshot:snapshot.delta;
-    const s=snapshot.diagnostics.surfaceStudy,p=id?s?.byPart[id]:s;
+    const s=snapshot.diagnostics.surfaceStudy;
+    const comparison=snapshot.diagnostics.policyIntersection;
+    const metrics=choice!=='cp'&&comparison?.metrics?.[comparison.policy];
+    const partStats=id?metrics?.byPart?.[id]:metrics;
+    const p=partStats?{...(id?s.byPart[id]:s),...partStats}:id?s?.byPart[id]:s;
     const metric=x=>Number.isFinite(x)?x.toFixed(5):'—';
     const plan=snapshot.diagnostics.pressureRefinement;
-    $('wall-detail').textContent=p?[s.status==='incomparable'?'진단 전용 · 비교 불가':'','공통 면적 '+(100*p.coverage).toFixed(1)+'%',
+    $('wall-detail').textContent=p?[s.status==='incomparable'?'진단 전용 · 비교 불가':'',(partStats?'정책 교집합 ':'공통 면적 ')+(100*p.coverage).toFixed(1)+'%',
       'MAE '+metric(p.mae),'편향 '+metric(p.bias),'P95 '+metric(p.p95),
       !id&&snapshot.diagnostics.displayOnlyParts?.length?'표시 전용 · '+snapshot.diagnostics.displayOnlyParts.join(', '):'',
       id&&p.wallD?'벽 '+p.wallD+'셀':'',

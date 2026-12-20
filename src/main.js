@@ -1,5 +1,6 @@
 // 장면 입력과 Worker 작업 세대를 관리하고 탭별 시점과 계산 상태를 보존한다.
 import './styles.css';
+import {capabilities} from './runtime-support.js';
 import {assess,confidencePanel} from './guide/confidence.js';
 import { nextTab } from './simulation/liquid/vessels.js';
 import { createGuide } from './guide/index.js';
@@ -44,7 +45,7 @@ function createPipe() {
   function publish(kind) {
     const { revision, source, time, done, delayed, running, probe, ready } = state();
     if(kind!=='probe'){
-      evidence(assess({channel:'pipe',jobId,revision,source,ready,field,running,done,error:failure,
+      evidence(assess({channel:'pipe',jobId,revision,backend:'cpu',source,ready,field,running,done,error:failure,
         conditions:{preset:$('preset').value,field,source,...settings[field],unit:field==='pressureDemo'?'bar':'°C'},
         simulationTimeS:time,checks:ready?state().checks:null}));
     }
@@ -762,12 +763,13 @@ heading.textContent='실행 환경 확인';
 diagnostics.append(heading,runtimeText);
 $('camera-help').append(diagnostics);
 function describeRuntime(){
+  const {gpu,shared}=capabilities(globalThis);
   runtimeText.textContent=[
     '보안 컨텍스트 '+(globalThis.isSecureContext?'예':'아니요'),
     '페이지 격리 '+(globalThis.crossOriginIsolated?'예':'아니요'),
-    '공유 메모리 '+(typeof SharedArrayBuffer==='function'?'API 있음':'미지원'),
+    '공유 메모리 '+(shared?'API 있음':'미지원'),
     'Worker '+runtime.worker,'WebGL 2 '+runtime.webgl,
-    'WebGPU '+(navigator.gpu?'API 있음':'미지원')
+    'WebGPU '+(gpu?'API 있음':'미지원')
   ].join(' · ')+'. 실제 계산 장치와 대체 사유는 각 실험에서 확인하세요. 병렬 CPU는 기존 PBF에서만 대조합니다.';
 }
 function createViewer(panel, create) {

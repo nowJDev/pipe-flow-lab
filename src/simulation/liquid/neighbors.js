@@ -60,6 +60,11 @@ export function pairs(s){
 export function density(s,list) {
   const {rho,n,gx,gy,gz,diag}=s;
   for(let i=0;i<n;i++){
+    if(s.volumeMap){
+      const f=s.volumeField;
+      rho[i]=kernel+f.b[i];gx[i]=f.x[i];gy[i]=f.y[i];gz[i]=f.z[i];diag[i]=0;
+      continue;
+    }
     const q=s.solid[i];
     rho[i]=kernel+q;
     gx[i]=-q*s.nx[i]*2; gy[i]=-q*s.ny[i]*2; gz[i]=-q*s.nz[i]*2;diag[i]=0;

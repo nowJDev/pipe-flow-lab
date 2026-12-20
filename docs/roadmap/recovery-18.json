@@ -1,0 +1,113 @@
+{
+  "mode": "precision",
+  "chrome": "159.0.8154.112",
+  "fields": [
+    "step",
+    "created",
+    "residual",
+    "epoch",
+    "backend",
+    "time"
+  ],
+  "before": [
+    228,
+    144,
+    0,
+    0,
+    "WebGPU 상주",
+    0.21158
+  ],
+  "after": [
+    228,
+    144,
+    0,
+    1,
+    "CPU",
+    0.21158
+  ],
+  "resumed": [
+    299,
+    176,
+    0,
+    1,
+    "CPU",
+    0.252044
+  ],
+  "tests": [
+    {
+      "failures": [],
+      "boundaries": [
+        {
+          "type": "lossBoundary",
+          "jobId": 3,
+          "epoch": 0,
+          "phase": "checked",
+          "step": 18,
+          "created": 16,
+          "time": 0.051335
+        }
+      ],
+      "first": [
+        18,
+        16,
+        0,
+        1,
+        "CPU",
+        0.051335
+      ]
+    },
+    {
+      "failures": [],
+      "boundaries": [
+        {
+          "type": "lossBoundary",
+          "jobId": 4,
+          "epoch": 0,
+          "phase": "before",
+          "step": 19,
+          "created": 15,
+          "time": 0.054109
+        }
+      ],
+      "first": [
+        19,
+        15,
+        0,
+        1,
+        "CPU",
+        0.054109
+      ]
+    },
+    {
+      "failures": [],
+      "boundaries": [
+        {
+          "type": "lossBoundary",
+          "jobId": 5,
+          "epoch": 0,
+          "phase": "after",
+          "step": 23,
+          "created": 14,
+          "time": 0.065965
+        },
+        {
+          "type": "lossBoundary",
+          "jobId": 5,
+          "epoch": 0,
+          "phase": "confirmed",
+          "step": 27,
+          "created": 20,
+          "time": 0.073879
+        }
+      ],
+      "first": [
+        27,
+        20,
+        0,
+        1,
+        "CPU",
+        0.073879
+      ]
+    }
+  ]
+}

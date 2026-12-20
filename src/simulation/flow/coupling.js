@@ -395,3 +395,20 @@ export function couple(context,parent,child,allocate) {
     },
   };
 }
+
+// 같은 부품의 양면도 각 표본 ID로 검사한다. 소유권이 설정된 계산에서 임의의 레벨로 대체하지 않는다.
+export function sampleOwners(levels,samples){
+  const parts=new Map(),ids=new Set();
+  for(const level of levels)if(level.grid.ownsWalls){
+    for(const [id,count] of Object.entries(level.grid.boundary.hitsById)){
+      if(parts.has(id))throw Error('벽 하중 중복 · '+id);
+      if(count>0)parts.set(id,level);
+    }
+  }
+  return samples.map(({partId,id})=>{
+    if(ids.has(id))throw Error('벽 표본 중복 · '+id);
+    ids.add(id);
+    if(!parts.has(partId))throw Error('벽 표본 미소유 · '+partId);
+    return parts.get(partId);
+  });
+}

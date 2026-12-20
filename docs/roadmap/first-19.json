@@ -1,0 +1,89 @@
+{
+  "backend": "WebGPU 상주",
+  "reason": "동일 장치 계산·렌더링 · 거리장 실험 · 실시간 미확인 (묶음 지연) · 비교 초기 100 mL · CPU 2744.69 / GPU 905.00 ms/모의 초 · 19스텝 · 묶음 P95 36.50 ms · 1.10× · 최대 재고 차이 0입자 · 최근 51묶음 P95 19.47 ms · 1.02×",
+  "click": {
+    "kind": "real",
+    "safe": true,
+    "pass": true,
+    "timeline": {
+      "cumulativeMl": [
+        49.375,
+        98.875,
+        148.375,
+        198.5,
+        248.125,
+        298.125
+      ],
+      "first294Ms": 5906.09521484375,
+      "metDeadline": true
+    },
+    "errors": [],
+    "time": 5.962591,
+    "progress": 0.9937651666666666,
+    "pace": true,
+    "quantity": true,
+    "ml": 298.125,
+    "created": 2385,
+    "remainder": 0.00455,
+    "leaks": null,
+    "peak": 0.011889219284057617,
+    "firstMs": 13.68017578125,
+    "display": {
+      "fps": 59,
+      "p95": 21.744873046875,
+      "latencyP95": 3.3349609375,
+      "basic": true,
+      "high": false
+    },
+    "steps": 7805,
+    "count": 492,
+    "elapsedMs": 5982.685302734375,
+    "sentAtMs": 1797738077709.29,
+    "appliedAtMs": 1797738077709.17,
+    "approvedAtMs": 1797738083691.8552,
+    "receivedAtMs": 1797738083691.925
+  },
+  "applied": {
+    "kind": "real",
+    "safe": true,
+    "pass": true,
+    "timeline": {
+      "cumulativeMl": [
+        49.375,
+        98.875,
+        148.375,
+        198.5,
+        249,
+        298.125
+      ],
+      "first294Ms": 5905.18994140625,
+      "metDeadline": true
+    },
+    "errors": [],
+    "time": 5.962591,
+    "progress": 0.9937651666666666,
+    "pace": true,
+    "quantity": true,
+    "ml": 298.125,
+    "created": 2385,
+    "remainder": 0.00455,
+    "leaks": null,
+    "peak": 0.011889219284057617,
+    "firstMs": 12.77490234375,
+    "display": {
+      "fps": 59,
+      "p95": 21.744873046875,
+      "latencyP95": 3.3349609375,
+      "basic": true,
+      "high": false
+    },
+    "steps": 7805,
+    "count": 492,
+    "elapsedMs": 5981.780029296875,
+    "sentAtMs": 1797738077709.29,
+    "appliedAtMs": 1797738077710.0752,
+    "approvedAtMs": 1797738083691.8552,
+    "receivedAtMs": 1797738083691.925
+  },
+  "firstDisplayMs": 16.205078125
+}

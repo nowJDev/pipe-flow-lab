@@ -20,3 +20,12 @@ test('열린 끝과 얇은 칸막이의 양방향 횡단 및 같은 구역의 �
  }
  assert.ok(wallDistance(c,0,.03,0)<0);
 });
+
+import * as boundary from '../src/simulation/liquid/boundaries.js';
+test('두 끝은 비어 있어도 중간에 회전 격벽이 지나간 궤적을 검출한다',()=>{
+ const a=vessel('divider',0,.1,0,-.8),b={...a,a:.8},p=[0,.13,0];
+ assert.equal(boundary.movingSweep(a,b,p,p,.001).status,'penetration');
+ const c=vessel('glass');
+ assert.equal(boundary.movingSweep(c,c,[0,.03,0],[0,.09,0],.002).status,'clear');
+ assert.equal(boundary.movingSweep(a,b,p,p,.001,1).status,'unresolved');
+});

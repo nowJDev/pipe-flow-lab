@@ -68,7 +68,7 @@ test('보호 정련은 희소 타일에만 적용하고 고정 물리 반경과 
  assert.throws(()=>adaptive.runOptions({...job,study:{...job.study,support:'physical',radiusOverD:.025}}));
 });
 
-test('예산 초과 시 필수 벽 영역을 보존하고 선택 타일만 두 번까지 줄인다',()=>{
+test('예산 초과 시 필수 벽 영역을 보존하고 선택 타일만 절반씩 0까지 줄인다',()=>{
   const all={d:256,selected:32,required:[[0,0,8]],tiles:[[8,8,0]],missingIds:['mirror0']};
   const e={code:'grid-budget',message:'호스트 초과'};
   assert.equal(reduceOptionalTiles(all,Error('장치 손실')),null);
@@ -76,9 +76,14 @@ test('예산 초과 시 필수 벽 영역을 보존하고 선택 타일만 두 �
   assert.equal(half.selected,16);
   assert.equal(half.required,all.required);
   assert.equal(half.tiles,all.tiles);
-  const mandatory=reduceOptionalTiles(half,e);
+  let mandatory=half;
+  for(const n of [8,4,2,1,0]){
+    mandatory=reduceOptionalTiles(mandatory,e);
+    assert.equal(mandatory.selected,n);
+    assert.equal(mandatory.required,all.required);
+  }
   assert.equal(mandatory.selected,0);
-  assert.equal(mandatory.budgetAttempts.length,2);
+  assert.equal(mandatory.budgetAttempts.length,6);
   assert.equal(reduceOptionalTiles(mandatory,e),null);
   assert.equal(all.selected,32);
 });

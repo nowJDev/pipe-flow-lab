@@ -7,15 +7,18 @@ function wallOptions(job) {
   const {study,maxD,population}=job;
   if(job.requestedGrid!=='local'||!study||typeof study!=='object'||Array.isArray(study)||job.surfaceMode!=='wall')
     throw RangeError('벽면 연구 요청이 필요합니다.');
-  const defaults={levels:maxD===128?[64,128]:[maxD],support:'cells',radiusOverD:undefined,
+  const defaults={levels:maxD===128?[64,128]:[maxD],support:'cells',radiusOverD:undefined,tangentOverD:undefined,
     frame:'isotropic',regularization:0,refinement:'geometry',wallBackend:'cpu',audit:'full',
-    exportPairs:false,collision:'bgk',lambda:3/16,planD:128,wakeD:0,normalized:false,expand:false};
+    exportPairs:false,collision:'bgk',lambda:3/16,planD:128,shiftCells:0,wakeD:0,normalized:false,expand:false};
   const o={...defaults,...study};
   if(Object.keys(study).some(k=>!Object.hasOwn(defaults,k))||!Array.isArray(o.levels)||!o.levels.length||
-    o.levels.some((d,i)=>![32,64,128,256].includes(d)||d<=o.levels[i-1])||o.levels.at(-1)!==maxD||
+    o.levels.some((d,i)=>![32,64,128,256,512].includes(d)||d<=o.levels[i-1])||o.levels.at(-1)!==maxD||
     !['cells','physical'].includes(o.support)||!['isotropic','curvature'].includes(o.frame)||
     (o.support==='physical'?!(Number.isFinite(o.radiusOverD)&&o.radiusOverD>0&&o.radiusOverD*maxD<=8):o.radiusOverD!==undefined)||
-    ![0,1e-8].includes(o.regularization)||!['geometry','error','protected'].includes(o.refinement)||
+    o.tangentOverD!==undefined&&(o.support!=='physical'||!Number.isFinite(o.tangentOverD)||o.tangentOverD<=0||o.tangentOverD*maxD>8)||
+    ![0,1e-8].includes(o.regularization)||!['geometry','error','protected','owned'].includes(o.refinement)||
+    ![0,.25,.5].includes(o.shiftCells)||maxD===512&&o.refinement!=='owned'||
+    o.refinement==='owned'&&(![256,512].includes(maxD)||o.levels.join(',')!==(maxD===512?'64,128,256,512':'64,128,256'))||
     typeof o.expand!=='boolean'||o.expand&&o.support!=='cells'||
     o.refinement!=='geometry'&&(o.wakeD||job.blockMode!=='tiles'||o.levels.length<2||o.levels[1]>128)||
     !['cpu','hybrid','gpu'].includes(o.wallBackend)||!['full','sample'].includes(o.audit)||
@@ -32,6 +35,12 @@ export function runOptions(job){
     workgroupSize=128,doubleRead=false,reduceFlux=false,layout='direction',benchmarkSteps}=job;
   const local=job.requestedGrid==='local';
   const opts={population,surfaceMode,distancesOverD,blockMode,dispatch,workgroupSize,doubleRead,reduceFlux,layout,benchmarkSteps};
+  if(job.activeList!==undefined||job.compensated!==undefined||job.fluxVariant!==undefined){
+    const {activeList=false,compensated=false,fluxVariant='specialized'}=job;
+    if(!local||!benchmarkSteps||typeof activeList!=='boolean'||typeof compensated!=='boolean'||
+       !['specialized','reference'].includes(fluxVariant))throw Error('성능 비교 후보 요청 오류');
+    Object.assign(opts,{activeList,compensated,fluxVariant});
+  }
   const research=job.schemaVersion==='4.0';
   if(research) opts.study=wallOptions(job);
   if(!['2.0','3.0','4.0'].includes(job.schemaVersion??'2.0')||

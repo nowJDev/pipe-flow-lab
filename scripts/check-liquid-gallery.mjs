@@ -1,8 +1,11 @@
 // 배포본에서 28종 용기와 두 입자 간격의 전환·주입·기울임·배수 동작을 검사한다.
 import {pathToFileURL} from 'node:url';
-import {experiment,cpuAdvance,control} from '../src/simulation/liquid/engine.js';
+import {experiment} from '../src/simulation/liquid/engine.js';
+import {trial,search} from '../src/simulation/liquid/transfer.js';
+import {sweepAudit} from '../src/simulation/liquid/boundaries.js';
+import {Worker,workerData,parentPort} from 'node:worker_threads';
 import {model} from '../src/simulation/liquid/geometry/compile.js';
-import {measure,totals} from '../src/simulation/liquid/inventory.js';
+
 import {planSelection} from '../src/simulation/liquid/gallery.js';
 import assert from 'node:assert/strict';
 import {homes} from '../src/simulation/liquid/controls.js';
@@ -149,7 +152,7 @@ export function transferMatrix({mm=5,fill=10,limit=0,offset=0,simulate=transferT
   let done=0;
   for(const a of keys)for(const b of keys){
     const cups=homes([a,b]),id=rows.length;
-    const row={id,a,b};
+    const row={id,a,b,initialMl:null,receivedMl:null,transferMl:null,netMl:null,remainingMl:null,airMl:null,trayMl:null,returned:null,leaks:null,residual:null,reason:null,eta:null,continuous:null};
     const spacing=spacingPlan(cups,mm);
     row.qualitative=spacing.cells<8;
     const closed=cups.some(c=>c.shape&&!model(c.type).ports.some(p=>p.to==='outside'));
@@ -158,33 +161,71 @@ export function transferMatrix({mm=5,fill=10,limit=0,offset=0,simulate=transferT
     else{
       const plan=planSelection({mode,fill,device:'cpu'},cups);
       if(plan.kind!=='apply')Object.assign(row,{status:'rejected',reason:plan.reason});
-      else if(id<offset||done>=limit)row.status='untested';
+      else if(id<offset||done>=limit)Object.assign(row,{status:'untested',reason:'실행 범위 밖'});
       else{
         done++;
         try{
           const data=simulate({cups,capacity:plan.capacity,d:mm/1000,fill,model:'pbf',mode});
           Object.assign(row,data,{status:data.passed?'passed':'failed'});
+          if(row.initialMl>0&&Number.isFinite(row.receivedMl))row.eta=row.receivedMl/row.initialMl;
         }catch(error){Object.assign(row,{status:'failed',reason:error.message});}
       }
     }
     counts[row.status]++;rows.push(row);
   }
   assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),784);
-  return {mm,fill,offset,limit,counts,rows};
+  const values=rows.map(r=>r.eta).filter(Number.isFinite).sort((a,b)=>a-b);
+  const n=values.length,eligible=counts.passed+counts.failed+counts.untested;
+  const efficiency={n,min:values[0]??null,p05:values[Math.ceil(.05*n)-1]??null,
+    median:n?(values[(n-1)>>1]+values[n>>1])/2:null};
+  const targetMet=counts.untested||!eligible?null:counts.passed>=Math.ceil(.95*eligible);
+  return {mm,fill,offset,limit,counts,eligible,efficiency,targetMet,rows};
 }
 function transferTrial(spec){
-  const s=experiment(spec),home=structuredClone(s.cups[0]);
-  control(s,{seq:1,action:'transfer',id:0});
-  while(s.action&&s.time<9){
-    cpuAdvance(s);measure(s);
-  }
-  const t=totals(s);
-  const returned=['x','y','z','a','rx','ry'].every(k=>Math.abs((s.cups[0][k]||0)-(home[k]||0))<1e-7);
-  const passed=returned&&!s.action&&!s.obstacle&&t.transfer>0&&t.b>0&&!t.leaks&&!t.residual;
-  return {passed,returned,time:s.time,steps:s.step,receivedMl:t.b,transferMl:t.transfer,
-    remainingMl:t.a,airMl:t.air,trayMl:t.tray,leaks:t.leaks,residual:t.residual,reason:s.block||null};
+  return trial(experiment(spec));
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const [mm=5,limit=0,offset=0,fill=10]=process.argv.slice(2).map(Number);
-  console.log(JSON.stringify(transferMatrix({mm,limit,offset,fill})));
+export function assessAudit(result,stats){
+  const complete=stats.target>0&&stats.checked===stats.target&&stats.unresolved===0;
+  const passed=stats.penetrations>0?false:complete?true:null;
+  return {...result,continuous:{...stats,passed},auditPassed:!result.passed?false:passed};
+}
+async function run(spec,mode){
+  const s=experiment({...spec,recordPorts:mode==='ports'});
+  const check=mode==='audit'?sweepAudit():null;
+  const plan=mode==='search'?await search(s):null;
+  if(plan?.reason)return {passed:false,reason:plan.reason,initialMl:s.initial*s.unit,remainingMl:s.initial*s.unit,
+    receivedMl:0,airMl:0,trayMl:0,transferMl:0,netMl:0,returned:false};
+  const result=trial(s,plan?.action,9,check);
+  if(check)return assessAudit(result,check.stats);
+  if(plan)result.candidate=plan.selected.id;
+  return result;
+}
+if(workerData?.gallery){
+  parentPort.on('message',async spec=>{
+    try{parentPort.postMessage(await run(spec,workerData.mode));}
+    catch(error){parentPort.postMessage({passed:false,reason:error.message});}
+  });
+}else if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const [mm=5,limit=0,offset=0,fill=10]=process.argv.slice(2,6).map(Number);
+  const mode=process.argv[6]??'baseline';
+  if(!['baseline','ports','audit','search'].includes(mode))throw Error('검사 모드 오류');
+  const options={mm,limit,offset,fill},queue=[],results=[];
+  transferMatrix({...options,simulate:spec=>{queue.push(spec);return {};}});
+  let cursor=0;
+  async function processQueue(){
+    const worker=new Worker(new URL(import.meta.url),{workerData:{gallery:true,mode}});
+    try{
+      while(cursor<queue.length){
+        const index=cursor++;
+        results[index]=await new Promise((resolve,reject)=>{
+          worker.once('error',reject);
+          worker.once('message',result=>{worker.off('error',reject);resolve(result);});
+          worker.postMessage(queue[index]);
+        });
+      }
+    }finally{await worker.terminate();}
+  }
+  await Promise.all(Array.from({length:Math.min(6,queue.length)},processQueue));
+  let index=0;
+  console.log(JSON.stringify({mode,...transferMatrix({...options,simulate:()=>results[index++]})}));
 }

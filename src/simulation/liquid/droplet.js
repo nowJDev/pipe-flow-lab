@@ -1,7 +1,7 @@
 // 무중력 반구를 같은 배치에서 출발시켜 수평 띠별 윤곽의 접촉각을 측정한다.
 import {experiment,cpuStep,prepare} from './engine.js';
 import {add} from './particles.js';
-import {contactAngle,stableContact} from './wetting.js';
+import {contactAngle,equilibrium,contour,contactResult} from './wetting.js';
 import {laplace} from './capillary.js';
 
 export function* drop(theta,lineStress=false){
@@ -12,19 +12,21 @@ export function* drop(theta,lineStress=false){
   }
   const samples=[];
   for(let n=1;n<=12;n++){
-    while(s.time<n*.05){
-      cpuStep(s,prepare(s));
+    let converged=true;
+    while(s.time<n*.05-1e-12){
+      cpuStep(s,prepare(s,1,n*.05-s.time));
+      converged&&=s.df.volume.ok===true&&s.df.divergence.ok===true;
       if(s.step%10===0)yield '접촉각 '+theta+'° · '+s.time.toFixed(3)+' s';
     }
-    samples.push({time:s.time,angle:outline(s,d),contacts:s.cap.contacts,
+    samples.push({time:s.time,legacy:outline(s,d),...contour(s),contacts:s.cap.contacts,converged,df:s.df,
       curvature:s.cap.curvature,excluded:s.cap.excluded,maxSpeed:s.maxSpeed});
   }
   const first=samples[1].angle;
-  const settled=stableContact(samples.map(x=>x.contacts?x.angle:null));
+  const settled=equilibrium(samples,d);
   const fmt=a=>a==null?'미확정':a.toFixed(1)+'°';
   return [(lineStress?'선장력 후보 ':'기존 ')+'접촉각 '+theta+'°','0.1초 '+fmt(first)+' · 정착 '+fmt(settled),
-    settled==null||first==null?null:Math.abs(settled-theta)<=10&&Math.abs(first-theta)<=10,
-    {lineStress,theta,first,settled,samples}];
+    contactResult(samples,d,theta),
+    {lineStress,theta,first,settled,firstError:first==null?null:Math.abs(first-theta),equilibriumError:settled==null?null:Math.abs(settled-theta),samples}];
 }
 function outline(s,d){
   const rows=new Map();

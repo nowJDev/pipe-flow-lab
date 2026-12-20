@@ -103,10 +103,15 @@ export function confidencePanel(channel){
   let latest,lastKey,previous='';
   function details(){
     if(!latest||!box.open)return;
-    const fingerprint=JSON.stringify(latest.axes);
+    const provenance=[latest.testId,latest.codeVersion?.slice(0,10)??'버전 미확인',
+      latest.codeVersion?.endsWith('-dirty')?'작업본':'',latest.requestedDevice?'요청 '+latest.requestedDevice:'',
+      latest.appliedDevice?'적용 '+latest.appliedDevice:'장치 확인 중'].filter(Boolean).join(' · ');
+    const fingerprint=provenance+JSON.stringify(latest.axes);
     if(previous===fingerprint)return;
     previous=fingerprint;
-    body.replaceChildren(...latest.axes.map(a=>{
+    const meta=document.createElement('p');
+    meta.textContent=provenance;
+    body.replaceChildren(meta,...latest.axes.map(a=>{
       const p=document.createElement('p');
       p.dataset.status=a.status;
       p.textContent=[describe(a),a.limit!=null?'기준 '+a.limit:'',a.reason].filter(Boolean).join(' · ');

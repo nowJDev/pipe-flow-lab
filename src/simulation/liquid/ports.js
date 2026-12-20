@@ -1,5 +1,16 @@
 // 로컬 mm 궤적과 유한 단면의 교차를 시간순으로 확정한다.
+import {model} from './geometry/compile.js';
+import {lip,radius,world} from './vessels.js';
+import {wallVelocity} from './boundaries.js';
+
+export function openings(c){
+  if(c.shape)return model(c.type).ports.filter(p=>p.to==='outside');
+  return [{id:'rim',from:'cup',to:'outside',center:[0,c.H*1000,0],normal:[0,1,0],
+    height:(x,z)=>1000*lip(c,Math.atan2(z,x)),
+    inside:(x,y,z)=>Math.hypot(x,z)<=1000*radius(c,y/1000,Math.atan2(z,x))}];
+}
 function side(p,a){
+  if(p.height)return a[1]-p.height(a[0],a[2]);
   const n=p.normal,c=p.center;
   return (a[0]-c[0])*n[0]+(a[1]-c[1])*n[1]+(a[2]-c[2])*n[2];
 }
@@ -16,36 +27,54 @@ export function crossings(ports,a,b){
   }
   return list.sort((a,b)=>a.t-b.t);
 }
-export function track(item,ports,b,tolerance,time){
+export function track(item,ports,b,tolerance,time,cup){
   const hits=item.point?crossings(ports,item.point,b):[],confirmed=[];
   for(const hit of hits){
     const pending=item.pending??=new Map();
     const id=hit.port.id;
     if(pending.get(id)?.direction===-hit.direction)pending.delete(id);
     else {
-      const {inside,...port}=hit.port;
-      pending.set(id,{...hit,port,time:item.time+hit.t*(time-item.time)});
+      const {inside,height,...port}=hit.port;
+      const event={...hit,port,time:item.time+hit.t*(time-item.time)};
+      if(cup){
+        const position=world(cup,...b.map(v=>v/1000)),dt=time-item.time;
+        event.position=position.map((v,k)=>item.position[k]+hit.t*(v-item.position[k]));
+        const wall=wallVelocity(cup,...event.position);
+        event.velocity=position.map((v,k)=>dt?(v-item.position[k])/dt:0);
+        event.relative=event.velocity.map((v,k)=>v-wall[k]);
+      }
+      pending.set(id,event);
     }
   }
   if(item.pending)for(const [id,hit] of item.pending){
-    const d=side(hit.port,b)*hit.direction;
-    if(d>=tolerance){confirmed.push(hit);item.pending.delete(id);}
+    const d=side(ports.find(p=>p.id===id)??hit.port,b)*hit.direction;
+    if(d>=tolerance){
+      const duplicate=hit.port.to==='outside'&&confirmed.some(e=>e.port.to==='outside'&&
+        e.direction===hit.direction&&Math.abs(e.time-hit.time)<1e-10);
+      if(!duplicate)confirmed.push(hit);
+      item.pending.delete(id);
+    }
     else if(d<=-tolerance)item.pending.delete(id);
   }
+  if(cup)item.position=world(cup,...b.map(v=>v/1000));
   item.point=b;item.time=time;
   return confirmed;
 }
-export function observe(inv,cup,id,spec,q,d,time,unit){
+export function observe(inv,cup,id,spec,q,d,time,unit,pose){
   const items=inv.tracks[cup],item=items.get(id)||{};
   if(!items.has(id))items.set(id,item);
   const zone=spec.region(...q);
   let exited=false;
-  for(const hit of track(item,spec.ports,q,d*250,time)){
+  for(const hit of track(item,spec.ports,q,d*250,time,pose)){
     const {port,direction}=hit;
     const key=(cup?'B.':'A.')+port.id;
     const flux=inv.flux[key]??={positive:0,negative:0,window:[],first:hit.time};
     flux[direction>0?'positive':'negative']+=unit;
     flux.window.push([hit.time,direction]);
+    if(pose){
+      (inv.portEvents??=[]).push({key,id,time:hit.time,position:hit.position,velocity:hit.velocity,
+        relative:hit.relative,signedMl:unit*direction,external:port.to==='outside'});
+    }
     if(inv.paths){
       if(!inv.paths.has(id))inv.paths.set(id,[]);
       inv.paths.get(id).push([key,direction,time]);

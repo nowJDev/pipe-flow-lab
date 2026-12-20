@@ -62,3 +62,34 @@ test('원통 실험은 조건 하나씩만 변경하고 같은 10개 관측창�
     assert.equal(v.dfgRequest({schemaVersion:'4.0',profile:'precision',stopT:160,solver},'webgpu').stopT,160);
   }
 });
+
+test('실제 24개 독립 시간창에서 반올림 전의 세 미달값을 재현한다',()=>{
+  const raw=JSON.parse(readFileSync(new URL('../docs/flow-detail/windows-36-55.json',import.meta.url)));
+  assert.equal(raw.length,24);
+  const groups=v.replayDfg(raw,dfg);
+  for(const [name,i,error] of [['precision',2,.012693809643011497],['target',1,.0002571956514180792],['slow',1,.0002515987165203123]]){
+    assert.equal(groups[name].suiteStatus,'fail');
+    for(const t of groups[name].rows[0].trials)assert.ok(Math.abs(t.metrics[i].error-error)<1e-12);
+  }
+});
+test('최종 격자에 20셀을 섞지 않고 교점, 유출, 원점 후보를 독립 실행한다',()=>{
+  assert.deepEqual(v.dfgGrades('both'),[
+    {profile:'precision',gridList:[20,40,80,160]},{profile:'target',gridList:[40,80,160]}
+  ]);
+  assert.throws(()=>v.dfgGrades('target',20));
+  const all=v.dfgExperiments({extended:true});
+  for(const axis of ['intersectionRule','outletRule','originShift']){
+    const solver=all.find(x=>x.axis===axis).solver;
+    assert.deepEqual(Object.keys(solver).filter(k=>solver[k]!==all[0].solver[k]),[axis]);
+    assert.equal(v.dfgRequest({schemaVersion:'4.0',profile:'target',gridList:[40],solver},'webgpu').solver[axis],solver[axis]);
+  }
+});
+
+import {spawnSync} from 'node:child_process';
+test('엄격 재판정은 원통 160셀의 개별 통과로 등급 전체 미달을 가리지 않는다',()=>{
+  const result=spawnSync(process.execPath,['scripts/check-engineering.mjs','--strict'],{encoding:'utf8'});
+  assert.equal(result.stderr,'');
+  assert.equal(result.status,1);
+  const rows=result.stdout.trim().split('\n').map(line=>JSON.parse(line));
+  assert.ok(rows.some(r=>r.name==='precision'&&r.finestStatus==='pass'&&r.suiteStatus==='fail'));
+});

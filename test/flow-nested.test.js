@@ -181,3 +181,30 @@ test('격자 중심에서 5셀 이내인 지점만으로 완충 타일을 결정
   parts[0].geometry.translate(.5/256,0,0);
   assert.equal(tileCandidates(root(),parts,256,null,{p:256}).at(-1).b[0],16);
 });
+
+test('벽 정련은 큰 면적 오차와 국소 최댓값, 결측 및 연결 부품을 함께 보호한다',()=>{
+  const parts=[box('body',-.3),box('door',-.27),box('fin',0),box('wing',.3),box('idle',.6)];
+  const points=parts.map(({id},i)=>sample(id,i/30,id==='body'?100:1));
+  const before=trial(points,[0,0,0,0,0],64);
+  const after=trial(points,[.02,0,.2,NaN,0],128);
+  const plan=study.wallOwners(root(),parts,before,after,256);
+  assert.deepEqual(plan.owners,{body:256,door:256,fin:256,wing:256,idle:128});
+  assert.equal(plan.byPart.wing.mae,null);
+  assert.equal(plan.byPart.body.absolute,2);
+  for(const shift of [0,.25,.5]){
+    const g=study.planOwnedBlocks(domain(null,270,16,{shiftD:shift/128}),parts,plan.owners);
+    assert.ok(g[3].boundary.hitsById.idle);
+    assert.ok(g[4].boundary.hitsById.fin);
+    assert.equal(g[4].shiftD,shift/128);
+  }
+});
+
+test('정련 후보는 인접 두 격자의 벽면 오차와 면적, 하중, 계면 수지를 함께 검사한다',()=>{
+  const row={mae:.008,coverage:.98,Cd:1,Cl:.01,interfaceBalance:[{remaining:[1e-8,0,0,0]}]};
+  const candidate={...row,stable:true,wallStatus:'pass',mae:.005};
+  assert.equal(study.acceptRefinement(row,candidate),true);
+  for(const change of [{mae:.009},{coverage:.97},{Cl:.011},{Cd:1.02},{stable:false},
+    {interfaceBalance:[{remaining:[.0001,0,0,0]}]},{wallStatus:'incomparable'}]){
+    assert.equal(study.acceptRefinement(row,{...candidate,...change}),false);
+  }
+});

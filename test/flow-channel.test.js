@@ -27,3 +27,13 @@ test('장치 없음과 미수렴 채널을 GPU 비교 통과로 처리하지 않
   assert.equal((await solver.verifyChannelGPU(null,channel())).status,'incomparable');
   assert.equal((await solver.verifyChannelGPU({},channel({iterations:1}))).status,'incomparable');
 });
+
+test('SSTm의 벽 주파수와 생성 제한은 3차원 및 채널 경로에서 같은 기준을 따른다',async()=>{
+  const {sst,wallFrequency}=await import('../src/simulation/flow/sst.js');
+  assert.ok(Math.abs(wallFrequency(.000015,.001)-12000)<1e-9);
+  const r=sst(.5,2,.001,.000015,10000,0,0);
+  assert.equal(r.nut,.25);
+  assert.ok(Math.abs(r.pk-1.8)<1e-12);
+  assert.ok(sst(.5,2,.001,.000015,10000,100,0).nut<r.nut);
+  assert.throws(()=>sst(-1,2,.001,.000015,1,1,0));
+});

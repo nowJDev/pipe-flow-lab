@@ -5,23 +5,36 @@ import {preview} from 'vite';
 
 const {chromium}=createRequire(import.meta.url)('playwright-core');
 const pages=process.argv.includes('--pages');
-const server=pages?null:await preview({preview:{host:'127.0.0.1',port:0,open:false}});
+const server=pages?null:await preview({preview:{host:'127.0.0.1',port:4193,open:false}});
 const url=pages?'https://nowjdev.github.io/pipe-flow-lab/':server.resolvedUrls.local[0];
 let browser;
 try{
   browser=await chromium.launch({channel:'chrome',headless:true});
-  for(const disable of [false,true]){
+  for(const strip of pages?[false]:[false,true])for(const disable of [false,true]){
     const p=await browser.newPage({viewport:{width:1440,height:980}});
     const errors=[];
     p.on('pageerror',e=>errors.push(e.message));
+    if(strip)await p.route('**/*',async route=>{
+      if(route.request().resourceType()!=='document')return route.continue();
+      const response=await route.fetch(),headers=response.headers();
+      delete headers['cross-origin-opener-policy'];
+      delete headers['cross-origin-embedder-policy'];
+      await route.fulfill({response,headers});
+    });
     if(disable)await p.addInitScript(()=>Object.defineProperty(navigator,'gpu',{value:undefined}));
     await p.goto(url,{waitUntil:'networkidle'});
+    await p.reload({waitUntil:'networkidle'});
+    const isolated=await p.evaluate(()=>crossOriginIsolated);
+    if(strip)assert.equal(isolated,false);
     const get=id=>p.textContent('#l-'+id);
     const has=(id,part)=>p.waitForFunction(([id,part])=>document.querySelector('#l-'+id)?.textContent.includes(part),[id,part]);
     const select=(id,value)=>p.selectOption('#l-'+id,value);
     await p.click('#liquid-tab');
     await has('status','입자');
     console.log(disable?'GPU API 숨김':'기본',await p.textContent('#runtime-support p'),await get('status'));
+    const support=await p.textContent('#runtime-support p');
+    if(!isolated)assert.match(support,/공유 메모리 미지원/);
+    if(disable)assert.match(support,/WebGPU 미지원/);
     assert.equal(await p.inputValue('#l-fill'),'0');
     assert.equal(await p.inputValue('#l-mode'),'realtime');
     if(disable){
@@ -58,8 +71,24 @@ try{
       document.querySelector('#l-status').textContent.includes('800입자'));
     console.log('기존 병렬 요청', (await get('reason')).split('물리 Δt')[0]);
     if(!await p.evaluate(()=>crossOriginIsolated))assert.match(await get('reason'),/JS/);
+    const panel=p.locator('#liquid-confidence');
+    await panel.locator('summary').click();
+    const download=p.waitForEvent('download');
+    await panel.locator('button').click();
+    const file=await download,parts=[];
+    for await(const part of await file.createReadStream())parts.push(part);
+    const record=JSON.parse(Buffer.concat(parts));
+    assert.equal(record.schemaVersion,3);
+    assert.equal(record.requestedDevice,'wasm');
+    assert.ok(record.appliedDevice);
+    const expected=process.argv.find(x=>x.startsWith('--revision='))?.split('=')[1];
+    if(expected)assert.equal(record.codeVersion,expected);
+    assert.ok((await panel.textContent()).includes(record.appliedDevice));
+    console.log('근거 확인',record.codeVersion,record.requestedDevice,record.appliedDevice);
+    await p.setViewportSize({width:390,height:844});
     await p.click('#flow-tab');await p.click('#pipe-tab');await p.click('#liquid-tab');
     assert.equal(await p.inputValue('#l-fill'),'100');
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     assert.deepEqual(errors,[]);
     await p.close();
   }

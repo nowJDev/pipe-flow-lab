@@ -183,3 +183,39 @@ test('기체가 분열하고 합쳐져도 부모별 이월 질량과 전체 수�
   const missing=observe(log,s,pairs(s));
   assert.equal(missing.gasBalance.residual,1);
 });
+
+test('밀폐 기체의 절대압 비교는 질량 변화와 통기 시 기준을 재설정한다',()=>{
+ const s=particles(10,.005),log=openLog();
+ Object.assign(s,{ref:[1000,100],sound:20,box:{R:.1,H:.2},inner:new Uint8Array(10),gasGamma:1});
+ for(let i=0;i<8;i++){add(s,.005*i,.05,0,0,0,0,1);s.rho[i]=1;s.inner[i]=1;}
+ const read=()=>observe(log,s,pairs(s)).components[0];
+ assert.equal(read().absolutePa,101325);
+ s.rho.fill(2);assert.equal(read().predictedPa,202650);
+ s.box.R=.04;assert.equal(read().predictedPa,null);
+ s.box.R=.1;assert.equal(read().predictedPa,null);
+});
+
+import * as pockets from '../src/simulation/liquid/pockets.js';
+test('기체의 다른 연결 분할과 수렴 전 GPU 라벨은 압력 결합에서 제외한다',()=>{
+ const s=particles(8,.005);
+ Object.assign(s,{ref:[1000,100],sound:20,box:{R:.04,H:.2},inner:new Uint8Array(8)});
+ for(const x of [0,.005,.03,.035]){const i=add(s,x,.05,0,0,0,0,1);s.rho[i]=1;}
+ const list=pairs(s);
+ const result=pockets.verifyGasLabels(s,list,[1,1,2,2],true);
+ assert.ok(result.agrees);
+ assert.deepEqual(result.components.map(c=>c.outer),[false,true]);
+ assert.ok(Math.abs(result.components[1].massG-.025)<1e-10);
+ assert.equal(pockets.verifyGasLabels(s,list,[1,1,1,1],true).agrees,false);
+ assert.equal(pockets.verifyGasLabels(s,list,[1,1,2,2],false).agrees,false);
+});
+
+test('같은 입자가 같은 시각에 두 외부 출구로 잡혀도 통기 질량은 한 번만 적분한다',()=>{
+ const s=particles(1,.005),c=vessel('bottle',0,0);
+ Object.assign(s,{cups:[c],inner:new Uint8Array(1),ref:[1000,100],flux:[0,0]});
+ add(s,0,c.H+.003,0,0,0,0,1);s.rho[0]=1;startTracking(s);
+ s.log.faces.push({...s.log.faces[0],id:'same'});
+ s.oldY.set(s.y);s.y[0]=c.H-.003;
+ trackFlux(s,.01);
+ assert.equal(s.flux[1],1);
+ assert.ok(Math.abs(s.log.ventMassG-.0125)<1e-8);
+});

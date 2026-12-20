@@ -30,3 +30,8 @@ test('GPU QR 복원 계수의 절편과 9개 비상수 기저를 점검한다',(
   result[1]=NaN;
   assert.ok(!validWeights(points,result));
 });
+
+test('GPU QR 계수 배열의 이웃 수가 다르면 정확한 절편도 거절한다',()=>{
+  const w=wallWeights(points).weights;
+  assert.equal(validWeights(points,[...w,0]),false);
+});

@@ -84,6 +84,7 @@ fn main(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane
 
 // 가중합이 상수 1을 재현하고 비상수 기저에서 0인지 독립 검사한다.
 export function validWeights(points,weights) {
+  if(weights?.length!==points.length||points.length<10)return false;
   const residual=new Float64Array(10);
   residual[0]=-1;
   for(let i=0;i<points.length;i++){

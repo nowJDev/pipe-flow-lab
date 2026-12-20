@@ -113,3 +113,82 @@ test('결측이 한 부품에 집중되면 전체 면적이 충분해도 네 정
   assert.equal(r.byPart.fin.coverage,1);
   assert.equal(series.policyMask({A:p,B:p,C:p,D:q.slice(1)}).status,'incomparable');
 });
+
+test('본시험 36행에서 실제 변경과 격자별 차이를 분리하고 예비 해 혼용을 거절한다',()=>{
+  const sets=Object.fromEntries([...'ABCD'].map(id=>[id,create().map(rows=>rows.map((r,i)=>({
+    ...r,planEpoch:i+3,planId:'AC'.includes(id)?'original'+i:'protected'+i,
+    requestedPolicy:id,pilotId:'BD'.includes(id)?'pilot':null,pilotEpoch:1,
+    movedTiles:0,extendedRows:0,samples:r.samples.map(p=>({...p,pointD:[0,0,p.id]}))
+  })))]));
+  const check=()=>series.policyMatrix(sets);
+  assert.equal(check().effects?.['B-A']?.status,'unconfirmed');
+  for(const id of 'BD')for(const rows of sets[id])rows[2].movedTiles=1;
+  assert.equal(check().effects['B-A'].status,'measured');
+  assert.deepEqual(check().effects['D-C'].mae,[[0,0],[0,0],[0,0]]);
+  assert.equal(check().effects['C-A'].status,'unconfirmed');
+  for(const modify of [
+    r=>r.pilotId='different',r=>r.pilotEpoch=r.planEpoch,
+    r=>r.samples[1].id=1,r=>r.samples[1].pointD[0]=.1,r=>r.stable=false]){
+    const bad=structuredClone(sets);
+    modify(bad.D[2][2]);
+    assert.equal(series.policyMatrix(bad).status,'incomparable');
+  }
+  sets.A.pop();
+  assert.equal(check().status,'incomparable');
+});
+
+test('부품 지도와 편향, 가중 백분위, 극값 위치는 저장한 정책 교집합을 사용한다',async()=>{
+  const samples=Array.from({length:20},(_,i)=>({id:i,side:1,partId:'wing',areaD2:1,
+    pointD:[i,0,0],indices:[i,i,i],barycentric:[1,0,0],deltaCp:i===0?100:i===1?-2:1}));
+  const a=structuredClone(samples);
+  a[0].deltaCp=null;
+  const report=series.policyMask({A:a,B:samples});
+  assert.equal(report.coverage,.95);
+  const stats=report.metrics?.B;
+  assert.equal(stats?.byPart.wing.mae,20/19);
+  assert.equal(stats.bias,16/19);
+  assert.equal(stats.p95,2);
+  assert.deepEqual(stats.peak.pointD,[1,0,0]);
+  const {projectPolicy}=await import('../src/simulation/flow/surface-samples.js');
+  const delta=projectPolicy(20,samples,report.commonIds);
+  assert.equal(delta.surfaceValid[0],0);
+  assert.equal(delta.Cp[1],-2);
+  assert.equal(delta.absolute[1],2);
+});
+
+test('원자료 재판정은 36개 행의 실제 증거, 반복 번호와 단계, 등급을 검사한다',async()=>{
+  const {policyRows,policyPassed}=await import('../scripts/flow-policy-record.js');
+  const rows=[];
+  for(const requestedPolicy of 'ABCD')for(const [i,trial] of create().entries())for(const [j,row] of trial.entries()){
+    const planId=('BD'.includes(requestedPolicy)?'protected':'base')+j;
+    const extendedRows=Number('CD'.includes(requestedPolicy)),movedTiles=Number('BD'.includes(requestedPolicy));
+    rows.push({...row,run:i+1,steps:2128,audited:true,planId,wallPlanId:planId,planEpoch:3+j,
+      timeD:8.645,deviceId:'GPU1',worker:'worker.js',appliedPolicy:requestedPolicy,requestedPolicy,
+      pilotId:'same',pilotEpoch:1,movedTiles,extendedRows,eligibleTiles:2,
+      samples:row.samples.map(p=>({...p,pointD:[p.id,0,0],cp:[0,.005,.006][j]}))});
+  }
+  assert.equal(policyPassed(policyRows(rows)),true);
+  for(const change of [{run:1},{steps:32},{audited:false},{worker:'other.js'},{deviceId:'other'},
+    {appliedPolicy:'A'},{Cl:.1},{wallPlanId:'different'}]){
+    const changed=rows.with(-1,{...rows.at(-1),...change});
+    assert.equal(policyPassed(policyRows(changed)),false);
+  }
+  assert.equal(policyPassed(policyRows(rows.slice(1))),false);
+});
+
+test('조건 불충족과 수렴 후 타일 후보가 없는 경우를 구분한다',()=>{
+  const record=(stable,pilot)=>series.wallApplication({refinement:'protected'},'plan',null,pilot,{byPart:{}},stable);
+  assert.equal(record(false).skipReason,'unconverged');
+  assert.equal(record(true,{noCandidates:true}).skipReason,'no-candidates');
+  assert.equal(record(true,{pilotId:'p'}).skipReason,'no-tile-change');
+});
+
+test('예산 재계획으로 B와 D 배치가 달라지면 대조군까지 재측정한다',async()=>{
+  const {budgetRetry}=await import('../scripts/flow-policy-record.js');
+  const a={requestedPolicy:'B',d:128,planId:'first'};
+  const b={...a,requestedPolicy:'D',planId:'reduced',pressure:{budgetAttempts:[{selected:32}]}};
+  assert.equal(budgetRetry([a,b]),true);
+  assert.equal(budgetRetry([{...a,planId:'reduced'},b]),false);
+  assert.equal(budgetRetry([a,{...b,pressure:null}]),false);
+  assert.equal(budgetRetry([a,{...b,d:256}]),false);
+});

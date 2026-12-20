@@ -1,7 +1,8 @@
 // 목표 자세를 연속 이동으로 바꾸고 자동 따르기의 경유점을 관리한다.
 import {model} from './geometry/compile.js';
 import {extent,angular,aim} from './pose.js';
-import {minHeight,world} from './vessels.js';
+import {openings} from './ports.js';
+import {minHeight,world,local,radius} from './vessels.js';
 
 export function path(s,from,to){
   const a=s.cups[from], b=s.cups[1-from],sign=from?-1:1;
@@ -58,7 +59,7 @@ export function advance(s,dt){
     const t=s.targets[i];
     const x=t.x-c.x,y=t.y-c.y,z=t.z-c.z;
     const f=Math.min(1,.24*dt/(Math.hypot(x,y,z)||1e-10));
-    const {rx,ry,a,done}=aim(c,t,dt);
+    const {rx,ry,a,done}=aim(c,t,dt*(s.action?.speed??1));
     const p={...c,x:c.x+x*f,y:c.y+y*f,z:c.z+z*f,a,rx,ry};
     p.y=Math.max(p.y,minHeight(p,a));
     if(s.cups[1-i]&&overlaps(p,s.cups[1-i])){
@@ -73,7 +74,7 @@ export function advance(s,dt){
       s.action.points.shift();
       if(!s.action.points.length){
         if(s.action.hold==null)s.action.hold=s.time;
-        if(s.time-s.action.hold<.35)s.action.points.push(t);
+        if(s.time-s.action.hold<(s.action.duration??.35))s.action.points.push(t);
         else if(s.action.home){
           const home=s.action.home;
           s.action.home=null;
@@ -84,10 +85,36 @@ export function advance(s,dt){
   }
 }
 
-// 첫 유출 시험은 벽의 각속도까지 갱신한다. 회전 시작은 1초다.
+// 첫 유출 시험은 회전 시작을 가로지른 구간의 평균 각속도를 쓴다.
 export function tiltTrial(s,rate,dt){
   const c=s.cups[0];
-  c.a=Math.max(0,s.time+dt-1)*rate*Math.PI/180;
-  c.omega=s.time>=1?rate*Math.PI/180:0;
+  const start=s.rotationStart??1;
+  const previous=c.a;
+  c.a=Math.max(0,s.time+dt-start)*rate*Math.PI/180;
+  c.omega=(c.a-previous)/dt;
   c.spin=[0,0,-c.omega];s.targets[0].a=c.a;
+}
+
+export function landing(target,point,velocity,g,r){
+  let first=null;
+  for(const port of openings(target)){
+    const center=world(target,...port.center.map(x=>x*.001));
+    const n=world(target,...port.normal).map((x,k)=>x-[target.x,target.y,target.z][k]);
+    const dot=a=>a.reduce((sum,x,k)=>sum+x*n[k],0);
+    const a=-.5*g*n[1],b=dot(velocity),c=dot(point.map((x,k)=>x-center[k]));
+    const delta=b*b-4*a*c;
+    if(delta<0)continue;
+    const t=Math.abs(a)<1e-10?-c/b:(-b-Math.sqrt(delta))/(2*a);
+    if(!(t>0&&Number.isFinite(t)&&b+2*a*t<0)||first&&first.time<=t)continue;
+    const position=point.map((x,k)=>x+velocity[k]*t-(k===1?.5*g*t*t:0));
+    const [x,y,z]=local(target,...position);
+    const offset=position.map((v,k)=>v-center[k]);
+    let inside;
+    if(target.shape){
+      inside=Math.hypot(...offset)+r<=port.radius*.001;
+      if(port.inside)inside&&=port.inside(x*1000,y*1000,z*1000);
+    }else inside=Math.hypot(x,z)+r<=radius(target,y,Math.atan2(z,x));
+    first={time:t,port:port.id,position,offset,inside};
+  }
+  return first;
 }

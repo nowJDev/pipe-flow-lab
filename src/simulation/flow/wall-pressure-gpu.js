@@ -131,6 +131,7 @@ export function pressureSession(context,budget){
     }
   }
   async function neighbors(g,samples,radius){
+    if(!(radius>0&&radius<=8))throw RangeError('GPU 탐색 반경 오류');
     const reach=Math.floor(radius+.5),words=Math.ceil((2*reach+1)**3/32);
     const points=new Float32Array(samples.length*8);
     samples.forEach((p,i)=>{

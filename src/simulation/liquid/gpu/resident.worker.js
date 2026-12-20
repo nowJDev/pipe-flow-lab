@@ -1,6 +1,6 @@
 // 상주 PBF의 승인 경계와 제어 순서를 유지하고 장치 손실 시 같은 작업을 CPU에서 이어 간다.
 import {preferGpu} from '../backend.js';
-import {probe,probeDecision} from './probe.js';
+import {probe,probeDecision,batchHistory} from './probe.js';
 import {integrate} from './integrate.js';
 import {journal,retain,restore,confirmReplay,frameQueue,approval} from './resume.js';
 import {experiment,control,prepare,cpuStep,cpuAdvance,snapshot} from '../engine.js';
@@ -42,24 +42,36 @@ function draw(){
     }).catch(e=>{if(device===gpu){lose=e.message;schedule();}});
   });
 }
+const history=batchHistory();
+let lastFailure=null,recent=null;
 let singleApproval,s,gpu,jobId,log,frame,timer,paused=true,initialized=false,failed=false,busy=true,lose=false;
 let speed=1,lastSample=0,lastTime=0,ms=0,dt=0;
 const commands=[],pool=[];
 const send=(type,props={},transfer=[])=>postMessage({type,jobId,epoch,...props},transfer);
 let pendingSample=false;
+let lastDraw=-Infinity,lastRendered=-1;
+function present(){
+  // 표시 요청은 승인된 물리 상태에서만 발행한다. 카메라 재표시는 별도 경로다.
+  if(!gpu||!frame||lastRendered===s.step)return;
+  const now=performance.now();
+  if(!paused&&now-lastDraw<12)return;
+  lastDraw=now;lastRendered=s.step;
+  draw();
+}
 function publish(){
   const now=performance.now();
   const buffer=gpu?null:pool.pop();
   pendingSample=!gpu&&!buffer;
   if(pendingSample)return;
   const sample=snapshot(gpu?{...s,n:0}:s,buffer);
+  if(gpu&&recent)sample.reason+=' · 최근 '+recent.sampleCount+'묶음 P95 '+recent.p95.toFixed(2)+' ms · '+recent.ratio.toFixed(2)+'×';
   const ratio=!paused&&lastSample?(s.time-lastTime)*1000/Math.max(1,now-lastSample):0;
   send('sample',{...sample,n:s.n,resident:!!gpu,mode:s.mode,capacity:s.capacity,profile:gpu?.profile.report(),approvedAtMs,appliedAtMs,ms,ratio,dt:previousBatch?physicalDt:dt,clock:timerState.stats()},buffer?[buffer]:[]);
   lastSample=now;lastTime=s.time;
 }
 function fail(e){
   failed=true;
-  send('error',{reason:e.message,step:s?.step});
+  send('error',{reason:e.message,step:s?.step,failure:lastFailure});
 }
 // 승인 대기 시간이 쌓인 경우에만 타이머 지연 없이 다음 작업으로 양보한다.
 const resume=new MessageChannel();
@@ -117,7 +129,7 @@ async function consume(){
       await gpu.readState();retain(log,s);
     }
     const begin=inlet?.pour&&!s.pour;
-    if(begin||command.drain||command.pose||command.action)sizer?.reset();
+    if(begin||command.drain||command.pose||command.action){sizer?.reset();history.reset();recent=null;}
     control(s,command);
     appliedAtMs=stamp();
     if(begin&&s.validation&&!started){
@@ -129,7 +141,7 @@ async function consume(){
       send('startSupply',{appliedAtMs,time:s.time,step:s.step});
     }
     if(gpu){
-      if(command.drain){gpu.upload();log.entries.push(command);retain(log,s);}
+      if(command.drain){lastRendered=-1;gpu.upload();log.entries.push(command);retain(log,s);}
       else log.entries.push(command);
     }
     commands.shift();
@@ -147,6 +159,7 @@ async function checkpoint(){
   gpu.profile.add({checkpoint:performance.now()-start},s.n);
 }
 async function submit(budgetUs,probing=false){
+  const start=performance.now();
   let limit=4166,retries=0,rebuild=false,extend=false;
   const current=()=>({epoch:lose?epoch+1:epoch,jobId,batchId,baseStep:s.step,throughSeq:s.lastSeq,configRevision:s.lastSeq});
   const adaptive=!probing&&sizer;
@@ -156,18 +169,46 @@ async function submit(budgetUs,probing=false){
   for(;;){
     batchId++;
     try{
-      const result=await gpu.runBatch({...current(),budgetUs,size:count,rebuild,extend},current,limit);
+      const inject=!probing&&s.lossBoundary&&s.pour&&s.created>=12;
+      if(inject){
+        singleApproval=approval(s);
+        send('lossBoundary',{phase:s.lossBoundary,step:s.step,created:s.created,time:s.time});
+      }
+      const result=await gpu.runBatch({...current(),budgetUs,size:count,rebuild,extend,probing},current,limit);
       if(probing)return result;
       gpu.profile.add({retried:retries,repaired:Number(extend||rebuild),approvedSteps:result.journal.length},s.n);
+      if(inject&&s.lossBoundary==='before')throw Error('복구 로그 직전 손실 주입');
       log.entries.push(...result.journal);
+      if(inject&&s.lossBoundary==='after'){
+        singleApproval=null;
+        send('lossBoundary',{phase:'confirmed',step:s.step,created:s.created,time:s.time});
+        timerState.accept(result.dt);
+        throw Error('복구 로그 직후 손실 주입');
+      }
       // 예산으로 잘린 묶음과 복구 비용은 정상 스텝 비용에 섞지 않는다.
       if(adaptive&&result.cost.count===count&&!retries&&!extend&&!rebuild)sizer.add(result.cost);
+      lastFailure=null;
+      recent=history.add(s.n,performance.now()-start,result.dt);
       physicalDt=result.journal.at(-1).dt;
       previousBatch=true;
       return result.dt;
     }catch(e){
+      if(e.failure){
+        lastFailure={...current(),...e.failure,limit,retries,extend,rebuild,time:s.time};
+        if(s.profile||s.validation){
+          const slot=log.slots.at(-1);
+          send('reject',{failure:lastFailure,replay:s.profile&&slot?
+            {state:slot.data,entries:log.entries.slice(slot.offset)}:null});
+        }
+      }
       if(e.rebuild&&!rebuild){rebuild=true;continue;}
-      if(e.extend&&!extend){extend=true;continue;}
+      if(e.extend){
+        const next={4:6,6:8,8:12,12:16}[extend||4];
+        if(!next)throw RangeError('GPU 보정 횟수 한도');
+        // 정상 접두부가 긴 경우 새 반복을 실패 스텝에만 적용한다.
+        if(e.prefix>0&&e.prefix<count){count=e.prefix;continue;}
+        extend=next;count=1;continue;
+      }
       if(e.overflow&&s.useList!==false){s.useList=false;continue;}
       if(e.retryUs){
         // 실패한 묶음은 이미 롤백됐다. 앞쪽 정상 구간을 재계산해 승인해야
@@ -213,6 +254,7 @@ async function tick(){
         }
       }
       timerState.accept(dt);report();
+      if(!fast)present();
       if(gpu&&s.time-log.slots.at(-1).data.time>=.5-1e-9)await checkpoint();
       if(s.time>=deadline-1e-9){paused=true;break;}
       if(gpu&&lose)throw Error(lose);
@@ -222,7 +264,7 @@ async function tick(){
     if(paused&&gpu&&timedPBF(s)&&!lose&&s.step>log.slots.at(-1).data.step)await checkpoint();
     ms=performance.now()-start;
     if(paused||performance.now()-lastSample>=16){
-      draw();
+      present();
       publish();
     }
   }catch(e){
@@ -261,10 +303,15 @@ async function init(m){
         delete s.separated;
         gpu.upload();
       }
-      if(!(spec.device==='auto'&&timedPBF(s)?probeDecision(record).ok:preferGpu(record,spec.device))){gpu.dispose();gpu=null;}
+      if(!(spec.device==='auto'&&timedPBF(s)?probeDecision(record).useGpu:preferGpu(record,spec.device))){gpu.dispose();gpu=null;}
     }
     s.backend=gpu?'WebGPU 상주':'CPU';
     s.reason=gpu?'동일 장치 계산·렌더링 · 거리장 실험':'상주 성능 또는 재고 조건 미달 · '+probeDecision(record).reason;
+    if(record&&timedPBF(s)){
+      const decision=probeDecision(record);
+      record={...record,decision};
+      if(gpu)s.reason+=decision.realtimeCandidate?' · 실시간 후보':' · 실시간 미확인 ('+decision.reason+')';
+    }
     if(record)s.reason+=(record.fill!=null?' · 비교 초기 '+record.fill+' mL':'')+' · CPU '+record.cpu.toFixed(2)+' / GPU '+record.cost.toFixed(2)+' ms/모의 초 · '+record.frames+
       '스텝 · 묶음 P95 '+record.p95.toFixed(2)+' ms · '+record.ratio.toFixed(2)+'× · 최대 재고 차이 '+record.delta+'입자';
     if(gpu){

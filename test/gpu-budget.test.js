@@ -32,3 +32,14 @@ test('내부 셀과 모든 경계의 압축 주소가 전체 주소와 일치한
     });
   }
 });
+
+test('새 계획은 표본과 임시 배열 및 기존 해를 포함해 호스트와 GPU를 각각 검사한다',async()=>{
+  const {estimatePlanBytes}=await import('../src/simulation/flow/tile-study.js');
+  const plan={levels:[{d:16,slots:1000}]};
+  const base=estimatePlanBytes(plan);
+  const peak=estimatePlanBytes({...plan,hostLive:814323476-base.hostBytes-300,sampleBytes:100,temporaryBytes:200});
+  assert.equal(peak.hostBytes,814323476);
+  assert.match(peak.reason,/호스트/);
+  assert.match(estimatePlanBytes(plan,{maxStorageBufferBindingSize:base.peakBinding-1}).reason,/바인딩/);
+  assert.match(estimatePlanBytes({...plan,gpuLive:768*2**20-base.gpuBytes+1}).reason,/GPU/);
+});

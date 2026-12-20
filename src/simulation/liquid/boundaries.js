@@ -1,9 +1,9 @@
 // 열린 용기의 로컬 거리와 움직이는 벽 접촉을 계산한다.
-import {matrix} from './pose.js';
+import {matrix,rotation,poseAt} from './pose.js';
 import {local,lip,radius} from './vessels.js';
 
 import {model} from './geometry/compile.js';
-import {contact,crosses,blocked} from './geometry/distance.js';
+import {contact,crosses,blocked,volumeField} from './geometry/distance.js';
 
 export function contains(c,X,Y,Z){
   const [x,y,z]=local(c,X,Y,Z),t=Math.atan2(z,x);
@@ -27,6 +27,7 @@ function distance(c,x,y,z){
   const h=Math.max(0,Math.min(H,y));
   const radial=r-radius(c,h,t)-.001;
   let d=box(Math.abs(radial)-.001,Math.max(y-H,-y));
+  if(c.rimRadius)d=Math.min(d,Math.hypot(radial,y-H)-c.rimRadius);
   if(c.type==='paper'||c.type==='wine'||c.type==='bottle'||c.type==='mug'){
     // 단면의 경사면 끝점도 최근접 후보에 넣는다.
     const p=c.profile;
@@ -65,14 +66,19 @@ function clipSegment(s,i){
   for(let j=1;j<=steps;j++){
     const q=j/steps,X=a+u*q,Y=b+v*q,Z=c+w*q;
     for(const cup of s.cups){
-      if(distance(cup,...local(cup,X,Y,Z))<s.d*.5-1e-7){
+      if(distance(cup,...local(cup,X,Y,Z))<(s.clearance??s.d*.5)-1e-7){
         s.x[i]=X;s.y[i]=Y;s.z[i]=Z;return;
       }
     }
   }
 }
 export function project(s,checkMotion=false){
-  const {d,n,x,y,z}=s,r=d*.5;
+  const {d,n,x,y,z}=s,r=s.clearance??d*.5;
+  const field=s.volumeMap?(s.volumeField??={
+    maps:s.cups.map(c=>volumeField(d,(x,y,z)=>distance(c,x,y,z),['glass','tall'].includes(c.type))),
+    floor:volumeField(d,(_,y)=>y,false),
+    b:new Float32Array(s.capacity),x:new Float32Array(s.capacity),y:new Float32Array(s.capacity),z:new Float32Array(s.capacity),
+  }):null;
   const side=s.side??=new Uint8Array(s.capacity);
   const caches=s.wallCaches??=s.cups.map(c=>c.shape?{
     x:new Float32Array(s.capacity),y:new Float32Array(s.capacity),z:new Float32Array(s.capacity),
@@ -86,6 +92,10 @@ export function project(s,checkMotion=false){
     if(checkMotion)clipSegment(s,i);
     side[i]=0;
     s.solid[i]=0;
+    if(field){
+      field.b[i]=field.x[i]=field.y[i]=field.z[i]=0;
+      if(y[i]<2*d)[field.b[i],,field.y[i]]=field.floor(0,Math.max(r,y[i]),0);
+    }
     const floor=y[i];
     if(floor<1.4*d){
       y[i]=Math.max(floor,r);
@@ -95,7 +105,7 @@ export function project(s,checkMotion=false){
     if(Math.abs(z[i])>.18-r){s.w[i]=0;z[i]=Math.sign(z[i])*(.18-r);}
   }
   for(const [k,c] of s.cups.entries()){
-    const C=Math.cos(c.a),S=Math.sin(c.a),pad=1.4*d;
+    const C=Math.cos(c.a),S=Math.sin(c.a),pad=field?2*d:1.4*d;
     const extent=(c.type==='mug'?.08:c.R+.016)+pad;
     for(let i=0;i<n;i++){
       const cache=caches[k];
@@ -124,7 +134,15 @@ export function project(s,checkMotion=false){
       const step=Math.max(0,r-f);
       x[i]+=nx*step;y[i]+=ny*step;z[i]+=nz*step;
       if(y[i]<r)y[i]=r;
-      hit(s,i,f,nx,ny,nz,c);
+      if(field){
+        const [b,u,v,w]=field.maps[k](...local(c,x[i],y[i],z[i]));
+        const m=matrix(c);
+        field.b[i]+=b;
+        field.x[i]+=m[0]*u+m[4]*v+m[8]*w;
+        field.y[i]+=m[1]*u+m[5]*v+m[9]*w;
+        field.z[i]+=m[2]*u+m[6]*v+m[10]*w;
+      }
+      if(f<1.4*d)hit(s,i,f,nx,ny,nz,c);
     }
   }
 }
@@ -139,4 +157,47 @@ function hit(s,i,f,a,b,h,c){
   s.wallU[i]=c?(c.u||0)+(c.omega||0)*(s.y[i]-c.y):0;
   s.wallV[i]=c?(c.v||0)-(c.omega||0)*(s.x[i]-c.x):0;
   s.wallW[i]=c?.w||0;
+}
+
+// 승인 구간에서 입자 중심과 벽의 상대 이동 상한으로 재표본화한다.
+export function movingSweep(start,end,a,b,r,maxSteps=4096){
+  const rel=a.map((v,k)=>v-[start.x,start.y,start.z][k]);
+  const dest=b.map((v,k)=>v-[end.x,end.y,end.z][k]);
+  const angle=rotation(start).angleTo(rotation(end));
+  const travel=Math.hypot(...dest.map((v,k)=>v-rel[k]))+angle*Math.max(Math.hypot(...rel),Math.hypot(...dest));
+  const n=Math.max(1,Math.ceil(travel/Math.min(.0005,r/2||.0005)));
+  if(!Number.isFinite(n)||n>maxSteps)return {status:'unresolved'};
+  let minimum=Infinity,previous;
+  for(let j=0;j<=n;j++){
+    const t=j/n,c=j===0?start:j===n?end:poseAt(start,end,t);
+    const point=local(c,...a.map((v,k)=>v+(b[k]-v)*t));
+    const clearance=distance(c,...point)-r;
+    minimum=Math.min(minimum,clearance);
+    if(clearance< -1e-6){
+      if(c.shape&&contact(c,...point).distance>r+.0005)return {status:'unresolved',minimum,t};
+      return {status:'penetration',minimum,t};
+    }
+    if(c.shape&&previous&&clearance+r<=travel/n&&crosses(c,previous,point))
+      return {status:'penetration',minimum,t};
+    previous=point;
+  }
+  return {status:minimum+1e-6>=travel/(2*n)?'clear':'unresolved',minimum};
+}
+export function sweepAudit(){
+  const stats={target:0,checked:0,unresolved:0,penetrations:0};
+  const check=(before,s)=>{
+    stats.target+=s.n;
+    for(let i=0;i<s.n;i++){
+      const a=[s.oldX[i],s.oldY[i],s.oldZ[i]],b=[s.x[i],s.y[i],s.z[i]];
+      let uncertain=false,penetration=false;
+      for(const [k,c] of s.cups.entries()){
+        const {status}=movingSweep(before[k],c,a,b,s.d/2);
+        uncertain||=status==='unresolved';penetration||=status==='penetration';
+      }
+      if(uncertain&&!penetration)stats.unresolved++;
+      else stats.checked++;
+      if(penetration)stats.penetrations++;
+    }
+  };
+  return Object.assign(check,{stats});
 }

@@ -16,13 +16,13 @@ function cylinder({D:d,nx,ny,size,solid},solver) {
   const map=new Uint32Array(size),distances=[],links=[];
   const Cast=solver.storage==='f64'?Float64Array:Float32Array;
   for(let y=0;y<ny;y++) for(let x=1;x<nx-1;x++){
-    const k=x+y*nx,dx=x-.5-2*d,dy=y+.5-2*d,c=dx*dx+dy*dy-.25*d*d;
+    const k=x+y*nx,dx=x-.5+(solver.originShift??0)-2*d,dy=y+.5-2*d,c=dx*dx+dy*dy-.25*d*d;
     if(c<=0){solid[k]=1;map[k]=0xffffffff;continue;}
     if(c>2*d+4)continue;
     for(let j=1;j<9;j++){
       const a=cx[j]**2+cy[j]**2,b=dx*cx[j]+dy*cy[j],det=b*b-a*c;
       if(b>=0||det<0)continue;
-      const q=(-b-Math.sqrt(det))/a;
+      const q=solver.intersectionRule==='stable'?c/(-b+Math.sqrt(det)):(-b-Math.sqrt(det))/a;
       if(q>1)continue;
       if(!map[k]){map[k]=distances.length+1;distances.push(0,0,0,0,0,0,0,0);}
       const slot=map[k]+j-2;
@@ -42,7 +42,10 @@ export function buildD2Case(d,options={}) {
     lattice:['d2q9'],collision:['bgk','trt'],storage:['mixed','f64','f64q32'],accumulation:['plain','kahan'],
     inletRule:['legacy','face'],wallRule:['bfl','half','quadratic','conservative']
   }))if(!allowed.includes(solver[key]))throw Error('D2Q9 미지원 조건 · '+key);
-  const grid=domain(null,270,d,{dims:[22*d+2,41*d/10,1],offset:[2*d-1,2*d,2*d-.5]});
+  const shift=solver.originShift??0;
+  if(![0,.25,.5].includes(shift)||!['analytic','stable'].includes(solver.intersectionRule??'analytic')||
+     !['legacy','face'].includes(solver.outletRule??'legacy'))throw Error('원통 교점 또는 원점 조건 오류');
+  const grid=domain(null,270,d,{dims:[22*d+2,41*d/10,1],offset:[2*d-1+shift,2*d,2*d-.5]});
   grid.channel=true;
   grid.solver=solver;
   grid.boundary=cylinder(grid,solver);
@@ -167,7 +170,10 @@ function cpuD2(grid,config) {
       const a=y*nx+1,z=(y+1)*nx-2,target=speed*inlet(y,ny);
       ghost(a-1,a,rho[a],face?2*target-velocity[3*a]:target,0);
       const dx=velocity[3*z]-velocity[3*z-3];
-      ghost(z+1,z,1+(tau-.5)*dx,velocity[3*z]+dx,velocity[3*z+1]);
+      const outlet=solver.outletRule==='face';
+      const gradient=outlet?2*dx-velocity[3*z-3]+velocity[3*z-6]:dx;
+      const targetRho=1+(tau-.5)*gradient;
+      ghost(z+1,z,outlet?2*targetRho-rho[z]:targetRho,velocity[3*z]+dx,velocity[3*z+1]);
     }
     [input,output]=[output,input];
     steps++;

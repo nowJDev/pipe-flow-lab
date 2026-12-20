@@ -67,7 +67,7 @@ export async function integrate(s,canvas,onLost,onMesh){
     const issues=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');
     if(issues.length)throw Error(issues.map(m=>m.lineNum+'행 '+m.message).join(' · '));
     const pipelines={};
-    await Promise.all(['selectDt','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','density','correct','velocity','finish'].map(async entryPoint=>{
+    await Promise.all(['selectDt','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','sortCells','density','correct','velocity','finish'].map(async entryPoint=>{
       pipelines[entryPoint]=await device.createComputePipelineAsync({layout:pipelineLayout,compute:{module,entryPoint}});
     }));
 
@@ -193,6 +193,7 @@ export async function integrate(s,canvas,onLost,onMesh){
       dispatch('predict');
       for(let k=0;k<=s.iterations;k++){
         enc.clearBuffer(grid);
+        if(k===s.iterations-1)enc.clearBuffer(stats,15*4,4);
         dispatch('countCells','scan','scatter','density',k<s.iterations?'correct':'velocity');
       }
       dispatch('finish');
@@ -208,6 +209,9 @@ export async function integrate(s,canvas,onLost,onMesh){
         const counts=new Uint32Array(raw),metrics=new Float32Array(raw);
         if(counts[10]===2)throw Error('거리장 정밀 검사 필요');
         if(counts[10]||counts[0]+counts[1]+counts[2]+counts[3]!==s.n)throw RangeError('GPU 수치 검사 실패 · 마지막 승인 표본에서 정지');
+        // 단일 스텝의 마지막 보정량은 노즐 배열(16번 이후)과 분리한다.
+        if(timedPBF(s)&&!(metrics[9]<=.02&&metrics[15]<=.05))
+          throw Error('이동 중 GPU 보정 기준 초과 · 직전 승인부터 CPU 재계산');
         if(counts[14]>1024)throw Error('GPU 단면 통과 후보 한도 초과');
         if(counts[13]>256)throw Error('급수구 주변 입자 한도 초과');
         s.step++;s.time=timedPBF(s)?Math.round((s.time+dt)*1e6)/1e6:s.time+dt;

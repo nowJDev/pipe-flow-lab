@@ -2,12 +2,13 @@
 import { save, finish, timedPBF } from './particles.js';
 import { pairs, density } from './neighbors.js';
 
-export function correctionDecision(pass,compression,displacement,busy){
+export function correctionDecision(pass,compression,displacement,busy,previous=0){
   if(!Number.isFinite(compression+displacement))throw Error('비유한 입자 보정');
   if(pass>=(busy?2:1)&&compression<.0005&&displacement<=.01)return 'accept';
   if(pass<4)return 'continue';
   if(compression<=.02&&displacement<=.05)return 'accept';
-  return pass<6?'continue':'retry';
+  if(pass<6||![6,8,12,16].includes(pass))return 'continue';
+  return pass<16&&Math.max(compression/.02,displacement/.05)<previous?'continue':'retry';
 }
 function assess(s,pass,shift){
   let max=0,sum=0;
@@ -16,7 +17,8 @@ function assess(s,pass,shift){
     sum+=e;max=Math.max(max,e);
   }
   const busy=s.pour||s.cups.some(c=>c.u||c.v||c.w||c.spin?.some(a=>a));
-  const decision=s.n?correctionDecision(pass,max,shift,busy):'accept';
+  const decision=s.n?correctionDecision(pass,max,shift,busy,s.correctionScore):'accept';
+  if([4,6,8,12].includes(pass))s.correctionScore=Math.max(max/.02,shift/.05);
   s.correction={iterations:pass,max:s.n?max:null,mean:s.n?sum/s.n:null,shift};
   if(decision==='retry')throw Object.assign(Error('PBF 미수렴 · 최대 압축 '+max+' · 보정 '+shift),{retryPBF:true});
   return decision==='accept';
@@ -34,10 +36,10 @@ export function stepPBF(s,dt,project,layer){
   const adaptive=timedPBF(s)&&s.adaptive!==false;
   const history=adaptive?(s.correctionPositions??=new Float32Array(s.capacity*3)):null;
   let list,shift=0;
-  for(let pass=0;pass<=(adaptive?6:s.iterations);pass++){
+  for(let pass=0;pass<=(adaptive?16:s.iterations);pass++){
     list=pairs(s);
     let parallel=false;
-    if(!adaptive&&s.pool&&pass<s.iterations&&n){
+    if(!s.volumeMap&&!adaptive&&s.pool&&pass<s.iterations&&n){
       try{parallel=s.pool.correct(s,list);}
       catch(e){s.pool.dispose();s.pool=null;s.reason='JS 복귀 · '+e.message;}
       if(s.pool&&!parallel){density(s,list);break;}
@@ -50,6 +52,11 @@ export function stepPBF(s,dt,project,layer){
         const err=Math.max(0,rho[i]-1);
         max=Math.max(err,max);
         lambda[i]=-err/(s.diag[i]+.03);
+        if(s.volumeMap){
+          const f=s.volumeField;
+          dx[i]=lambda[i]*f.x[i];dy[i]=lambda[i]*f.y[i];dz[i]=lambda[i]*f.z[i];
+          continue;
+        }
         const a=-2*lambda[i]*s.solid[i];
         dx[i]=a*s.nx[i];dy[i]=a*s.ny[i];dz[i]=a*s.nz[i];
       }

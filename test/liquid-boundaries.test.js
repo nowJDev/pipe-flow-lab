@@ -38,3 +38,26 @@ test('예측점이 반대편에서 끝나도 얇은 벽 앞에서 멈춘다',()=
  add(s,0,.03,0,20);stepPBF(s,.004,project);
  assert.ok(s.x[0]>.035&&s.x[0]<.038);
 });
+
+import {pairs,density,kernel} from '../src/simulation/liquid/neighbors.js';
+test('체적 지도는 평면과 원통의 잘린 커널을 한 번만 더하고 입술 너머는 비운다',()=>{
+ const c=vessel('glass',0,.1),s=particles(10,.005);
+ s.cups=[c];s.volumeMap=true;
+ add(s,0,.0025,0);add(s,.0375,.125,0);add(s,.0445,.125,0);
+ add(s,0,c.y+c.H,0);add(s,.0375,c.y+c.H,0);
+ project(s);const list=pairs(s);density(s,list);
+ assert.equal(list.count,0);
+ assert.ok(s.rho[0]-kernel>.21&&s.rho[0]-kernel<.24);
+ assert.ok(s.rho[1]>s.rho[4]&&s.rho[4]>s.rho[3]);
+ assert.ok(Math.abs(s.rho[3]-kernel)<1e-6);
+ assert.ok(s.gx[1]>0&&s.gx[2]<0&&s.gy[0]<0);
+});
+
+test('원통 입술 반경과 최소 접촉 거리를 따로 바꿀 수 있다',()=>{
+ const c=vessel('glass',0,.1);
+ assert.equal(sweep(c,[.039,.1+c.H+.0005,0],[.039,.1+c.H+.0005,0]),false);
+ c.rimRadius=.0025;
+ assert.equal(sweep(c,[.039,.1+c.H+.0005,0],[.039,.1+c.H+.0005,0]),true);
+ const s=particles(1,.005);s.cups=[c];s.clearance=.002;
+ add(s,.039,.13,0);project(s);assert.ok(Math.abs(s.x[0]-.038)<1e-7);
+});

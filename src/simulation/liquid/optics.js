@@ -58,3 +58,42 @@ export function principalJet(offsets,d){
   const stretch=Math.min(2.5,Math.sqrt(2*eig/Math.max(1e-9,trace-eig)));
   return {axis,stretch,long:.84*d*stretch,short:.84*d/Math.sqrt(stretch)};
 }
+
+// 최전면 ID와 벽 마스크가 모두 같은 4방향 픽셀만 연결한다.
+export function maskStats(mask,width,wall=[]){
+  if(!Number.isInteger(width)||width<1||mask.length%width)throw RangeError('마스크 폭 오류');
+  const seen=new Uint8Array(mask.length),stack=[];
+  let components=0,empty=0,longest=0,gap=0;
+  for(let y=0;y<mask.length;y+=width){
+    let covered=false;
+    for(let i=y;i<y+width;i++){
+      if(!mask[i])continue;
+      covered=true;
+      if(seen[i])continue;
+      components++;seen[i]=1;stack.push(i);
+      while(stack.length){
+        const k=stack.pop();
+        for(const j of [k-width,k+width,k%width?k-1:-1,k%width===width-1?-1:k+1]){
+          if(!seen[j]&&mask[j]===mask[k]&&wall[j]===wall[k]){
+            seen[j]=1;stack.push(j);
+          }
+        }
+      }
+    }
+    if(covered)gap=0;else{empty++;longest=Math.max(longest,++gap);}
+  }
+  return {components,empty,longest};
+}
+
+// 수직 원통의 중앙 절반 반경에서 위를 향하는 삼각형 꼭짓점의 수평면 편차를 측정한다.
+export function levelStats({positions:p,normals:n},cup,actualMl){
+  const heights=[];
+  for(let i=0;i<p.length;i+=3){
+    if(n[i+1]>.7&&Math.hypot(p[i]-cup.x,p[i+2]-cup.z)<=cup.R/2)heights.push(p[i+1]-cup.y);
+  }
+  if(heights.length<3||!(actualMl>0))return null;
+  const height=heights.reduce((sum,h)=>sum+h,0)/heights.length;
+  const rms=Math.sqrt(heights.reduce((sum,h)=>sum+(h-height)**2,0)/heights.length);
+  const volumeMl=Math.PI*cup.R**2*height*1e6;
+  return {count:heights.length,height,rms,volumeMl,relativeError:Math.abs(volumeMl/actualMl-1)};
+}

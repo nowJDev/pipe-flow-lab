@@ -47,16 +47,23 @@ export function batchBudget(time,pending,stop=Infinity){
 export function sameBatch(a,b){
   return ['jobId','epoch','batchId','baseStep','throughSeq','configRevision'].every(k=>a[k]===b[k]);
 }
+export function verifyCommit(key,current,rows){
+  if(!sameBatch(key,current))throw Error('취소된 GPU 묶음');
+  if(!Number.isInteger(rows)||rows<1||rows>key.size)throw RangeError('승인 길이 불일치');
+  return key.baseStep+rows;
+}
 export function verifyBatch(rows,budgetUs){
   let used=0;
   for(const [prefix,{us,flags,n,sum}] of rows.entries()){
-    if(flags===2)throw Error('거리장 경계 CPU 정밀 검사');
-    if(flags===3)throw Error('GPU 기록 한도 초과');
-    if(flags===7)throw Object.assign(Error('GPU 후보 기준 변위 초과'),{rebuild:true});
-    if(flags===8)throw Object.assign(Error('GPU 추가 보정 필요'),{extend:true});
-    if(flags===6)throw Object.assign(Error('GPU 이웃 목록 초과'),{overflow:true});
-    if(flags===5)throw Object.assign(Error('GPU 압축 오차 초과'),{retryUs:us,prefix});
-    if(flags||!Number.isInteger(us)||us<1||sum!==n)throw RangeError('GPU 하위 스텝 수지·수치 오류');
+    if(flags||!Number.isInteger(us)||us<1||sum!==n){
+      const {w=[],f=[]}=rows[prefix];
+      const failure={prefix,flags,us,n,sum,iterations:w[37],compression:f[36],shift:f[35],speed:f[8],
+        born:w[26],rebuilds:w[39],cursor:w[22],remainderPL:w[21]};
+      const message={2:'거리장 경계 CPU 정밀 검사',3:'GPU 기록 한도 초과',5:'GPU 압축 오차 초과',
+        6:'GPU 이웃 목록 초과',7:'GPU 후보 기준 변위 초과',8:'GPU 추가 보정 필요'}[flags];
+      const error=message?Error(message):RangeError('GPU 하위 스텝 수지·수치 오류');
+      throw Object.assign(error,{failure,prefix,retryUs:flags===5?us:0,overflow:flags===6,rebuild:flags===7,extend:flags===8});
+    }
     used+=us;
   }
   if(used<1||used>budgetUs)throw RangeError('GPU 시간 예산 오류');
@@ -73,6 +80,8 @@ export function decodeBatch(raw,stride,size,s,budgetUs){
   const used=verifyBatch(rows,budgetUs);
   let rem=Math.round(s.remainder*1e9),n=s.n,left=budgetUs;
   for(const {w,us} of rows){
+    if(s.indirect&&(w[80]!==Math.ceil(w[16]/64)||w[81]!==1||w[82]!==1))
+      throw RangeError('GPU 간접 작업 수 불일치');
     left-=us;
     checkInlet(rem,w[27],w[26],w[28],w[21],w[20]);
     n+=w[26];rem=w[21];

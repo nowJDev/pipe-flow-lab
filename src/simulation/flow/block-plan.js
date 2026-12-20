@@ -65,7 +65,7 @@ export function triangleTiles(root,d,parts,pad=0) {
   for(const {geometry} of parts) {
     const p=geometry.attributes.position,ids=geometry.index?.array;
     const points=Array.from({length:p.count},(_,i)=>
-      root.basis.local(p.getX(i),p.getY(i),p.getZ(i)).map(v=>v*d));
+      root.basis.local(p.getX(i),p.getY(i),p.getZ(i)).map(v=>(v-(root.shiftD??0))*d));
     for(let t=0;t<(ids?.length??points.length);t+=3) {
       const tri=[0,1,2].map(k=>points[ids?ids[t+k]:t+k]);
       const lo=[0,1,2].map(k=>coord(Math.min(...tri.map(p=>p[k]))-pad));
@@ -83,17 +83,17 @@ export function triangleTiles(root,d,parts,pad=0) {
   return [...found.values()].sort(compare);
 }
 
-function walls(root,d,parts,add,exact=false) {
+function walls(root,d,parts,add,exact=false,padding=5) {
   if(!parts.length) {
     const r=coord(d/8+5);
     for(let z=-r-1;z<=r;z++) for(let y=-r-1;y<=r;y++) for(let x=-r-1;x<=r;x++) add(x,y,z);
   }
   // 가장 가까운 셀 중심은 타일 경계에서 반 셀 안쪽이다. 오차 한계에 걸친 중심도 포함한다.
-  const pad=exact?5-.5+1e-7:5;
+  const pad=exact?padding-.5+1e-7:padding;
   for(const {geometry} of parts) {
     const rows=new Map(),p=geometry.attributes.position;
     const points=Array.from({length:p.count},(_,i)=>
-      root.basis.local(p.getX(i),p.getY(i),p.getZ(i)).map(v=>v*d));
+      root.basis.local(p.getX(i),p.getY(i),p.getZ(i)).map(v=>(v-(root.shiftD??0))*d));
     const ids=geometry.index?.array;
     for(let i=0;i<(ids?.length??points.length);i+=3) {
       const [a,b,c]=[0,1,2].map(j=>points[ids?ids[i+j]:i+j]);
@@ -122,7 +122,7 @@ function walls(root,d,parts,add,exact=false) {
   }
 }
 
-export function tileCandidates(root,parts,maxD,focus,ownerD,preview=false) {
+export function tileCandidates(root,parts,maxD,focus,ownerD,preview=false,padding=5) {
   const levels=[];
   for(let d=maxD;d>16;d/=2) {
     const map=new Map();
@@ -131,7 +131,7 @@ export function tileCandidates(root,parts,maxD,focus,ownerD,preview=false) {
       if(!map.has(id)) map.set(id,{key:id,coord:[x,y,z],children:[],neighbors:[]});
     }
     const owned=ownerD?parts.filter(p=>ownerD[p.id]===d):parts;
-    if(ownerD?owned.length:d===maxD) walls(root,d,owned,add,Boolean(ownerD));
+    if(ownerD?owned.length:d===maxD) walls(root,d,owned,add,Boolean(ownerD),padding);
     const masks=Array.isArray(focus)?focus:[focus];
     for(const mask of masks) if(mask?.d===d) for(const p of mask.required??[]) {
       if(p.length!==3||p.some(x=>!Number.isSafeInteger(x)||x%8))throw Error('보호 타일 좌표 오류');
@@ -181,7 +181,7 @@ function patch(parent,{d,a,b,tiles,extraTiles},planEpoch) {
   if(origin.some((v,i)=>v<4||v+extent[i]>[parent.nx,parent.ny,parent.nz][i]-4))
     throw Error('격자 경계 여유 부족');
   const dims=extent.map(v=>2*v+4),offset=a.map(v=>v+2*d-2);
-  const g=domain(null,parent.angle,d,{dims,offset});
+  const g=domain(null,parent.angle,d,{dims,offset,shiftD:parent.shiftD});
   const active=new Uint8Array(g.size),hidden=new Uint8Array(g.size).fill(1);
   const mask=new Uint8Array(parent.size);
   const ghosts=[],faces=[],covered=[];
@@ -231,10 +231,10 @@ function patch(parent,{d,a,b,tiles,extraTiles},planEpoch) {
     faces:ordered,covered:Uint32Array.from(covered)});
 }
 
-export function planTiles(root,parts,maxD,{focus,budget,planEpoch=0,ownerD}) {
+export function planTiles(root,parts,maxD,{focus,budget,planEpoch=0,ownerD,padding}) {
   if(root.D!==16||![16,32,64,128,256,512].includes(maxD)||maxD>128&&!ownerD)
     throw RangeError('다중 타일 소유 계획 누락');
-  const levels=tileCandidates(root,parts,maxD,focus,ownerD);
+  const levels=tileCandidates(root,parts,maxD,focus,ownerD,false,padding);
   // 기하 전처리용 사전 검사. 실제 호스트 및 GPU 할당은 multigrid에서 다시 제한한다.
   const hostPlanBytes=levels.reduce((sum,level)=>{
     const {a,b,tiles}=level;

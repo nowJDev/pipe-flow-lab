@@ -28,9 +28,10 @@ export function gridConvergence(f,m,c,r=2,{local=false,matched=true,spread=0}={}
   const a=m-f,b=c-m;
   if(a*b<=0 || Math.min(Math.abs(a),Math.abs(b))<=Math.max(spread,1e-12)) return skip('진동 또는 반복 편차 이내');
   const p=Math.log(Math.abs(b/a))/Math.log(r),rp=r**p;
-  if(!(p>0) || Math.min(Math.abs(f),Math.abs(m),rp-1)<1e-12) return skip('수렴 차수 또는 분모 부적합');
+  if(!Number.isFinite(p+rp)||!(p>0) || Math.min(Math.abs(f),Math.abs(m),rp-1)<1e-12) return skip('수렴 차수 또는 분모 부적합');
   const fine=1.25*Math.abs(a/f)/(rp-1),coarse=1.25*Math.abs(b/m)/(rp-1);
   const ratio=coarse/(rp*fine);
+  if(![fine,coarse,ratio,f-a/(rp-1)].every(Number.isFinite))return skip('수렴 지수 범위 초과');
   return {values,p,extrapolated:f-a/(rp-1),fine,coarse,ratio,asymptotic:ratio>=.9&&ratio<=1.1};
 }
 
@@ -54,6 +55,11 @@ export function dfgRequest(options={},backend) {
   if(extended&&(!['raw','shifted'].includes(solver.population)||!['legacy','centered'].includes(solver.forceMode)))
     throw Error('분포 표현 또는 하중 방식 오류');
   if(extended)keys.push('population','forceMode');
+  if(format==='4.0'&&lattice==='d2q9'){
+    keys.push('originShift','intersectionRule','outletRule');
+    if(![0,.25,.5].includes(solver.originShift??0)||!['analytic','stable'].includes(solver.intersectionRule??'analytic')||
+       !['legacy','face'].includes(solver.outletRule??'legacy'))throw Error('원통 교점 또는 원점 조건 오류');
+  }
   if(Object.keys(solver).some(k=>!keys.includes(k))||solver.rates!==undefined&&
     (collision!=='mrt'||!solver.rates||typeof solver.rates!=='object'||Array.isArray(solver.rates)||
       Object.keys(solver.rates).some(k=>!['bulk','third','fourth'].includes(k))))throw Error('지원하지 않는 해석 조건');
@@ -124,7 +130,7 @@ const canonical=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Arra
 function keyFor(r){
   const {levels,reference,...physical}=r.conditions??{};
   const {areaOverD2,...basis}=reference??{};
-  return canonical([r.applied,physical,basis,areaOverD2===undefined?null:areaOverD2*r.d,r.sampling?.windows,r.angle]);
+  return canonical([r.applied,physical,basis,areaOverD2===undefined?null:areaOverD2*r.d,r.sampling?.windows,r.angle,r.deviceId,r.codeVersion,r.geometryVersion]);
 }
 function consistent(r){
   const {d,steps,timeD,applied:a,conditions:c,sampling}=r;
@@ -143,7 +149,8 @@ function consistent(r){
 function representative(r,id){
   const runs=r.trials??[r],key=id==='Δp'?'pressure':id;
   const raw=runs.map(t=>t.metrics?.find(m=>m.id===id)?.value);
-  const valid=(!r.trials||runs.length===3)&&runs.every(t=>t.d===r.d&&t.timeD===r.timeD&&consistent(t)&&keyFor(t)===keyFor(r));
+  const unique=!r.trials||runs.every(t=>t.trial==null)||[1,2,3].every(i=>runs.some(t=>t.trial===i));
+  const valid=unique&&(!r.trials||runs.length===3)&&runs.every(t=>t.d===r.d&&t.timeD===r.timeD&&consistent(t)&&keyFor(t)===keyFor(r));
   const mean=valid&&raw.every(Number.isFinite)?raw.reduce((a,b)=>a+b,0)/raw.length:null;
   const half=r.trials?(Math.max(...raw)-Math.min(...raw))/2:r.repeatSpread?.[id];
   const spread=Math.max(half??0,...runs.map(t=>t.window?.stats?.[key]?.drift??0));
@@ -190,11 +197,21 @@ export function series(rows) {
 
 
 // 한 변수씩 교체해 기존 격자·시각과 관측 조건을 고정한다.
-export function dfgExperiments(){
+export function dfgExperiments({extended=false}={}){
   const fixed={lattice:'d2q9',collision:'trt',lambda:3/16,storage:'mixed',accumulation:'kahan',
     wallRule:'bfl',inletRule:'legacy',probeRule:'linear',uLat:.02,population:'shifted',forceMode:'centered'};
-  return [{axis:null,solver:fixed},...Object.entries({wallRule:'quadratic',probeRule:'both',
-    inletRule:'face',accumulation:'plain',uLat:.01}).map(([axis,value])=>({axis,solver:{...fixed,[axis]:value}}))];
+  const changes=Object.entries({wallRule:'quadratic',probeRule:'both',inletRule:'face',accumulation:'plain',uLat:.01});
+  if(extended)changes.push(['intersectionRule','stable'],['outletRule','face'],['originShift',.25],['originShift',.5]);
+  return [{axis:null,solver:fixed},...changes.map(([axis,value])=>({axis,solver:{...fixed,[axis]:value}}))];
+}
+
+export function dfgGrades(selection='precision',depth){
+  if(!['precision','target','both'].includes(selection))throw Error('원통 등급은 precision, target, both 중 하나입니다.');
+  return (selection==='both'?['precision','target']:[selection]).map(profile=>{
+    const levels=profile==='precision'?[20,40,80,160]:[40,80,160];
+    if(depth!==undefined&&!levels.includes(depth))throw Error('등급과 원통 격자 불일치');
+    return {profile,gridList:depth===undefined?levels:[depth]};
+  });
 }
 
 // 36~55단계의 시간창은 고정된 Re 20 원통 사례다. 기록된 평균과 통과 표시는 사용하지 않는다.

@@ -17,3 +17,17 @@ test('물줄기의 장축은 이웃 좌표의 공분산으로 얻고 체적을 �
   assert.equal(o.principalJet([[1,0,0]],1).stretch,1);
   assert.equal(o.principalJet([[-1,0,0],[1,0,0],[0,1,0],[0,-1,0]],1).stretch,1);
 });
+
+test('높이별 빈 행이 없어도 가로로 떨어진 물줄기와 벽 양쪽은 다른 성분이다',()=>{
+ const mask=new Uint32Array([1,0,2,1,0,2,1,0,2]);
+ assert.deepEqual(o.maskStats(mask,3),{components:2,empty:0,longest:0});
+ assert.equal(o.maskStats(new Uint32Array([1,1,1,1]),2,[0,1,0,1]).components,2);
+});
+
+test('평면 메시 수위와 원통 환산 체적은 중앙 상면만 사용한다',()=>{
+ const mesh={positions:[0,.03,0, .01,.03,0, 0,.03,.01, .039,.2,0, 0,.001,0],
+   normals:[0,1,0, 0,1,0, 0,1,0, 0,1,0, 0,-1,0]};
+ const stats=o.levelStats(mesh,{x:0,y:0,z:0,R:.04},150);
+ assert.ok(stats.rms<1e-10&&Math.abs(stats.volumeMl-150.79645)<1e-4);
+ assert.ok(stats.relativeError<.01);
+});
