@@ -8,6 +8,7 @@
 
 [계산 원칙](simulation-algorithms.md#컵-교체-후-급수와-따르기-속도) · [개발 상세 설계](simulation-design.md#컵-교체-후-급수와-따르기-속도)
 
+- [1~7순위 구현 결과와 남은 검증](roadmap/cup-speed-results.md) · [28종 784쌍 실측표](roadmap/cup-speed.csv)
 - [1~3순위 · 설정 자동 복원, 부하별 장치 선택과 특수 용기 WebGPU 계산](roadmap/cup-switch.md)
 - [4~6순위 · 입자 분할·병합, 좁은 통로와 시간 간격 제어](roadmap/cup-resolution.md)
 - [7순위 · 28종 784쌍의 브라우저 성능 시험 설계](roadmap/cup-speed-tests.md) · [기존 1 mL 이송 시험 결과](roadmap/pour-pairs.md)

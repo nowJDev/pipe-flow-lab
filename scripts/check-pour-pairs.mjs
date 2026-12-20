@@ -19,14 +19,18 @@ function check(a,b){
       measure(s);
     }
   }
+  const begin=performance.now();
   control(s,{seq:1,inlet:{...inletFor(cups[0]),rate:50,pour:true}});
   advance(.02);
+  const supplyMs=performance.now()-begin;
   control(s,{seq:2,inlet:{pour:false}});
   advance(.6);
   const before=totals(s);
+  const request=performance.now();
   control(s,{seq:3,action:'transfer',id:0,requireContent:true});
   const started=!!s.action;
   advance(9.6,true);
+  const duration=performance.now()-request;
   const t=totals(s),created=s.created*s.unit;
   const returned=!s.action&&!s.obstacle&&['x','y','z','rx','ry','a'].every(k=>Math.abs((home[k]||0)-(cups[0][k]||0))<1e-7);
   const sealed=a==='hourglass'||b==='hourglass';
@@ -42,7 +46,7 @@ function check(a,b){
     !started||s.block?'error':same(arrived)&&same(t.transfer)&&(b!=='funnel'||same(t.tray))?'full':arrived>0?'partial':'empty';
   return {a,b,mm,status,created,remainder:s.remainder,supplied:before.a,remaining:t.a,received:t.b,transfer:t.transfer,
     drainA:drain('A'),drainB:drain('B'),air:t.air,tray:t.tray,leaks:t.leaks,residual:t.residual,
-    returned,started,block:s.block,seconds:s.time-.6};
+    returned,started,block:s.block,seconds:s.time-.6,supplyMs,transferMs:started&&returned?duration:null};
 }
 
 if(workerData?.pairs){

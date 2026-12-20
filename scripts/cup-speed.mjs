@@ -1,0 +1,91 @@
+// 방향별 브라우저 시험에서 마감 시각까지 승인한 수량과 실제 이송 구간을 집계한다.
+import {allNames} from '../src/simulation/liquid/vessels.js';
+import {displayStats} from '../src/simulation/liquid/validation.js';
+
+const ids=Object.keys(allNames);
+export const pairs=ids.flatMap(a=>ids.map(b=>a+'/'+b));
+export function scenario(pair){
+  const [a,b]=pair.split('/');
+  return [a,b].includes('hourglass')?'sealed':a==='funnel'?'empty':b==='funnel'?'through':'store';
+}
+function rank(values,p=.5){
+  if(!values.length)return null;
+  return [...values].sort((a,b)=>a-b)[Math.ceil(values.length*p)-1];
+}
+
+export function aggregate(samples,begin,windowMs,kind,frames=[]){
+  const before=samples.findLast(x=>x.received<=begin)??samples[0];
+  if(!before||before.approved>begin||windowMs<=0)throw Error('명령 직전 표본 누락');
+  const rows=samples.filter(x=>x.approved>begin&&x.approved<=begin+windowMs);
+  const first=kind==='transfer'?rows.findIndex(x=>x.active===0):-1;
+  const end=first<0?-1:rows.findIndex((x,i)=>i>first&&x.active==null);
+  if(end>=0)rows.length=end+1;
+  const last=rows.at(-1)??before;
+  const returnMs=end>=0?last.approved-begin:null,elapsedMs=returnMs??windowMs;
+  const ml=last.created-before.created,simS=last.time-before.time;
+  const visible=rows.findLast(x=>x.received<=begin+elapsedMs);
+  const since=fn=>{
+    const s=rows.find(fn);
+    return s?s.received-begin:null;
+  };
+  const safe=rows.length>0&&simS>0&&[before,...rows].every(x=>x.backend===before.backend&&
+    x.totals.leaks===0&&x.totals.residual===0&&!x.obstacle&&Number.isFinite(x.time+x.created)&&
+    (!x.supply||Math.abs(x.supply.requestedMl-x.supply.createdMl-x.supply.unsentMl-x.supply.remainderMl)<1e-6));
+  const home=returnMs!=null&&!!before.pose&&before.pose.every((x,i)=>Math.abs(x-last.pose[i])<1e-7);
+  const display=frames.length?displayStats(frames,begin,elapsedMs):null;
+  const water=rows.find(x=>x.created>before.created);
+  const frame=water&&frames.find(f=>f.step>=water.step&&f.completedAtMs>=begin);
+  const strict=kind==='supply'&&windowMs===6000&&display?
+    safe&&!last.block&&!last.supply?.unsentMl&&display.basic&&simS>=5.88&&ml>=294&&ml<=306:null;
+  return {safe,home,display,strict,elapsedMs,simS,pace:simS*1000/elapsedMs,ml,rate:ml*1000/elapsedMs,
+    visibleMl:(visible??before).created-before.created,startMl:before.totals.a,returnMs,
+    firstDisplayMs:frame?frame.completedAtMs-begin:null,
+    firstWaterMs:since(x=>x.created>before.created),firstAMs:since(x=>x.totals.a>before.totals.a),
+    firstBMs:since(x=>x.totals.b>before.totals.b),activeMs:first<0?null:rows[first].approved-begin,
+    peak:Math.max(before.n,...rows.map(x=>x.n)),p95:rank(rows.map(x=>x.ms),.95),
+    appliedMs:last.applied>=begin?last.applied-begin:null,lastApprovedMs:last.approved-begin,
+    block:last.block,batch:last.batchCap??null,backend:last.backend,dt:last.dt,
+    supply:last.supply,totals:last.totals,stats:last.stats};
+}
+
+export function readRecords(text){
+  const records=new Map();
+  for(const line of text.split(/\r?\n/)){
+    if(!line.trim())continue;
+    const row=JSON.parse(line);
+    if(!row.key||records.has(row.key))throw Error('누락되거나 중복된 조합 키');
+    records.set(row.key,row);
+  }
+  return records;
+}
+export function summarize(rows,keys){
+  const records=new Map(rows.map(row=>[row.key,row]));
+  const summary={expected:keys.length,ok:0,missing:0,failed:0,pending:0};
+  for(const key of keys){
+    const row=records.get(key);
+    if(!row)summary.missing++;
+    else if(row.status==='ok'||row.status==='expected')summary.ok++;
+    else if(row.status==='cutoff')summary.pending++;
+    else summary.failed++;
+  }
+  return summary;
+}
+
+export function compare(base,next){
+  if(!base.length||base.length!==next.length||[...base,...next].some(r=>!['ok','expected'].includes(r.status)))
+    return {status:'unmatched'};
+  const transfer=base[0].status==='ok';
+  if([...base,...next].some(r=>r.status!==base[0].status||!Number.isFinite(r.supply?.rate)))return {status:'unmatched'};
+  if(transfer&&[...base,...next].some(r=>!r.transfer?.returnMs||!Number.isFinite(r.transfer.startMl)||
+    Math.abs(r.transfer.startMl-base[0].transfer.startMl)>1e-7))return {status:'unmatched'};
+  const ratio=f=>rank(next.map(f))/rank(base.map(f));
+  const supply=ratio(x=>x.supply.rate),pace=transfer?ratio(x=>x.transfer.pace):null;
+  if(!Number.isFinite(supply)||transfer&&!Number.isFinite(pace))return {status:'unmatched'};
+  return {supply,pace,status:Math.min(supply,pace??1)<.9?(base.length<5?'repeat':'regression'):'ok'};
+}
+
+export function qualify(rows){
+  const passed=rows.filter(row=>row.supply?.strict===true).length;
+  const qualified=rows.length===5&&passed>=3&&rows.every(row=>['ok','miss'].includes(row.status)&&row.supply?.safe);
+  return {passed,qualified};
+}

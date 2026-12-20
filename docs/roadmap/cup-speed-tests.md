@@ -2,6 +2,8 @@
 
 [알고리즘](../simulation-algorithms.md#컵-교체-후-급수와-따르기-속도) · [개발 상세 설계](../simulation-design.md#컵-교체-후-급수와-따르기-속도) · [1~3순위](cup-switch.md) · [4~6순위](cup-resolution.md)
 
+실행 범위와 측정값은 [구현 결과](cup-speed-results.md) 및 [784쌍 실측표](cup-speed.csv)에 기록했다. 아래는 설계 당시 증상과 목표이다.
+
 ## 확인한 증상
 
 2026년 12월 20일 `b682f90` 공개본을 Windows의 Chrome에서 검사했다. 왼쪽은 유리컵, 초기량 0 mL, 급수 50 mL/s, 재생 1배속, 장치는 자동이다. 오른쪽 용기만 교체했고 벌집 컵의 자동 간격 제안을 수락했다. 급수 후 곧바로 A → B를 눌렀다.
@@ -56,7 +58,7 @@
 
 ## 구현과 결과 보관
 
-신규 `scripts/check-cup-speed.mjs`에서 기존 `scripts/check-liquid-actions.mjs`의 UI 조작과 `scripts/liquid-browser-supply.mjs`의 시간 측정을 재사용한다. 요청·표본·종료 사유를 JSONL로 기록하고, 신규 `test/liquid-cup-speed.test.js`에서 저장된 행으로 집계를 다시 계산한다. 신규 파일과 시험은 아직 구현되지 않았다.
+`scripts/check-cup-speed.mjs`에서 UI 조작과 시간 측정을 실행한다. 결과와 종료 사유를 JSONL로 기록하고, `test/liquid-cup-speed.test.js`에서 집계를 검증한다. 아래 표는 전체 검증에 필요한 항목이다.
 
 | 결과 그룹 | 필수 항목 |
 | --- | --- |
