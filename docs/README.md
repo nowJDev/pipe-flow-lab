@@ -2,6 +2,12 @@
 
 [한국어 소개](../README.md) · [English](../README.en.md) · [실행과 조작](usage.md) · [후속 개발 1~12순위](roadmap/README.md) · [구현 및 검증 결과](roadmap/results.md)
 
+## 다음 개발 설계
+
+[후속 13~40순위](roadmap/plan-13-40.md)는 `0abaedc`까지의 결과에서 출발한 개발 계획이다. [알고리즘](simulation-algorithms.md#후속-1340순위의-계산-원칙)과 [상세 설계](simulation-design.md#후속-1340순위의-구현-계약)에서 공통 원칙을 확인한다.
+
+[급수와 WebGPU](roadmap/supply-13-20.md) · [용기와 수면](roadmap/vessels-21-30.md) · [벽면 압력과 격자](roadmap/walls-31-36.md) · [공학 연구와 실행 환경](roadmap/engineering-37-40.md)
+
 ## 무엇을 확인하고 싶은가
 
 | 질문 | 먼저 읽을 문서 | 더 확인할 자료 |
