@@ -4,7 +4,8 @@ import {pathToFileURL} from 'node:url';
 import {transferMatrix} from './check-liquid-gallery.mjs';
 import {dfg} from '../src/simulation/flow/benchmarks.js';
 import {replayDfg} from '../src/simulation/flow/validation.js';
-import {policyRows,policyPassed} from './flow-policy-record.js';
+import {auditRuns} from './roadmap-audit.js';
+import {policyRows,policyPassed,policyGroup} from './flow-policy-record.js';
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {buildReference,checkReference,compareExperiment} from '../src/simulation/flow/reference-cases.js';
@@ -66,9 +67,35 @@ export function transferReport({rows,mm,fill}){
   return {counts,n,median:median(efficiency),measured:efficiency.length,
     status:counts.untested||!n?'incomparable':status(counts.passed>=Math.ceil(.95*n))};
 }
+export const auditRoadmap=(manifest,policyEvidence)=>auditRuns(manifest,supplyReport,transferReport,policyEvidence);
+
+async function replayPolicyFile(path){
+  const groups=[];
+  let key,rows=[];
+  function flush(){
+    if(rows.length)groups.push(policyGroup(rows));
+    rows=[];
+  }
+  for await(const line of createInterface({input:createReadStream(path),crlfDelay:Infinity})){
+    const r=JSON.parse(line),group=r.modelId+'/'+r.airFromDeg;
+    if(key!==group){flush();key=group;}
+    rows.push(r);
+    if(rows.length>36)throw Error('정책별 반복 수 초과');
+  }
+  flush();
+  return groups;
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const read=async path=>JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''));
   const option=name=>process.argv.find(a=>a.startsWith('--'+name+'='))?.slice(name.length+3);
+  if(option('audit')!==undefined){
+    const manifest=await read(option('audit'));
+    const evidence=option('policies')?await replayPolicyFile(option('policies')):undefined;
+    const result=auditRoadmap(manifest,evidence);
+    console.log(JSON.stringify(result,null,2));
+    if(process.argv.includes('--strict')&&result.status!=='pass')process.exitCode=1;
+  }else{
   const dir='docs/roadmap/',results={};
   const series=await read(option('supply')??dir+'supply-19.json');
   for(const mm of [5,4])for(const device of ['resident','auto']){
@@ -107,4 +134,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   }
   console.log(JSON.stringify(results,null,2));
   if(process.argv.includes('--strict')&&Object.values(results).some(r=>r.status!=='pass'))process.exitCode=1;
+  }
 }

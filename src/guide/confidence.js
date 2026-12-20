@@ -103,18 +103,21 @@ export function confidencePanel(channel){
   let latest,lastKey,previous='';
   function details(){
     if(!latest||!box.open)return;
-    const provenance=[latest.testId,latest.codeVersion?.slice(0,10)??'버전 미확인',
+    const provenance=[latest.origin==='current'?'현재 실행':'이전 기록',latest.testId,latest.codeVersion?.slice(0,10)??'버전 미확인',
       latest.codeVersion?.endsWith('-dirty')?'작업본':'',latest.requestedDevice?'요청 '+latest.requestedDevice:'',
-      latest.appliedDevice?'적용 '+latest.appliedDevice:'장치 확인 중'].filter(Boolean).join(' · ');
+      latest.appliedDevice?'적용 '+latest.appliedDevice:'장치 확인 중',latest.fallback?'대체 장치 적용':'',
+      '실행 ID '+latest.runId].filter(Boolean).join(' · ');
     const fingerprint=provenance+JSON.stringify(latest.axes);
     if(previous===fingerprint)return;
     previous=fingerprint;
     const meta=document.createElement('p');
+    meta.style.overflowWrap='anywhere';
     meta.textContent=provenance;
     body.replaceChildren(meta,...latest.axes.map(a=>{
       const p=document.createElement('p');
       p.dataset.status=a.status;
-      p.textContent=[describe(a),a.limit!=null?'기준 '+a.limit:'',a.reason].filter(Boolean).join(' · ');
+      p.textContent=[describe(a),a.limit!=null?'기준 '+a.limit:'',a.denominator!=null?'분모 '+a.denominator:'',a.reason]
+        .filter(Boolean).join(' · ');
       return p;
     }));
   }

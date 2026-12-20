@@ -5,7 +5,7 @@ export function percentile95(values){
 }
 
 export function nextLevel(history,current,{budget=1000/30,locked=false}={}){
-  const valid=w=>Number.isFinite(w?.p95)&&w.p95>0;
+  const valid=w=>Number.isFinite(w?.p95)&&w.p95>0&&!w.interrupted&&!w.recovering&&!w.locked&&!w.manual;
   if(locked)return {level:current,reason:'측정 고정'};
   if(history.length>=2&&history.slice(-2).every(w=>valid(w)&&w.displayBound!==false&&w.p95>budget)){
     return {level:Math.max(0,current-1),reason:current?'2회 연속 표시 지연':'절약 단계에서도 표시 지연'};

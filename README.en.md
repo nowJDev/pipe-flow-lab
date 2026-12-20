@@ -132,9 +132,15 @@ These are **previously recorded** results on Windows with Chrome 159 and an RTX 
 | Airflow | All 14 cases converged | [7 original shells × 270° and 45°, high WebGPU grid](docs/usage.md#브라우저-실측) |
 | Earlier six-second supply test | 261 mL at 5 mm and 192.384 mL at 4 mm | [GPU-resident mode, 50 mL/s, median of five runs each](docs/liquid/results-34-45.md) |
 
-**Limits.** Pipe pressure is an illustrative distribution. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. Some [stricter cylinder checks](docs/flow-detail/results-36-55.md) and all four [vehicle wall pressure grid comparisons](docs/improvements/results.md) missed their targets. These results cannot predict the performance of real vehicles or aircraft.
+**Limits.** The pressure distribution demo illustrates diffusion. In **정상 관내 해석** (steady pipe flow), inlet pressure and flow rate determine friction losses and water temperature. Additional losses in elbows and coils remain unverified. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. Some [stricter cylinder checks](docs/flow-detail/results-36-55.md) and all four [vehicle wall pressure grid comparisons](docs/improvements/results.md) missed their targets. These results cannot predict the performance of real vehicles or aircraft.
 
-### Recent checks
+### Filling and pouring
+
+Select A or B and press **물 붓기** to aim the nozzle at its opening. To set the nozzle manually, open **용기와 수도꼭지** and adjust X, Z or height. Once the vessel contains water, use **A → B 따르기** or **B → A 따르기**. Press **동작 중지** to interrupt a transfer.
+
+In the [tests for priorities 41–80](docs/roadmap/results-41-80.md), all five 5 mm trials on the final local build met the six-second target with automatic device selection. Median output was **298.625 mL**. A single 4 mm trial produced **238.784 mL**. An earlier build under concurrent load missed the target in all five trials at each spacing. The 50 mL/s rate uses simulated time. Actual duration depends on the device and workload.
+
+### Previous checks
 
 In Chrome 159, we supplied an empty glass at 50 mL/s. With **automatic device selection**, the median volume generated in six real seconds was **298.125 mL** at 5 mm (5/5) and **237.632 mL** at 4 mm (0/5). Counts include only runs that met the volume, progress and display targets together. After the paused mesh fix, the first click at 5 mm produced 248 mL. Five separate runs after warm-up had a median of **297.75 mL** (3/5) with automatic device selection. The [verification report for priorities 13–40](docs/roadmap/results-13-40.md) also covers fixed-device trials and interrupted runs.
 
