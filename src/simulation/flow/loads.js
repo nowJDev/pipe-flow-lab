@@ -112,3 +112,25 @@ export function loadMonitor({conditions:c,D,ramp,period,loadError}) {
   }
   return {record};
 }
+
+
+// 물체의 외향 법선, 기준압을 뺀 압력과 물체에 작용하는 점성 전단응력을 적분한다.
+export function integrateTraction(faces,{dynamicPressurePa,areaM2,dragAxis,liftAxis}){
+  const vector=a=>a?.length===3&&a.every(Number.isFinite);
+  const unit=a=>vector(a)&&Math.abs(Math.hypot(...a)-1)<1e-8;
+  const dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+  if(!faces.length||![areaM2,dynamicPressurePa,areaM2*dynamicPressurePa].every(x=>Number.isFinite(x)&&x>0)||
+    !unit(dragAxis)||!unit(liftAxis)||Math.abs(dot(dragAxis,liftAxis))>1e-8)throw Error('하중 기준량·축 오류');
+  const pressureN=[0,0,0],viscousN=[0,0,0];
+  for(const {areaM2:a,normal,pressurePa,shearPa} of faces){
+    if(!unit(normal)||!vector(shearPa)||!(Number.isFinite(a)&&a>0&&Number.isFinite(pressurePa))||
+        Math.abs(dot(normal,shearPa))>1e-8*Math.max(1,Math.hypot(...shearPa)))throw Error('벽면 하중 표본 오류');
+    for(let i=0;i<3;i++){
+      pressureN[i]-=pressurePa*normal[i]*a;
+      viscousN[i]+=shearPa[i]*a;
+    }
+  }
+  const forceN=pressureN.map((v,i)=>v+viscousN[i]);
+  const coefficient=axis=>dot(forceN,axis)/(dynamicPressurePa*areaM2);
+  return {pressureN,viscousN,forceN,Cd:coefficient(dragAxis),Cl:coefficient(liftAxis)};
+}

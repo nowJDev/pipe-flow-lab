@@ -45,9 +45,8 @@ function createPipe() {
     const { revision, source, time, done, delayed, running, probe, ready } = state();
     if(kind!=='probe'){
       evidence(assess({channel:'pipe',jobId,revision,source,ready,field,running,done,error:failure,
-        conditionKey:[$('preset').value,field,settings[field].mode,revision].join('/'),
-        simulationTimeS:time,point:source&&ready?sample(grid,state().values,source.u,source.v):null,
-        range:state().range}));
+        conditions:{preset:$('preset').value,field,source,...settings[field],unit:field==='pressureDemo'?'bar':'°C'},
+        simulationTimeS:time,checks:ready?state().checks:null}));
     }
     guide.update({
       channel: 'pipe', kind, jobId, field, revision, lengthM, source, settings: settings[field],
@@ -76,7 +75,7 @@ function createPipe() {
   function render() {
     const data = state();
     const { source, values, time, delayed } = data;
-    const value = source && format(sample(grid, values, source.u, source.v));
+    const value = source && data.ready ? format(data.checks.source.value) : null;
     $('pipe-marker').textContent = value ?? '';
     $('pipe-reading').textContent = value ?? '—';
     const config = settings[field];
@@ -85,7 +84,7 @@ function createPipe() {
       : time.toFixed(1) + ' s · ' + config.rate * metrics[field].speed + '×';
     $('pipe-time').textContent = clock + (delayed ? ' · 지연' : '');
     probe();
-    view.update(values, config, source);
+    view.update(values, config, source, field+':'+data.revision+':'+time);
   }
 
   function message({ data }) {
@@ -93,20 +92,22 @@ function createPipe() {
     if (data.type === 'error') return fail(data);
     if (data.type === 'geometryReady') {
       lengthM = data.lengthM;
+      runtime.worker='생성 확인';
+      describeRuntime();
       publish('geometryReady');
       return;
     }
     if (data.type !== 'pipeSnapshot') return;
     const current = fields[data.field];
     if (current.revision !== data.revision || data.simulationTimeS < current.time) return;
+    if(data.mode!==settings[data.field].mode||data.axisRevision!==current.revision)return;
+    const axis=data.axis??current.values.axis;
+    if(data.values.length!==data.rows*grid.nphi||
+      (data.mode==='full'?axis?.length!==data.rows:data.rows!==grid.ns))return fail({message:'배관 표본열이 일치하지 않습니다.'});
     const buffer = current.values.buffer;
     current.values = data.values;
-    const {base,peak}=settings[data.field];
-    let low=Infinity,high=-Infinity;
-    for(const v of data.values){low=Math.min(low,v);high=Math.max(high,v);}
-    const end=(i)=>data.values[i].toFixed(2);
-    current.range={valid:low>=base-1e-4&&high<=peak+1e-4,
-      text:low.toFixed(2)+' ~ '+high.toFixed(2)+' '+metrics[data.field].unit+' · 양 끝 0° '+end(0)+' / '+end(data.values.length-grid.nphi)};
+    if(data.mode==='full')current.values.axis=axis;
+    current.checks=data.checks;
     current.ready = true;
     current.time = data.simulationTimeS;
     current.delayed = data.delayed;
@@ -129,6 +130,7 @@ function createPipe() {
     current.revision++;
     current.time = 0;
     current.source = { u, v };
+    current.values=new Float32Array(grid.ns*grid.nphi).fill(settings[field].base);
     current.probe = null;
     current.ready = false;
     hover = null;
@@ -139,6 +141,7 @@ function createPipe() {
     send('setSource', { u, v, revision: current.revision, settings: settings[field] });
     coordinates();
     sync();
+    render();
     publish('setSource');
   }
 
@@ -151,7 +154,7 @@ function createPipe() {
     current.running = true;
     current.delayed = false;
     current.done = false;
-    current.values.fill(settings[field].base);
+    current.values=new Float32Array(grid.ns*grid.nphi).fill(settings[field].base);
     current.time = 0;
     send('reset', { revision: current.revision });
     publish('reset');
@@ -340,10 +343,12 @@ function createFlow() {
   const panel = $('flow-panel');
   const evidence=confidencePanel('flow');
   let check;
+  let runConditions;
   function showConfidence(){
     if(!snapshot)return;
-    snapshot.confidence=assess({...snapshot,channel:'flow',conditionKey:[snapshot.geometryKey,angle,
-      snapshot.diagnostics.applied?.maxD,planEpoch,snapshot.steps].join('/')},{check});
+    snapshot.confidence=assess({...snapshot,channel:'flow',requested:runConditions,
+      conditions:{...snapshot.diagnostics.applied,model:runConditions?.modelId,geometryKey:snapshot.geometryKey,
+        physical:snapshot.diagnostics.appliedConditions,angle,unit:'Cp'}},{check,jobId});
     evidence(snapshot.confidence);
   }
   const view = createFlowView($('flow-view'), (value, cp = null) => {
@@ -413,6 +418,12 @@ function createFlow() {
   }
 
   function submit(data) {
+    if(data.type==='start'){
+      const {modelId,airFromDeg,enabledParts,requestedBackend,requestedGrid,requestedQuality,
+        conditions,population,surfaceMode,gridPolicy,requestedGeometry}=data;
+      runConditions={modelId,airFromDeg,enabledParts,requestedBackend,requestedGrid,requestedQuality,
+        conditions,population,surfaceMode,gridPolicy,requestedGeometry};
+    }
     try {
       worker ??= new Worker(new URL('./simulation/flow/flow.worker.js', import.meta.url), { type: 'module' });
       worker.onmessage=message;
@@ -742,11 +753,38 @@ function createFlow() {
   return { sync, dispose() { worker?.terminate(); view.dispose(); } };
 }
 
+// 공유 메모리 격리, 브라우저 API와 실제로 생성한 자원을 따로 표시한다.
+const runtime={worker:typeof Worker==='function'?'API 있음':'미지원',webgl:'확인 중'};
+const diagnostics=document.createElement('details');
+diagnostics.id='runtime-support';
+const heading=document.createElement('summary'),runtimeText=document.createElement('p');
+heading.textContent='실행 환경 확인';
+diagnostics.append(heading,runtimeText);
+$('camera-help').append(diagnostics);
+function describeRuntime(){
+  runtimeText.textContent=[
+    '보안 컨텍스트 '+(globalThis.isSecureContext?'예':'아니요'),
+    '페이지 격리 '+(globalThis.crossOriginIsolated?'예':'아니요'),
+    '공유 메모리 '+(typeof SharedArrayBuffer==='function'?'API 있음':'미지원'),
+    'Worker '+runtime.worker,'WebGL 2 '+runtime.webgl,
+    'WebGPU '+(navigator.gpu?'API 있음':'미지원')
+  ].join(' · ')+'. 실제 계산 장치와 대체 사유는 각 실험에서 확인하세요. 병렬 CPU는 기존 PBF에서만 대조합니다.';
+}
 function createViewer(panel, create) {
-  try { return create(); }
+  try {
+    const viewer=create();
+    runtime.webgl='생성 확인';
+    describeRuntime();
+    return viewer;
+  }
   catch (error) {
     panel.querySelector('canvas')?.remove();
-    panel.querySelector('.view-error').hidden = false;
+    runtime.webgl='장면 초기화 실패';
+    describeRuntime();
+    diagnostics.open=true;
+    const warning=panel.querySelector('.view-error');
+    warning.hidden=false;
+    warning.textContent='3D 장면을 열 수 없습니다. WebGL 2 지원과 브라우저 그래픽 가속 설정을 확인하고 새로고침하세요. 아래의 계산 원리와 조작 안내는 계속 볼 수 있습니다.';
     for (const control of panel.querySelectorAll('button, select, input')) control.disabled = true;
     console.error('3D 화면 초기화 실패', error);
   }

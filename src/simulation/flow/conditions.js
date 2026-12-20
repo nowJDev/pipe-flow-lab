@@ -89,3 +89,17 @@ export function resolveConditions(input={},levels=[8],angle=270) {
   });
   return c;
 }
+
+
+// 실험 자료와 외부 연구 해석기의 SI 조건만 정규화한다. 예제 LBM의 Re 허용 범위와 독립적이다.
+export function researchConditions(input){
+  const keys=['densityKgM3','muPaS','speedMs','areaM2','lengthM','turbulenceIntensity','turbulenceLengthM'];
+  if(keys.some(k=>!Number.isFinite(input?.[k])||input[k]<=0)||!Number.isFinite(input.yawDeg)||
+      input.turbulenceIntensity>1)invalid('SI 물성·기준량과 난류 유입 조건 누락');
+  if(input.groundMs!==0||input.wheelRadS!==0||input.transition!=='fully-turbulent'||input.wall!=='resolved')
+    invalid('고정 지면·정지 형상·완전 난류·벽 직접 해상 조건만 대조할 수 있습니다.');
+  const {speedMs,densityKgM3,muPaS,lengthM}=input;
+  const reD=speedMs*lengthM*densityKgM3/muPaS,dynamicPressurePa=.5*densityKgM3*speedMs**2;
+  if(![reD,dynamicPressurePa].every(v=>Number.isFinite(v)&&v>0))invalid('실험 물성 환산 범위 초과');
+  return {...input,reD,dynamicPressurePa};
+}

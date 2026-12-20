@@ -4,7 +4,7 @@ import { resolveConditions } from './conditions.js';
 import { loadMonitor } from './loads.js';
 import { surfaceStudy } from './surface-study.js';
 import { pressureRefinement, stepBatch, runOptions, inspectShape, flowRefinement, compareResolution, sampleResolution, schedule, comparisonStep } from './adaptive.js';
-import { planOwnedBlocks, studyRefinement, errorFocus, missingWalls, reduceOptionalTiles } from './tile-study.js';
+import { displayOnlyParts, wallPlanId, planOwnedBlocks, studyRefinement, errorFocus, missingWalls, reduceOptionalTiles } from './tile-study.js';
 import { planBlocks } from './blocks.js';
 import { multigrid } from './multigrid.js';
 import { domain } from './domain.js';
@@ -30,6 +30,8 @@ function retainLines(job,sim,steps){
   const bytes=(flow.levels??[flow]).reduce((sum,l)=>sum+l.velocity.byteLength+l.grid.solid.byteLength,0);
   field=bytes<=96*1024*1024?{flow,jobId:job.jobId,planEpoch:job.planEpoch??0,steps}:null;
 }
+// 같은 입력의 보호 정책은 3.2셀 예비 해에서 구한 타일 후보를 재사용한다.
+let pilot;
 let current, gpu, queue = Promise.resolve();
 const cancelled = Symbol('취소');
 const send = (job, type, payload) => {
@@ -251,6 +253,7 @@ async function prepare(job, choice) {
           const reduced=reduceOptionalTiles(job.protection?.[maxD],error);
           if(reduced&&!gpu.failed){
             job.protection[maxD]=reduced;
+            if(job.planKey&&pilot?.key===job.planKey)pilot.protection[maxD]=reduced;
             job.planEpoch++;
             job.nextD=maxD;
             await tick();
@@ -339,6 +342,16 @@ async function solve(job) {
   await ready(job);
   job.planEpoch=0;
   job.history=[];
+  if(job.study?.refinement==='protected'){
+    const {expand,exportPairs,...fixed}=job.study;
+    job.planKey=JSON.stringify([job.modelId,job.airFromDeg,job.enabledParts,job.conditions,job.population,
+      job.benchmarkSteps,job.blockMode,job.layout,job.sparse,job.reduceFlux,job.dispatch,job.doubleRead,job.workgroupSize,fixed]);
+    if(pilot?.key===job.planKey&&pilot.device===gpu.device){
+      job.protection={...pilot.protection};
+      job.replanned=true;
+      job.provisional={...pilot.provisional,reused:true};
+    }else pilot=undefined;
+  }
   if(job.requestedGrid==='local' && choice.target!=='cpu') {
     job.candidates=job.study?.levels??schedule(job.gridPolicy,job.maxD);
     job.comparing=job.gridPolicy==='adaptive'||job.study?.levels.length>1;
@@ -377,7 +390,8 @@ async function solvePlan(job,choice) {
       geometry:b?'detail':'standard',enabledParts:enabled,maxD:finest.grid.D,blockMode:sim.levels?job.blockMode:'box',
       layout:sim.levels?job.layout:'direction',dispatch:sim.levels?job.dispatch:'direct',surfaceMode:b?job.surfaceMode:'vertex',sparse:Boolean(sim.sparse),
       reduceFlux:Boolean(sim.levels&&config.reduceFlux),doubleRead:Boolean(sim.levels&&config.doubleRead),collision:config.solver.collision??'bgk',forceMode:config.solver.forceMode};
-    const detail = { wakeD:wallIndex<0?undefined:sim.levels.at(-1).grid.D, planEpoch:job.planEpoch,requested:{...job.requested,maxD:job.maxD,backend:job.requestedBackend,
+    const detail = { displayOnlyParts:displayOnlyParts(job.modelId),
+      planId:job.study?wallPlanId(sim.levels?.map(l=>l.grid)??[sim.grid]):undefined, wakeD:wallIndex<0?undefined:sim.levels.at(-1).grid.D, planEpoch:job.planEpoch,requested:{...job.requested,maxD:job.maxD,backend:job.requestedBackend,
         quality:job.requestedQuality,grid:job.requestedGrid,gridPolicy:job.gridPolicy,sparse:job.sparse,
         geometry:job.requestedGeometry,enabledParts:job.enabledParts},applied,reason,blockStats:sim.blockStats,
       allocation:{gpuBytes:sim.allocatedBytes,hostPlanBytes:sim.grid.hostPlanBytes},sparse:Boolean(sim.sparse), denseBytes:sim.denseBytes??sim.allocatedBytes,
@@ -482,20 +496,30 @@ async function solvePlan(job,choice) {
             detail.refinementPlan=studyRefinement(finest.grid,job.previousStudy,study.record,
               {maxD:job.study.planD,limits:gpu.device.limits});
           }
+          // 확장 복원 자체가 타일 순위를 바꾸지 않도록 예비 해만 기본 반경으로 대조한다.
+          let pilotStudy=study;
+          if(job.planKey&&!job.replanned&&job.study.expand&&wallIndex<0){
+            pilotStudy=await surfaceStudy(wallSim,geometry,{...applied,study:{...job.study,expand:false,exportPairs:false},
+              planEpoch:job.planEpoch,steps,stable:converged,previous:job.pilotRecord,gpu,checkpoint});
+          }
+          const priorPilot=job.pilotRecord??job.previousStudy;
+          if(job.planKey&&!job.replanned)job.pilotRecord=pilotStudy.record;
           if(compare&&previousStable&&converged&&job.blockMode==='tiles'){
             const protect=job.study?.refinement==='protected';
             if((job.study?.refinement==='error'||protect)&&!job.replanned&&wallIndex<0){
               job.replanned=true;
-              const focus=errorFocus(finest.grid,job.previousStudy,study.record,32,finest.grid.D,protect);
+              const focus=errorFocus(finest.grid,priorPilot,pilotStudy.record,32,finest.grid.D,protect);
               if(focus.selected||focus.required?.length){
                 job.pressureFocus=focus;
                 if(protect){
-                  job.provisional={d:finest.grid.D,planEpoch:job.planEpoch,mae:study.summary.mae,
-                    coverage:study.summary.coverage,hitsById:b.hitsById,fallbackById:b.fallbackById};
+                  job.provisional={d:finest.grid.D,planEpoch:job.planEpoch,mae:pilotStudy.summary.mae,
+                    coverage:pilotStudy.summary.coverage,hitsById:b.hitsById,fallbackById:b.fallbackById};
                   job.protection??={};
                   job.protection[finest.grid.D]=focus;
                   if(finest.grid.D<job.maxD)
-                    job.protection[job.maxD]=errorFocus(finest.grid,job.previousStudy,study.record,32,job.maxD,true);
+                    job.protection[job.maxD]=errorFocus(finest.grid,priorPilot,pilotStudy.record,32,job.maxD,true);
+                  pilot={key:job.planKey,device:gpu.device,protection:{...job.protection},provisional:job.provisional};
+                  job.pilotRecord=undefined;
                 }
                 job.previous=priorSample;
                 job.nextD=finest.grid.D;
@@ -531,7 +555,7 @@ async function solvePlan(job,choice) {
         if(done&&job.study){
           job.rows??=[];
           const s=detail.surfaceStudy,a=detail.accuracy;
-          job.rows.push({d:finest.grid.D,planEpoch:job.planEpoch,ownership:s?.ownership,pressure:detail.pressureRefinement,steps,timeD:steps*config.conditions.uLat/D,stable:converged,...loads?.coefficients,
+          job.rows.push({d:finest.grid.D,planId:detail.planId,allocation:detail.allocation,planEpoch:job.planEpoch,ownership:s?.ownership,pressure:detail.pressureRefinement,steps,timeD:steps*config.conditions.uLat/D,stable:converged,...loads?.coefficients,
             window:loads&&{start:loads.startStep,end:loads.endStep,samples:loads.samples,state:loads.state},
             levelAreas:s?.levelAreas,hitsById:b.hitsById,fallbackById:b.fallbackById,invalidByReason:s?.invalidByReason,
             sampleVersion:s?.sampleVersion,byPart:s?.byPart,bias:s?.bias,p95:s?.p95,vertexPass:a?.pass,

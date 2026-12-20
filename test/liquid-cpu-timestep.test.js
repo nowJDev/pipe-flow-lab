@@ -32,3 +32,10 @@ test('상주 단일 스텝에서는 CPU의 오래된 속도가 GPU 상한을 지
   const s=empty();add(s,0,1,0,0);s.maxSpeed=2;
   assert.equal(prepare(s,1,1,true),.0005);
 });
+
+test('안정 상한 직후의 짧은 마지막 구간을 GPU와 같은 정수 규칙으로 나눈다',()=>{
+  const state={d:.004,g:9.81,maxSpeed:0,pour:false};
+  assert.equal(stepMicros(state,0,.004167),2083);
+  assert.equal(stepMicros(state,0,.008331),4165);
+  assert.equal(stepMicros(state,0,.008332),4166);
+});

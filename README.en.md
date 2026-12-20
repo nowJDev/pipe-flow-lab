@@ -44,7 +44,7 @@ Use these Korean labels to find each control.
 
 1. Open **배관 온도·압력** (pipe), choose **코일 배관** (coil) and click its wall. Heat travels along the tube without jumping between adjacent turns. Hover over another spot to compare temperatures.
 2. Open **설비 주변 유동** (airflow) and choose **자동차** (car). Turn the compass from 270° to 45°. Once the solver finishes, click the body to read Cp. The needle points **into the wind**.
-3. Open **액체 유동** (liquid), select **용기 28종 보기** (gallery) and assign **다스 비어 부츠** (beer boot) to A. Choose **A → B 따르기** (pour) and compare the volumes in both vessels and on the tray.
+3. Open **액체 유동** (liquid) and click **물 붓기** to fill the empty cup. For the boot demo, choose **실험 설정과 계산 장치 → 기존 100 mL 설정 불러오기 → 새 실험 적용** to preload 100 mL. Then select **용기 28종 보기** (gallery) and assign **다스 비어 부츠** (beer boot) to A. Choose **A → B 따르기** (pour) and compare the volumes in both vessels and on the tray.
 
 <details>
 <summary>Camera and vessel controls</summary>
@@ -121,7 +121,7 @@ Use **화살표 밀도** in the airflow tab to choose automatic density or cap t
 
 ### Browser measurements
 
-**How much water is emitted in six seconds of wall time?** In the [integrated supply tests](docs/improvements/results.md), 5 mm spacing met the 294–306 mL target in all five runs (median 298.375 mL). At 4 mm, all five fell short (median 228.672 mL). These tests used an empty vessel A, 50 mL/s, GPU-resident computation and normal surface quality. The app opens with 100 mL in A and legacy settings. To try the test setup, open **실험 설정과 계산 장치**, select **실시간 5 mm** or **정밀 4 mm**, **WebGPU 상주 실험** and **일반** surface quality, set **초기 A** to 0 and press **새 실험 적용**. [See the procedure in Korean](docs/usage.md#실제-6초-급수-따라-하기).
+**How much water is emitted in six seconds of wall time?** In the [integrated supply tests](docs/improvements/results.md), 5 mm spacing met the 294–306 mL target in all five runs (median 298.375 mL). At 4 mm, all five fell short (median 228.672 mL). These tests used an empty vessel A, 50 mL/s, GPU-resident computation and normal surface quality. Those figures are from the previous release. The app now starts empty at 5 mm with automatic device selection. [Follow-up tests](docs/roadmap/results.md) distinguish the first click from repeated trials. To try the test setup, open **실험 설정과 계산 장치**, select **실시간 5 mm** or **정밀 4 mm**, **WebGPU 상주 실험** and **일반** surface quality, set **초기 A** to 0 and press **새 실험 적용**. [See the procedure in Korean](docs/usage.md#실제-6초-급수-따라-하기).
 
 These are **previously recorded** results on Windows with Chrome 159 and an RTX 3070. Hardware, resolution and solver settings affect the results.
 

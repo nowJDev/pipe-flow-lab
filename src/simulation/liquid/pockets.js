@@ -25,7 +25,16 @@ export function exchange(log,s,id,phase,direction,time,external,density=1){
   const entry=log.ports[id]??={out:[0,0],in:[0,0],first:time,last:time};
   const mass=s.unit*s.ref[phase]/1000;
   entry[direction>0?'out':'in'][phase]+=mass;
+  entry.netMl??=[0,0];
+  entry.netMl[phase]+=direction*s.unit/density;
+  entry.events??=[];
+  entry.events.push([time,phase,direction*s.unit/density]);
   entry.first=Math.min(entry.first,time);entry.last=Math.max(entry.last,time);
+  if(s.siphon){
+    if(id==='drain'&&!phase&&direction===1)log.lastDrain=time;
+    if(phase&&((id==='drain'||id==='vent')&&direction===-1||id==='intake'&&direction===1))
+      log.lastEntry=time;
+  }
   if(!external||direction!==(phase?-1:1))return;
   s.flux[phase]++;
   if(phase){
@@ -111,7 +120,18 @@ export function observe(log,s,pair){
   const external=outerVolume?outerSum/outerVolume:null;
   const components=[...gas.values()].sort((a,b)=>b.n-a.n);
   let count=0,volume=0,sum=0;
+  const children=new Map();
+  let merges=0,linked=0;
+  const massPerParticle=s.unit*s.ref[1]/1000;
   for(const a of components){
+    a.massG=a.n*massPerParticle;
+    a.inheritedG={};
+    if(a.overlap.size>1)merges++;
+    for(const [parent,n] of a.overlap){
+      children.set(parent,(children.get(parent)||0)+1);
+      a.inheritedG[parent.id]=n*massPerParticle;
+      linked+=n;
+    }
     const parents=[...a.overlap].sort((a,b)=>b[1]-a[1]).map(([p])=>p);
     delete a.overlap;
     a.parents=parents.map(p=>p.id);
@@ -125,9 +145,15 @@ export function observe(log,s,pair){
   }
   if(components.some(a=>a.toe&&!a.outer&&a.age>=3))log.trappedToe=true;
   if(log.trappedToe&&components.some(a=>a.toe&&a.outer))log.toeOpen??=s.time;
+  // 분열·합체 시 부모 ID를 쓰되, 물려받은 실제 입자 수로 질량을 대조한다.
+  const splits=[...children.values()].filter(n=>n>1).length;
+  const residual=log.observed?log.previous.size+next.size-2*linked:0;
+  const gasBalance={massG:next.size*massPerParticle,residual,splits,merges};
+  log.maxResidual=Math.max(log.maxResidual||0,residual);
+  log.observed=true;
   log.previous=next;
   const sensitivity=[candidates(s,pair,1.25),components.filter(a=>a.age>0).length,candidates(s,pair,1.75)];
-  return {count,volume,pressure:volume?sum/volume:null,external,components,sensitivity,
+  return {gasBalance,count,volume,pressure:volume?sum/volume:null,external,components,sensitivity,
     column:s.siphon?[...inlets].some(id=>outlets.has(id)):null};
 }
 
@@ -231,7 +257,14 @@ export function trackFlux(s,dt){
   events.sort((a,b)=>a.time-b.time);
   for(const {port,direction,time,phase,density} of events)exchange(log,s,port.id,phase,direction,time,port.to==='outside',density);
   if(log.arrivals.length)log.arrivals=log.arrivals.filter(t=>t>=s.time+dt-.25);
-  log.peak=Math.max(log.peak,log.arrivals.length*s.unit/.25);
+  const peak=log.arrivals.length*s.unit/.25;
+  if(peak>log.peak){log.peak=peak;log.peakTime=s.time+dt;}
+  for(const port of Object.values(log.ports)){
+    const end=s.time+dt,span=Math.min(.25,end);
+    port.events=port.events.filter(([t])=>t>end-.25);
+    port.netRate=[0,0];
+    for(const [,phase,volume] of port.events)port.netRate[phase]+=volume/span;
+  }
 }
 
 export function readPockets(s,pair){
@@ -250,6 +283,18 @@ export function readPockets(s,pair){
     }else levels[k]=Math.max(levels[k],y);
   }
   const state=observe(log,s,pair);
+  if(state.column){
+    log.connected??=s.time;
+    // 배출구의 실제 교차만 본다. 잔 위로 넘친 물은 관내 지속 유출에 넣지 않는다.
+    if(log.lastDrain>=log.connected&&s.time-log.lastDrain<=.05){
+      log.draining??=s.time;
+      if(s.time-log.draining>=.25)log.siphonFlow??=s.time;
+    }else log.draining=null;
+  }else if(s.siphon){
+    if(log.connected!=null&&log.siphonFlow!=null&&log.lastEntry>=Math.max(log.connected,log.siphonFlow))
+      log.siphonBreak??=s.time;
+    log.connected=log.draining=null;
+  }
   if(s.cups[0].type.startsWith('twin')){
     if(levels.every(h=>h>=24)&&Math.abs(levels[0]-levels[1])<2000*s.d)log.balanced??=s.time;
     else log.balanced=null;
@@ -269,13 +314,13 @@ export function pocketSummary(s){
     (s.model==='neck'?'뒤집힌 병':pocketCases[s.scenario])+' · '+(s.ref[1]>1.21?'시험 기체':'공기 밀도'),
     cells.toFixed(1)+'간격 · '+(cells<4?'통로 해상도 부족':cells<8?'정성 관찰':'정량 미검증'),
     '포켓 '+count+'개 / '+fmt(volume)+' mL','연결 반경별 후보 '+sensitivity.join(' / '),
-    '내부 기체압 '+(gauge==null?'미관측':fmt(gauge)+' Pa'), '포켓 압력 '+(pressure==null?'미관측':fmt(pressure)+' Pa'),
+    '시험 기체압(실측 미검증) '+(gauge==null?'미관측':fmt(gauge)+' Pa'), '포켓 압력 '+(pressure==null?'미관측':fmt(pressure)+' Pa'),
   ];
   if(!s.sealed)parts.push('물 유출 '+fmt(s.flux[0]*s.unit,3)+' mL · 기체 유입(통과 밀도) '+fmt(incomingGas,3)+' mL',
     '첫 기체 유입 '+(firstGas==null?'미관측':fmt(firstGas,5)+' s'),'유출 최대 '+fmt(peak)+' mL/s (0.25 s 창)',
     '교대 '+Math.max(0,cycles.length-1)+'회 · 주기 미확정');
   if(s.toe)parts.push('발끝 포켓 개방 '+(toeOpen==null?'미관측':fmt(toeOpen,5)+' s'));
-  if(s.siphon)parts.push('물기둥 '+(column?'연결':'단절'),'지속성 미확정');
+  if(s.siphon)parts.push('물기둥 '+(column?'연결':'단절'),'연속 유출 '+fmt(s.log.siphonFlow,4)+' s · 공기 유입 후 차단 '+fmt(s.log.siphonBreak,4)+' s');
   if(s.sealed){
     const a=ports.neck;
     parts.push('목 통과 물 '+fmt((a?.out[0]||0)+(a?.in[0]||0))+' g · 기체 '+fmt((a?.out[1]||0)+(a?.in[1]||0),4)+' g',
@@ -283,8 +328,13 @@ export function pocketSummary(s){
   }
   if(s.cups[0].type.startsWith('twin'))parts.push('좌우 기압차 '+fmt(delta)+' Pa','수위 차 '+fmt(rest.levelDelta)+' mm',
     '평형 '+(equilibrium==null?'미관측':fmt(equilibrium,4)+' s'));
+  for(const [id,p] of Object.entries(ports))if(p.netRate)
+    parts.push(id+' 순유량(물/기체) '+p.netRate.map(v=>fmt(v,3)).join('/')+' mL/s');
+  parts.push('기체 ID 수지 최대 '+s.log.maxResidual+'개 · 분열 '+rest.gasBalance.splits+' · 합체 '+rest.gasBalance.merges);
   parts.push('벽 누수 후보 '+leaks+'건');
   return {...rest,count,volume,pressure,gauge,delta,sensitivity,column,ports,leaks,peak,
+    peakTime:s.log.peakTime??null,gasLag:s.log.peakTime==null||firstGas==null?null:s.log.peakTime-firstGas,
+    maxResidual:s.log.maxResidual,siphonFlow:s.log.siphonFlow??null,siphonBreak:s.log.siphonBreak??null,
     firstGas,firstWater,incomingGas,toeOpen,equilibrium,cycles:Math.max(0,cycles.length-1),period:null,
     components:components.filter(a=>a.age>=3),details:parts.join(' · ')};
 }

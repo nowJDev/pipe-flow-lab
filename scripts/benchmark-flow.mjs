@@ -7,7 +7,8 @@ import {choices} from '../src/simulation/flow/models.js';
 
 const {chromium}=createRequire(import.meta.url)('playwright-core');
 const quick=process.argv.includes('--quick'),series=process.argv.includes('--series');
-const wall=series||process.argv.includes('--wall');
+const policies=process.argv.includes('--policies');
+const wall=policies||series||process.argv.includes('--wall');
 const seriesMode=process.argv.includes('--box')?'box':'tiles';
 function filter(name,choices){
   const value=process.argv.find(x=>x.startsWith('--'+name+'='))?.split('=')[1];
@@ -17,6 +18,7 @@ function filter(name,choices){
   return selected;
 }
 const models=filter('model',['car','plane']),angles=filter('angle',[45,270]),depths=filter('depth',[64,128]);
+if(policies&&(series||seriesMode!=='tiles'||depths.length<2))throw Error('정책 비교는 전체 타일 격자에서 실행하세요.');
 if(series&&(quick||depths.length<2))throw Error('격자 연구는 64·128·256셀의 전체 실행이 필요합니다.');
 const variants={indirect:{dispatch:'indirect'},block:{layout:'block'},small:{workgroupSize:64},
   large:{workgroupSize:256},double:{doubleRead:true},reduce:{reduceFlux:true},sparse:{sparse:true}};
@@ -36,8 +38,8 @@ try{
       path:'src/simulation/flow/wall-series.js',contentType:'text/javascript'}));
     await page.addScriptTag({content:'window.wallMatch='+wallMatch.toString()});
     await page.evaluate(async()=>{
-      const {wallSeries,wallPair}=await import('/benchmark-wall-series.js');
-      Object.assign(window,{wallSeries,wallPair});
+      const {policyMatrix,wallSeries,wallPair}=await import('/benchmark-wall-series.js');
+      Object.assign(window,{policyMatrix,wallSeries,wallPair});
       const limits=(await navigator.gpu?.requestAdapter())?.limits;
       window.limitClass=limits&&[limits.maxBufferSize,limits.maxStorageBufferBindingSize,limits.maxStorageBuffersPerShaderStage];
     });
@@ -51,7 +53,7 @@ try{
     });
     window.measure=spec=>new Promise(resolve=>{
       interrupted=document.hidden;
-      const start=performance.now();
+      const start=performance.now(),rows=[];
       const timer=setTimeout(()=>{
         worker.postMessage({type:'cancel',jobId});
         complete({failed:'계산 시간 한도 초과'});
@@ -63,7 +65,7 @@ try{
       worker.onerror=e=>complete({failed:e.message});
       worker.onmessage=({data:r})=>{
         if(r.jobId!==jobId)return;
-        if(r.type==='error')return complete({failed:r.message});
+        if(r.type==='error'||r.type==='studyRejected')return complete({failed:r.message??r.reason,rows});
         if(r.type!=='flowSnapshot'||r.steps!==spec.benchmarkSteps&&!['limit','converged'].includes(r.status))return;
         const {applied,timing,allocatedBytes,reason,blockStats,interfaceFluxError,surfaceStudy:s,allocation,surfaceMs}=r.diagnostics;
         const study=spec.surfaceMode==='wall';
@@ -71,6 +73,23 @@ try{
           spec.blockMode,spec.conditions,s?.sampleVersion,window.limitClass]):undefined;
         const seriesRow=study&&{d:applied.maxD,timeD:r.steps*.065/16,conditionKey,
           stable:r.status==='converged'&&!timing.interrupted&&!interrupted,...r.loads?.coefficients,samples:s?.samples};
+        if(spec.study?.levels.length>1){
+          const {planId}=r.diagnostics;
+          const record=r.diagnostics.rows?.at(-1);
+          if(!record||record.d!==applied.maxD)return;
+          rows.push({...seriesRow,stable:record.stable&&!timing.interrupted&&!interrupted,
+            planId,planEpoch:r.planEpoch,allocation,wallStatus:record.wallStatus,
+            applied:applied.study,checked:s?.gpu?.checked,reason:s?.reason??s?.gpu?.reason,
+            audited:s?.gpu?.used&&s.gpu.checked===s.valid&&s.gpu.searchMismatch===0,
+            samples:s?.samples?.map(({id,partId,areaD2,side,d,valid,cp})=>({id,partId,areaD2,side,d,valid,cp}))});
+          if(applied.maxD!==spec.maxD)return;
+          const valid=rows.length===spec.study.levels.length&&rows.every((row,i)=>
+            row.d===spec.study.levels[i]&&row.audited&&row.allocation.peakGpuBytes<=768*2**20&&
+            row.allocation.hostPlanBytes<=768*2**20&&row.applied.refinement===spec.study.refinement&&
+            row.applied.expand===spec.study.expand);
+          return complete({failed:valid&&applied.backend==='webgpu'&&r.steps===spec.benchmarkSteps?false:
+            reason||s?.gpu?.reason||'격자·장치·표본·예산 불일치',rows});
+        }
         const matched=applied.backend==='webgpu'&&applied.maxD===spec.maxD&&
           ['layout','blockMode','sparse','dispatch','doubleRead','reduceFlux','workgroupSize'].every(k=>spec[k]===applied[k]);
         const exact=!study||s?.mode==='wall'&&s.samples?.length&&s.gpu?.used&&
@@ -85,13 +104,37 @@ try{
       worker.postMessage({...spec,type:'start',jobId:++jobId,visible:!document.hidden});
     });
   },file);
-  for(const modelId of models)for(const airFromDeg of angles)for(const maxD of series?[256]:depths){
+  for(const modelId of models)for(const airFromDeg of angles)for(const maxD of policies?[quick?128:256]:series?[256]:depths){
     const base={modelId,airFromDeg,maxD,schemaVersion:'3.0',requestedGrid:'local',gridPolicy:'fixed',
       requestedGeometry:'detail',enabledParts:Object.keys(choices[modelId]),requestedBackend:'webgpu',requestedQuality:'high',
       conditions:{requestLoads:true,areaOverD2:1,momentLengthOverD:1},benchmarkSteps:quick?32:2128,
       blockMode:'tiles',dispatch:'direct',sparse:key!=='sparse',layout:'direction',workgroupSize:128,doubleRead:false,reduceFlux:false};
     if(wall)Object.assign(base,{schemaVersion:'4.0',surfaceMode:'wall',variant:key,
       study:{levels:[maxD],wallBackend:'hybrid',audit:'full',exportPairs:true}});
+    if(policies){
+      Object.assign(base,{reduceFlux:true,sparse:true,gridPolicy:'adaptive',seedCount:8,lineRevision:0});
+      const result=await page.evaluate(async({base,quick})=>{
+        const sets={A:[],B:[],C:[],D:[]},attempts=[];
+        let incomplete=false;
+        for(let run=1;run<=(quick?1:3);run++){
+          for(const policy of ['A','B','C','D']){
+            const study={...base.study,levels:quick?[64,128]:[64,128,256],expand:'CD'.includes(policy),
+              refinement:'BD'.includes(policy)?'protected':'geometry'};
+            const {ms,interrupted,failed,rows=[]}=await window.measure({...base,study});
+            attempts.push({run,policy,ms,interrupted,failed,rows:rows.map(({samples,...r})=>({...r,count:samples?.length}))});
+            if(failed||interrupted)incomplete=true;
+            else sets[policy].push(rows);
+          }
+          if(incomplete)break;
+        }
+        const comparison=quick||incomplete?{status:'incomparable',reason:quick?'32스텝 수행 점검':'실행 중단 또는 적용 조건 불일치'}:
+          window.policyMatrix(sets);
+        return {attempts,comparison};
+      },{base,quick});
+      console.log(JSON.stringify({modelId,airFromDeg,quick,...result}));
+      if(result.attempts.some(r=>r.failed||r.interrupted))process.exitCode=1;
+      continue;
+    }
     if(series){
       Object.assign(base,{blockMode:seriesMode,sparse:true,reduceFlux:true});
       const result=await page.evaluate(async base=>{

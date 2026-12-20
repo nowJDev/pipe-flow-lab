@@ -2,14 +2,14 @@
 import {createRequire} from 'node:module';
 import {preview} from 'vite';
 import assert from 'node:assert/strict';
-import {prepareSupply,collectSupply,printProfile,checkSupply} from './liquid-browser-supply.mjs';
+import {instrument,checkFirst,prepareSupply,collectSupply,printProfile,checkSupply} from './liquid-browser-supply.mjs';
 import {checkRecovery} from './check-liquid-recovery.mjs';
 import {checkGallery} from './check-liquid-gallery.mjs';
 const option=(key,fallback)=>process.argv.includes(key)?process.argv[process.argv.indexOf(key)+1]:fallback;
 const mode=option('--mode','realtime'),profile=process.argv.includes('--profile');
 const strict=process.argv.includes('--strict'),supply=process.argv.includes('--supply');
 const runs=Number(option('--runs',5)),kind=option('--kind',null);
-if(!['realtime','precision'].includes(mode)||!Number.isInteger(runs)||runs<1||![null,'real','sim','audit'].includes(kind))
+if(!['realtime','precision'].includes(mode)||!Number.isInteger(runs)||runs<1||![null,'real','sim','audit','audit6'].includes(kind))
   throw Error('모드, 반복 수 또는 검사 종류가 잘못됐습니다.');
 if(strict&&(profile||!supply||!process.argv.includes('--mode')||runs!==5||kind))
   throw Error('엄격 판정에는 --supply --mode realtime 또는 precision 전체 검사가 필요합니다.');
@@ -24,10 +24,14 @@ try{
   const $=id=>page.locator('#l-'+id),click=id=>$(id).click(),get=id=>$(id).textContent();
   const select=(id,value)=>$(id).selectOption(value),wait=ms=>page.waitForTimeout(ms);
   const ready=()=>page.waitForFunction(()=>document.querySelector('#l-status').textContent.includes('입자'));
+  const first=process.argv.includes('--first');
+  if(first)await page.addInitScript(instrument,true);
   await page.goto(server.resolvedUrls.local[0],{waitUntil:'networkidle'});
   await page.click('#liquid-tab');await ready();
   console.log('Chrome',browser.version());
-  if(process.argv.includes('--recovery')&&!supply&&!profile){
+  if(first){
+    if(!await checkFirst(page))process.exitCode=1;
+  }else if(process.argv.includes('--recovery')&&!supply&&!profile){
     await checkRecovery(page,mode);
   }else if(process.argv.includes('--gallery')&&!supply&&!profile){
     await checkGallery(page);
@@ -35,8 +39,8 @@ try{
     await prepareSupply(page,mode);
     printProfile(await collectSupply(page,'real',true));
   }else if(supply&&process.argv.includes('--mode')){
-    const result=await checkSupply(page,{mode,runs,kind});
-    if(strict&&!result.pass)process.exitCode=1;
+    const result=await checkSupply(page,{mode,runs,kind,device:process.argv.includes('--auto')?'auto':'resident'});
+    if((strict||kind==='audit6')&&!result.pass)process.exitCode=1;
   }else await meshCheck(page);
   if(!profile&&supply&&!process.argv.includes('--mode')){
     await page.addInitScript(()=>{
@@ -56,7 +60,7 @@ try{
     });
     await page.reload({waitUntil:'networkidle'});await page.click('#liquid-tab');await ready();
     await page.locator('#l-options summary').click();
-    await select('device','resident');await select('spacing','4');await $('fill').fill('0');
+    await select('mode','legacy');await select('device','resident');await select('spacing','4');await $('fill').fill('0');
     console.log('0은 예열 · 표본/s, P95 ms, 첫 물 ms, 마지막 ms, 스텝, 급수 모의 s, mL, 수지 오차 %, 최대 압축 비율, A 진입 ms');
     for(let k=0;k<6;k++){
      await click('apply');await ready();await wait(350);await click('pour');await wait(6100);await click('pour');
@@ -76,19 +80,24 @@ async function meshCheck(page){
   const {readFileSync}=await import('node:fs');
   const {polygonize}=await import('../src/simulation/liquid/mesh.js');
   const {vessel}=await import('../src/simulation/liquid/vessels.js');
-  const cup=vessel('glass'),d=.005,h=(.08+4*d)/58;
-  const origin=[-32*h,cup.y+cup.H/2-32*h,-32*h],pts=[];
+  for(const N of [32,64,96]){
+  const cup=vessel('glass'),d=.005,h=(.08+4*d)/(N-6);
+  const origin=[-N*h/2,cup.y+cup.H/2-N*h/2,-N*h/2],pts=[];
   for(let i=-3;i<=3;i++)for(let j=-3;j<=3;j++)for(let k=-3;k<=3;k++)pts.push([i*d,cup.y+cup.H/2+j*d,k*d]);
-  const field=new Float32Array(64**3);
-  for(const p of pts)for(let x=14;x<=50;x++)for(let y=14;y<=50;y++)for(let z=14;z<=50;z++){
+  const field=new Float32Array(N**3);
+  for(const p of pts){
+   const [ix,iy,iz]=p.map((v,i)=>Math.round((v-origin[i])/h));
+   const pad=Math.ceil(2*d/h)+1;
+   for(let x=ix-pad;x<=ix+pad;x++)for(let y=iy-pad;y<=iy+pad;y++)for(let z=iz-pad;z<=iz+pad;z++){
    let q=1-((x*h+origin[0]-p[0])**2+(y*h+origin[1]-p[1])**2+(z*h+origin[2]-p[2])**2)/(4*d*d);
-   if(q>0)field[x+64*y+4096*z]+=kernel*q**3;
+   if(q>0)field[x+N*y+N*N*z]+=kernel*q**3;
   }
-  const cpu=polygonize(field,64,origin,h,50000);
+  }
+  const cpu=polygonize(field,N,origin,h,50000);
   const src=readFileSync('src/simulation/liquid/gpu/mesh.js','utf8').replace(/^import.*$/gm,'');
   const code='const triTable=new Int32Array(['+triTable.join(',')+']); const kernel='+kernel+';'+src;
   const source=readFileSync('src/simulation/liquid/gpu/mesh.wgsl','utf8');
-  const result=await page.evaluate(async({cup,pts,code,source,d})=>{
+  const result=await page.evaluate(async({cup,pts,code,source,d,N})=>{
    const {createMesh}=await import(URL.createObjectURL(new Blob([code],{type:'text/javascript'})));
    const device=await(await navigator.gpu.requestAdapter()).requestDevice();
    const U=GPUBufferUsage,mk=(size,usage)=>device.createBuffer({size,usage});
@@ -97,7 +106,7 @@ async function meshCheck(page){
    const result=[];
    for(const max of [50000,1]){
      const g=await createMesh(device,[particles],args,source,max),e=device.createCommandEncoder();
-     e.clearBuffer(args);g.generateMesh(e,0,{d,n:pts.length,cups:[cup]},0);
+     e.clearBuffer(args);g.generateMesh(e,0,{d,n:pts.length,cups:[cup]},0,N);
      const copy=mk(16+96*max,U.MAP_READ|U.COPY_DST);
      e.copyBufferToBuffer(args,0,copy,0,16);e.copyBufferToBuffer(g.vertex,0,copy,16,max*96);
      device.queue.submit([e.finish()]);await copy.mapAsync(GPUMapMode.READ);
@@ -106,9 +115,10 @@ async function meshCheck(page){
      copy.destroy();g.dispose();
    }
    device.destroy();return result;
-  },{cup,pts,code,source,d});
-  console.log(cpu.triangles,result[0][0]/3,result[1][0]);
+  },{cup,pts,code,source,d,N});
+  console.log(N+'³ CPU/GPU/초과',cpu.triangles,result[0][0]/3,result[1][0]);
   assert.equal(result[1][0],0);assert.equal(result[0][0]/3,cpu.triangles);
   let err=0;for(let i=0;i<cpu.positions.length;i++)err=Math.max(err,Math.abs(cpu.positions[i]-result[0][1][i])/h);
   console.log('max error',err);assert.ok(err<.01);
+  }
 }

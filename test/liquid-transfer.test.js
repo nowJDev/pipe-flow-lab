@@ -43,3 +43,24 @@ test('머그 손잡이와 유리컵 몸체의 교차를 막는다',()=>{
  for(let j=0;j<100;j++)advance(s,.004);
  assert.ok(s.cups[1].x>.03);
 });
+
+import {crossings,flows} from '../src/simulation/liquid/ports.js';
+test('중복 단면을 두 번 세지 않고 부호 있는 순유량을 계산한다',()=>{
+  const face={id:'vent',center:[0,0,0],normal:[0,1,0],radius:5};
+  assert.equal(crossings([face,face],[0,-1,0],[0,1,0]).length,1);
+  assert.equal(crossings([face],[6,-1,0],[6,1,0]).length,0);
+  const inv={flux:{vent:{positive:2,negative:1,first:.01,window:[[.01,1],[.2,-1]]}}};
+  const f=flows(inv,.3,1).vent;
+  assert.equal(f.net,-4);
+  assert.equal(f.netMl,1);
+});
+
+import {transferMatrix} from '../scripts/check-liquid-gallery.mjs';
+test('전수 분류에서 실제로 실행되지 않은 쌍을 통과로 세지 않는다',()=>{
+  let runs=0;
+  const report=transferMatrix({limit:2,simulate:()=>({passed:++runs===1})});
+  assert.equal(report.rows.length,784);
+  assert.equal(report.counts.passed,1);
+  assert.equal(report.counts.failed,1);
+  assert.ok(report.counts.untested&&report.counts.unavailable&&report.counts.rejected);
+});

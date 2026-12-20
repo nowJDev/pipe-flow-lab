@@ -78,3 +78,24 @@ test('초기 배치를 줄이지 않고 모드별 입자 예산을 구분한다'
   assert.equal(planSelection({mode:'legacy',mm:0,fill:400},homes(['glass','beaker'])).kind,'reject');
   assert.equal(planSelection({mode:'legacy',mm:0,fill:100},homes(['funnel','beaker'])).initial,0);
 });
+
+test('급수 예약은 정수 올림으로 검사하고 사용자가 담은 물을 보존한다',()=>{
+  for(const [mode,n,required,remaining] of [['realtime',800,3200,275],['precision',1563,6251,219.968]]){
+    const plan=backend.resolveMode(mode);
+    const check=backend.supplyBudget(plan,n,300);
+    assert.equal(check.required,required);
+    assert.equal(check.remainingMl,remaining);
+    assert.equal(check.fits,false);
+    const edge=plan.capacity-(required-n);
+    assert.ok(backend.supplyBudget(plan,edge,300).fits);
+    assert.ok(!backend.supplyBudget(plan,edge+1,300).fits);
+  }
+});
+
+test('상주 입자와 표시·복구 버퍼 합산 예산과 단일 할당 실패를 구분한다',()=>{
+  const layout=backend.particleBuffers(5000);
+  assert.equal(layout.largest,5000*102*4);
+  assert.ok(layout.total>layout.largest+5000*64*6);
+  assert.ok(backend.particleBuffers(5000,{maxBufferSize:400000,maxStorageBufferBindingSize:400000}).compact);
+  assert.equal(backend.particleBuffers(5000,{budgetBytes:layout.total-1}).fits,false);
+});

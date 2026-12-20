@@ -143,8 +143,13 @@ fn candidates(@builtin(global_invocation_id) tid:vec3u){
   let c=cell(p);
   let linked=word(76u)!=0u;
   var count=0u;
+  let pitch=2.401*cfg.fluid.y;
+  let reach=2.4001*cfg.fluid.y;
   for(var k=0;k<27;k++){
     let key=c+vec3i(k%3,k/3%3,k/9)-vec3i(1);
+    // 구와 셀 상자의 최근접 거리만으로 불가능한 셀을 먼저 뺀다.
+    let gap=max(abs(p-(vec3f(key)+.5)*pitch)-.5*pitch,vec3f(0.));
+    if(dot(gap,gap)>pitch*pitch){continue;}
     let h=hash(key);
     var cursor=atomicLoad(&offsets[h]);
     var end=0u;
@@ -154,7 +159,8 @@ fn candidates(@builtin(global_invocation_id) tid:vec3u){
       if(linked){j=cursor-1u;cursor=order[j];}
       else{j=order[cursor];cursor++;}
       let b=src[j].p.xyz;
-      if(j==i||any(cell(b)!=key)||distance(p,b)>2.4001*cfg.fluid.y){continue;}
+      let delta=p-b;
+      if(j==i||dot(delta,delta)>reach*reach||any(cell(b)!=key)){continue;}
       if(count>=96u){put(10u,6u);break;}
       order[location(i,count)]=j;
       count++;

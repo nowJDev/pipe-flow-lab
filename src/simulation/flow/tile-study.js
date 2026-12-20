@@ -233,3 +233,21 @@ export function studyRefinement(grid,previous,record,{maxD=256,limit=32,limits={
   return {...base,...accepted,selected:lo,tiles:sorted.slice(0,lo).map(t=>t.coord),
     excluded:{limit:sorted.length-n,budget:n-lo},reason:'연결 벽을 통과하는 전이층 검증 필요'};
 }
+
+
+// 실제 타일 위치를 정렬해 생성 순서와 작업 세대에 독립적인 배치 식별자를 만든다.
+export function wallPlanId(grids){
+  return grids.map(g=>{
+    const tiles=(g.tiles??[]).map(t=>t.coord).sort(compare);
+    let hash=2166136261;
+    for(const tile of tiles)for(const x of tile)hash=Math.imul(hash^x,16777619);
+    return [g.D,g.size,tiles.length,hash>>>0].join('.');
+  }).join('/');
+}
+
+// vehicle-details.js의 표시용 세부 메시와 models.js가 만드는 해석 외피를 구분한다.
+export function displayOnlyParts(id){
+  if(id==='car')return ['유리와 몰딩','휠 내부','등화'];
+  if(id==='plane')return ['조종석·객실 창','비상구','흡입구 립과 덕트 내부','팬 블레이드','스피너'];
+  return [];
+}

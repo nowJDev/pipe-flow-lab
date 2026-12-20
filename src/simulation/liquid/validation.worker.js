@@ -9,8 +9,9 @@ onmessage=async({data:m})=>{
     const rows=basic();
     const wet=m.mode==='wet';
     if(wet)rows.push(pressureReference());
-    if(m.mode!=='quick')for(const name of wet?[60,90,120]:['glass','tall']){
-      const test=wet?drop(name):runCase(name,m.mode==='df'?0:+m.mode,m.mode==='df'?'dfsph':'pbf');
+    const cases=wet?[60,90,120].flatMap(theta=>[[theta,false],[theta,true]]):[['glass'],['tall']];
+    if(m.mode!=='quick')for(const [name,lineStress] of cases){
+      const test=wet?drop(name,lineStress):runCase(name,m.mode==='df'?0:+m.mode,m.mode==='df'?'dfsph':'pbf');
       for(;;){
         if(!paused){
           const step=test.next();

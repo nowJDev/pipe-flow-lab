@@ -1,7 +1,7 @@
 // 깊이와 누적 두께를 분리해 수면을 합성하고 입자 진단 모드로 전환한다.
 import * as T from 'three';
 import post from './surface.glsl?raw';
-import {resolution,ellipsoid,freeJet} from './optics.js';
+import {resolution,ellipsoid,freeJet,principalJet} from './optics.js';
 
 const vs=`
 uniform float radius, factor;
@@ -84,7 +84,7 @@ export function createSurface(renderer,fail){
     model=new T.Mesh(g,meshDepth);particles.add(model);
     skip=new Set(data.indices);
   }
-  function update(s,mode){
+  function update(s,mode,principal){
     if(!geo.attributes.position||geo.attributes.position.count<s.n){
       geo.dispose();
       for(const k of ['position','dye'])geo.setAttribute(k,new T.BufferAttribute(new Float32Array(s.buffer.byteLength/(s.layout===2?16:8)),3));
@@ -94,6 +94,9 @@ export function createSurface(renderer,fail){
     const ids=new Uint32Array(s.buffer),raw=new Float32Array(s.buffer),grid=mode==='grid',cells=new Map(),d=2*s.d;
     const {position,dye,shape}=geo.attributes;
     const [tap,outlet,lip]=freeJet(s);
+    const jet=[];
+    if(principal&&s.layout===2&&mode==='surface'&&!s.multi)for(let k=0;k<s.n*12;k+=12)
+      if((ids[k+10]&3)===1&&raw[k+1]>lip)jet.push(k);
     let count=0;
     for(let i=0;i<s.n;i++){
       geo.attributes.replaced.setX(count,skip?.has(i)?1:0);
@@ -110,7 +113,16 @@ export function createSurface(renderer,fail){
       let contraction=1;
       if(s.layout===2&&mode==='surface'&&!s.multi){
         const type=ids[k+10]&3;
-        const e=ellipsoid(type===1?[raw[k+6],raw[k+7],raw[k+8]]:[0,0,0],s.d);
+        let e=ellipsoid(type===1?[raw[k+6],raw[k+7],raw[k+8]]:[0,0,0],s.d);
+        if(principal&&type===1&&y>lip){
+          const offsets=[];
+          for(const j of jet){
+            if(k===j||ids[k+11]!==ids[j+11])continue;
+            const a=raw[j]-x,b=raw[j+1]-y,c=raw[j+2]-z;
+            if(a*a+b*b+c*c<=4*s.d*s.d)offsets.push([a,b,c]);
+          }
+          e=principalJet(offsets,s.d);
+        }
         if(type===1&&y>lip&&Math.hypot(x-tap,z)<.012){
           const falling=Math.max(0,Math.min(1,(outlet-y)/.05));
           contraction=1-(.42+.48*falling)*Math.min(1,(y-lip)/(.015));
@@ -140,7 +152,7 @@ export function createSurface(renderer,fail){
     const water=mode==='surface'&&!s.multi;
     if(water&&!halfFloat){fail('부동소수점 렌더 타깃 미지원 · 입자 표시');return;}
     const [W,H]=scene.userData.rounds===4?[w,h]:resolution(w,h);
-    update(s,mode);
+    update(s,mode,scene.userData.rounds===4);
     dots.scale.setScalar(scale);
     if(model){model.visible=water;model.scale.setScalar(scale);}
     uniforms.radius.value=scale*s.d*(water?.84:mode==='grid'?.94:.485);

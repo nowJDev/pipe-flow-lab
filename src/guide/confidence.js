@@ -1,4 +1,5 @@
 // 현재 작업의 진행·범위·비교 결과를 각각 판정하고 화면과 진단 파일에서 공유한다.
+import {evidenceRecord} from './record.js';
 const labels={pass:'통과',fail:'미달',unknown:'미측정',running:'진행 중',paused:'일시정지',
   cancelled:'중단',incomparable:'비교 불가',error:'오류',na:'해당 없음',diagnostic:'참고',partial:'일부 결측'};
 const measured=v=>Number.isFinite(v)?v:null;
@@ -7,10 +8,12 @@ const verdict=b=>b==null?'unknown':b?'pass':'fail';
 
 export function assess(s,context={}){
   const {jobId,channel,conditionKey}=s,revision=s.planEpoch??s.revision??s.epoch??0;
+  if(s.origin&&s.origin!=='current'||context.generation!=null&&context.generation!==(s.generation??s.epoch))return null;
   if(context.jobId!=null&&context.jobId!==jobId||context.revision!=null&&context.revision!==revision||
      context.conditionKey!=null&&context.conditionKey!==conditionKey)return null;
   const axes=[];
   function add(id,title,status,value,unit='',limit=null,reason='',sampleCount=null){
+    if(value!=null&&!Number.isFinite(value)){status='unknown';reason='비유한 값';}
     axes.push({id,title,status:labels[status]?status:'unknown',value:measured(value),unit,limit,reason:reason||'',sampleCount});
   }
   if(s.error)add('solve','계산','error',null,'',null,s.error);
@@ -43,8 +46,19 @@ export function assess(s,context={}){
     const unit=s.field==='pressureDemo'?'bar':'°C';
     add('solve',!s.source?'소스 선택 대기':s.done?'확산 완료':'확산',!s.source?'na':s.done?'pass':s.running?'running':'paused',s.simulationTimeS,' s');
     if(s.ready&&s.source){
-      add('point','지정점',Number.isFinite(s.point)?'diagnostic':'error',s.point,' '+unit);
-      if(s.range)add('range','계산 범위',s.range.valid?'pass':'fail',null,'',null,s.range.text);
+      const c=s.checks;
+      const point=c?.source?.value??s.point;
+      add('point','지정점',!Number.isFinite(point)?'error':c?verdict(c.source.valid):'diagnostic',point,' '+unit);
+      if(c){
+        add('range','계산 범위',c.finite?verdict(c.range.valid):'error',null,'',null,c.finite?
+          c.range.min.toFixed(2)+' ~ '+c.range.max.toFixed(2)+' '+unit:'비유한 값');
+        for(const [id,title] of [['left','시작 끝단'],['right','종료 끝단']]){
+          const edge=c[id];
+          if(edge)add(id,title,verdict(edge.valid),null,'',null,
+            edge.count+'개 검사 · 최대 오차 '+edge.error.toPrecision(3)+' '+unit+' ('+edge.angle.toFixed(2)+'°)',edge.count);
+        }
+        if(c.transfer)add('transfer','전송 정밀도',verdict(c.transfer.valid),null);
+      }else if(s.range)add('range','계산 범위',s.range.valid?'pass':'fail',null,'',null,s.range.text);
     }
     add('prediction','공학적 예측','na',null,'',null,s.field==='pressureDemo'?
       '압력 확산 예제입니다. 유량과 손실수두를 예측하지 않습니다.':'설정한 물성으로 계산한 표면 확산 예제입니다.');
@@ -66,11 +80,11 @@ export function assess(s,context={}){
       q?'≥30 FPS 및 P95 ≤1000/30 ms':null,q?'':'화면 관측값');
     if(s.limitNote)add('scope','관찰 조건','diagnostic',null,'',null,s.limitNote);
   }
-  return {version:1,source:'current',channel,jobId,revision,conditionKey,axes};
+  return evidenceRecord(s,axes);
 }
 
 function describe(a){
-  const n=a.value==null?'':Number(a.value.toPrecision(5))+a.unit;
+  const n=a.value==null?'':Number(a.id==='point'?a.value.toFixed(2):a.value.toPrecision(5))+a.unit;
   return [a.title,n,labels[a.status]].filter(Boolean).join(' ');
 }
 
@@ -99,6 +113,18 @@ export function confidencePanel(channel){
       return p;
     }));
   }
+  const download=document.createElement('button');
+  download.type='button';
+  download.textContent='현재 실행 근거 저장 (JSON)';
+  download.onclick=()=>{
+    if(!latest)return;
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(latest,null,2)],{type:'application/json'}));
+    link.download='pipe-flow-'+channel+'-'+latest.jobId+'.json';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  };
+  box.append(download);
   box.ontoggle=details;
   return record=>{
     if(!record)return;

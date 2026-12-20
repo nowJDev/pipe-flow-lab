@@ -41,3 +41,29 @@ test('부츠 비교는 같은 양으로 세 방향을 적용하고 원본을 변
  assert.equal(Math.round(r.remaining),150);
  assert.equal(r.angle,null);
 });
+
+test('비교 Worker 생성 또는 전송 실패 후에도 일시정지와 잠금을 해제한다',()=>{
+  const original={document:globalThis.document,Worker:globalThis.Worker,Option:globalThis.Option};
+  const ui={basis:{add(){}},cancel:{},results:{replaceChildren(){}},progress:{},compare:{}};
+  try{
+    globalThis.document={getElementById:id=>ui[id.slice(2)]};
+    globalThis.Option=class {};
+    for(const failure of ['생성','전송']){
+      globalThis.Worker=class {
+        constructor(){if(failure==='생성')throw Error(failure);}
+        postMessage(){throw Error(failure);}
+        terminate(){}
+      };
+      const states=[];
+      gallery.comparison(()=>({}),locked=>states.push(locked));
+      ui.compare.onclick();
+      assert.deepEqual(states,[true,false]);
+      assert.equal(ui.cancel.disabled,true);
+      assert.match(ui.progress.textContent,new RegExp(failure));
+    }
+  }finally{
+    for(const [key,value] of Object.entries(original)){
+      if(value===undefined)delete globalThis[key];else globalThis[key]=value;
+    }
+  }
+});

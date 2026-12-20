@@ -3,7 +3,7 @@ import {experiment,cpuStep} from './engine.js';
 import {measure} from './inventory.js';
 import {profile} from './gpu/probe.js';
 import {resolveMode,quality,preferGpu,automatic,sampleCost} from './backend.js';
-import {createGPU} from './gpu/solver.js';
+
 import {vessel} from './vessels.js';
 
 export async function runner(spec){
@@ -15,6 +15,8 @@ export async function runner(spec){
   const supported=!timed&&!special&&spec.model==='pbf'&&!['cpu','wasm'].includes(spec.device);
   if(supported){
     try{
+      // CPU를 지정한 경우 WGSL과 GPU 초기화 모듈을 불러오지 않는다.
+      const {createGPU}=await import('./gpu/solver.js');
       gpu=await createGPU(spec.mm||2.5);
       if(gpu){
         record=spec.record;
@@ -33,7 +35,7 @@ export async function runner(spec){
     reason:record?'급수 CPU '+record.cpu.toFixed(0)+' / 혼합 '+record.cost.toFixed(0)+' ms/모의 초'+
       (record.valid&&record.delta<=1&&record.births?'':' · 급수 대조 실패'):supported?'WebGPU 미지원':'CPU 직접 선택'};
   if(special)plan.reason='특수 용기 · CPU 형상 해석';
-  if(timed&&spec.device==='wasm')plan.reason='새 계산 모드의 WASM 미지원 · 같은 간격과 한도로 CPU JS 사용';
+  if(timed&&spec.device==='wasm')plan.reason=config.label+' · 시간 제어 모드 WASM 미지원 · 같은 간격과 한도로 CPU JS 사용';
   if(why)plan.reason='WebGPU 초기화 실패 · '+why;
   if(spec.model!=='pbf')plan.reason='연구 사례 · CPU 기준 계산';
   if(plan.backend==='CPU'){gpu?.dispose();gpu=null;}
@@ -67,7 +69,7 @@ export async function runner(spec){
       }catch(e){state.reason='CPU DFSPH · '+e.message;}
     }else state.reason='GPU DFSPH는 기본 용기 2개 · 4~5 mm · 표면장력 0에서 지원 · CPU 사용';
   }
-  if(!gpu&&mm<4)state.reason+=' · 고해상도 CPU 저속 실행';
+  if(!gpu&&mm<4)state.reason+=' · 고해상도 CPU 저속 실행 · 통로가 허용하면 더 큰 입자 간격으로 새 실험 가능';
   if(!timed&&!gpu&&spec.model==='pbf'&&['auto','wasm'].includes(spec.device)){
     try{state.reason+=' · '+await (await import('./wasm/pool.js')).tune(state,spec);}
     catch(e){state.reason+=' · JS 유지 · '+e.message;}

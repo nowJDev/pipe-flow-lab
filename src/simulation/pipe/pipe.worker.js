@@ -1,15 +1,22 @@
 // 선택한 배관 필드의 시계만 전진시키고 화면에 별도 스냅샷을 보낸다.
 import { makeGrid } from './geometry.js';
-import { createField, createFullField, metrics } from './solver.js';
+import { createField, createFullField, inspectPipe, metrics } from './solver.js';
 
 let jobId, grid, fields, active, timer, last;
 const pool = [];
 
 function send(field) {
-  const { solver, revision, lag, speed } = fields[field];
-  const values = pool.pop() ?? new Float32Array(solver.values.length);
+  const state=fields[field];
+  const { solver, revision, lag, speed, config, source, mode } = state;
+  const recycled=pool.pop();
+  const values=recycled?.length===solver.values.length?recycled:new Float32Array(solver.values.length);
   values.set(solver.values);
-  postMessage({ type: 'pipeSnapshot', jobId, field, revision, values,
+  const checks=inspectPipe(grid,solver,config,source,values);
+  if(!checks.finite)throw Error('배관 계산에서 유한하지 않은 값이 검출되었습니다.');
+  const axis=state.sentAxis?undefined:solver.axis;
+  state.sentAxis=true;
+  postMessage({ type: 'pipeSnapshot', jobId, field, revision, mode, values, checks,
+    axis, axisRevision:revision, rows:values.length/grid.nphi,
     simulationTimeS: solver.time, done: Boolean(solver.done), delayed: lag > speed * 0.25 }, [values.buffer]);
 }
 
@@ -62,7 +69,8 @@ self.onmessage = ({ data }) => {
         const config = { ...metrics[field], base, peak, reach };
         const full = mode === 'full';
         const solver = full ? createFullField(grid, config) : createField(grid, config);
-        fields[field] = { solver, revision, lag: 0, speed: rate * (full ? 1 : config.speed) };
+        fields[field] = { solver, revision, mode, config, source:{u:data.u,v:data.v},
+          lag: 0, speed: rate * (full ? 1 : config.speed) };
         solver.source(data.u, data.v);
         send(field);
       }

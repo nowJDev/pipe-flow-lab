@@ -81,14 +81,15 @@ export function setup(){
         <label>유체 <select id="l-fluid"><option value="water">물</option><option value="light">경량 시험액</option></select></label>
         <label>계산 모드 <select id="l-mode">
           <option value="legacy">기존 설정</option>
-          <option value="realtime">실시간 5 mm · 미검증</option>
+          <option value="realtime" selected>실시간 5 mm · 미검증</option>
           <option value="precision">정밀 4 mm · 미검증</option>
         </select></label>
         <label>장치 <select id="l-device"><option value="auto">자동</option><option value="cpu">CPU</option><option value="webgpu">WebGPU 혼합</option><option value="resident">WebGPU 상주 실험</option></select></label>
         <label>입자 간격 <select id="l-spacing"><option value="0">자동</option><option>5</option><option>4</option><option>2.5</option><option>2</option><option>1.5</option><option>1.25</option></select> mm</label>
-        <label>초기 A <input id="l-fill" type="number" min="0" max="400" value="100"> mL</label>
+        <label>초기 A <input id="l-fill" type="number" min="0" max="400" value="0"> mL</label>
         <label>재생 <select id="l-speed"><option value="1">1×</option><option value=".5">0.5×</option><option value=".25">0.25×</option></select></label>
         <label>수면 품질 <select id="l-quality"><option value="auto">자동</option><option value="0">절약</option><option value="1">일반</option><option value="2">고급</option></select></label>
+        <button id="l-example">기존 100 mL 설정 불러오기</button>
         <button id="l-apply" class="l-key">새 실험 적용</button>
         <button id="l-remeasure">다시 측정</button>
       </div>

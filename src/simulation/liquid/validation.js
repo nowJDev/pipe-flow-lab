@@ -34,3 +34,39 @@ export function observation(s){
   }
   return {height:[...columns.values()].sort((a,b)=>a-b)[Math.floor(columns.size/2)],speed:speed/s.n};
 }
+
+// 입술의 세계 높이를 통과하는 수평면 아래 단면적을 적분한다. x = R sin(t).
+export function retainAt(c,angle){
+  if(!['glass','tall'].includes(c.type)||!(angle>=0&&angle<=90))return null;
+  if(angle===90)return 0;
+  const slope=Math.tan(angle*Math.PI/180);
+  const end=Math.asin(Math.max(-1,1-c.H/(c.R*slope)));
+  const N=256,dt=(Math.PI/2-end)/N;
+  let sum=0;
+  for(let i=0;i<=N;i++){
+    const t=end+i*dt;
+    const h=Math.max(0,c.H-c.R*(1-Math.sin(t))*slope);
+    sum+=(i===0||i===N?1:i%2?4:2)*h*Math.cos(t)**2;
+  }
+  return 2e6*c.R*c.R*sum*dt/3;
+}
+export function spillAngle(c,ml){
+  if(!(ml>0&&ml<=retainAt(c,0)+1e-8))return null;
+  let lo=0,hi=90;
+  for(let i=0;i<40;i++){
+    const a=(lo+hi)*.5;
+    if(retainAt(c,a)>ml)lo=a;else hi=a;
+  }
+  return (lo+hi)*.5;
+}
+
+// 입자가 경계면을 다시 통과하면 이전의 외향 기록은 무효다.
+export function keepCrossing(pending,id,t0,t1,a0,a1,h0,h1){
+  if(h1<0){pending.delete(id);return null;}
+  if(h0<0&&h1>=0){
+    const f=-h0/(h1-h0);
+    pending.set(id,{id,time:t0+f*(t1-t0),angle:a0+f*(a1-a0)});
+  }
+  const crossing=pending.get(id);
+  return crossing&&t1-crossing.time>=.1?crossing:null;
+}

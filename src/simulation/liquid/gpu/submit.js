@@ -44,7 +44,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     return plans.get(key);
   }
   const auditStride=bytes+s.capacity*16;
-  const audit=s.validation==='audit'?staging(auditStride*32):null;
+  const audit=['audit','audit6'].includes(s.validation)?staging(auditStride*32):null;
   let lastId=0;
   return async function runBatch(key,current,limit=4166){
     valid();
@@ -104,6 +104,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
       if(audit){
         const check=auditSegments(rows,audit.getMappedRange(0,size*auditStride),auditStride,s);
         s.checkedLeaks=(s.checkedLeaks||0)+check.leaks;s.level=check.level;
+        s.auditedSteps=(s.auditedSteps||0)+rows.length;
       }
       if(s.profile)for(const {w} of rows)profile.add({rebuilds:w[39],iterations:s.adaptive===false?4:w[37]});
       const journal=rows.map(row=>commitRow(s,row));

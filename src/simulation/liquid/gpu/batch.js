@@ -14,6 +14,10 @@ export function inletState(s,budgetUs,spots,limit=4166,words=new Uint32Array(128
   return words;
 }
 // 승인된 묶음의 호스트 고정 비용과 스텝당 대기 시간을 따로 관찰한다.
+export function dispatchCount(cap,budgetUs,previousUs){
+  const step=previousUs>0?Math.min(4166,.8*previousUs):650;
+  return Math.max(1,Math.min(cap,Math.ceil(budgetUs/step)));
+}
 export function batchSizer(max){
   const samples=[];
   function p95(key){
@@ -45,13 +49,13 @@ export function sameBatch(a,b){
 }
 export function verifyBatch(rows,budgetUs){
   let used=0;
-  for(const {us,flags,n,sum} of rows){
+  for(const [prefix,{us,flags,n,sum}] of rows.entries()){
     if(flags===2)throw Error('거리장 경계 CPU 정밀 검사');
     if(flags===3)throw Error('GPU 기록 한도 초과');
     if(flags===7)throw Object.assign(Error('GPU 후보 기준 변위 초과'),{rebuild:true});
     if(flags===8)throw Object.assign(Error('GPU 추가 보정 필요'),{extend:true});
     if(flags===6)throw Object.assign(Error('GPU 이웃 목록 초과'),{overflow:true});
-    if(flags===5)throw Object.assign(Error('GPU 압축 오차 초과'),{retryUs:us});
+    if(flags===5)throw Object.assign(Error('GPU 압축 오차 초과'),{retryUs:us,prefix});
     if(flags||!Number.isInteger(us)||us<1||sum!==n)throw RangeError('GPU 하위 스텝 수지·수치 오류');
     used+=us;
   }
@@ -77,15 +81,28 @@ export function decodeBatch(raw,stride,size,s,budgetUs){
   return {rows,used};
 }
 // 검증 실행에서만 하위 스텝마다 고체를 가로지른 선분을 CPU 형상으로 확인한다.
+function crossesWall(c,a,b){
+  // 직립 원형 용기에서 선분 전체가 빈 원기둥 안에 있거나 바깥 상자와 분리되면 벽과 만날 수 없다.
+  if(!c.a&&!c.rx&&!c.ry&&['glass','beaker','tall'].includes(c.type)){
+    const outer=c.R+(c.type==='beaker'?.0121:.0021);
+    if(Math.min(a[1],b[1])>c.y+c.H||Math.max(a[1],b[1])<c.y-.0041||
+      Math.min(a[0],b[0])>c.x+outer||Math.max(a[0],b[0])<c.x-outer||
+      Math.min(a[2],b[2])>c.z+outer||Math.max(a[2],b[2])<c.z-outer)return false;
+    if(Math.min(a[1],b[1])>c.y&&(a[0]-c.x)**2+(a[2]-c.z)**2<c.R*c.R&&
+      (b[0]-c.x)**2+(b[2]-c.z)**2<c.R*c.R)return false;
+  }
+  return sweep(c,a,b);
+}
 export function auditSegments(rows,raw,stride,s){
   let leaks=0,level=0;
+  const a=[0,0,0],b=[0,0,0];
   for(const [k,{n}] of rows.entries()){
     const frame=new Float32Array(raw,k*stride,stride/4);
     level=0;
     for(let i=0;i<n;i++){
-      const a=Array.from(frame.subarray(4*i,4*i+3)),j=s.capacity*4+i*16;
-      const b=Array.from(frame.subarray(j,j+3));
-      if(s.cups.some(c=>sweep(c,a,b)))leaks++;
+      const j=s.capacity*4+i*16;
+      for(let k=0;k<3;k++){a[k]=frame[4*i+k];b[k]=frame[j+k];}
+      for(const c of s.cups)if(crossesWall(c,a,b)){leaks++;break;}
       if(frame[j+15]===1)level=Math.max(level,b[1]);
     }
   }

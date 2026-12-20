@@ -1,6 +1,6 @@
 // 상주 PBF의 승인 경계와 제어 순서를 유지하고 장치 손실 시 같은 작업을 CPU에서 이어 간다.
 import {preferGpu} from '../backend.js';
-import {probe} from './probe.js';
+import {probe,probeDecision} from './probe.js';
 import {integrate} from './integrate.js';
 import {journal,retain,restore,confirmReplay,frameQueue,approval} from './resume.js';
 import {experiment,control,prepare,cpuStep,cpuAdvance,snapshot} from '../engine.js';
@@ -11,7 +11,7 @@ import {resolveMode} from '../backend.js';
 
 import {updateClasses} from '../classification.js';
 import {clock} from '../clock.js';
-import {batchBudget,batchSizer,retryLimit} from './batch.js';
+import {batchBudget,batchSizer,retryLimit,dispatchCount} from './batch.js';
 import {stamp} from './profile.js';
 let timerState=clock();
 let epoch=0,batchId=0,appliedAtMs=0,approvedAtMs=0,deadline=Infinity,started=false;
@@ -21,7 +21,7 @@ function report(){
   if(!s.validation||!started)return;
   const {time,step,n,created,initial,drained,block,unsent=0,remainder,requestedMl,compression,level}=s;
   send('approved',{approvedAtMs,time,step,n,created,initial,drained,block,unsent,remainder,requestedMl,compression:previousBatch?s.batchPeak:compression,level,
-    leaks:s.checkedLeaks??null,flags:0});
+    auditedSteps:s.auditedSteps??0,leaks:s.checkedLeaks??null,flags:0});
   if(s.profile&&approvedAtMs-lastProfile>=500){
     lastProfile=approvedAtMs;send('profile',{profile:gpu?.profile.report()});
   }
@@ -121,6 +121,7 @@ async function consume(){
     control(s,command);
     appliedAtMs=stamp();
     if(begin&&s.validation&&!started){
+      s.auditedSteps=0;s.checkedLeaks=undefined;
       started=true;
       deadline=s.time+(s.validation==='audit'?.25:6);
       timerState=clock();timerState.accrue(performance.now(),!paused,speed);
@@ -151,12 +152,13 @@ async function submit(budgetUs,probing=false){
   const adaptive=!probing&&sizer;
   // 짧은 실제 시간 예산에서 빈 하위 스텝을 제출하지 않도록 작업 수만 제한한다.
   // 실제 스텝 길이는 기존 CFL 조건과 남은 시간으로 GPU가 결정한다.
-  let count=adaptive?Math.min(sizer.next(),Math.ceil(budgetUs/650)):size;
+  let count=adaptive?dispatchCount(sizer.next(),budgetUs,physicalDt*1e6):size;
   for(;;){
     batchId++;
     try{
       const result=await gpu.runBatch({...current(),budgetUs,size:count,rebuild,extend},current,limit);
       if(probing)return result;
+      gpu.profile.add({retried:retries,repaired:Number(extend||rebuild),approvedSteps:result.journal.length},s.n);
       log.entries.push(...result.journal);
       // 예산으로 잘린 묶음과 복구 비용은 정상 스텝 비용에 섞지 않는다.
       if(adaptive&&result.cost.count===count&&!retries&&!extend&&!rebuild)sizer.add(result.cost);
@@ -168,6 +170,9 @@ async function submit(budgetUs,probing=false){
       if(e.extend&&!extend){extend=true;continue;}
       if(e.overflow&&s.useList!==false){s.useList=false;continue;}
       if(e.retryUs){
+        // 실패한 묶음은 이미 롤백됐다. 앞쪽 정상 구간을 재계산해 승인해야
+        // 뒤쪽 한 스텝의 짧은 재시도 간격이 모든 선행 스텝에 전파되지 않는다.
+        if(e.prefix>0&&e.prefix<count){count=e.prefix;continue;}
         limit=retryLimit(e.retryUs,++retries);
       }else if(count>1&&e.message.includes('기록 한도'))count>>=1;
       else throw e;
@@ -181,7 +186,7 @@ async function tick(){
     timerState.accrue(start,!paused,speed);
     if(gpu&&lose)throw Error(lose);
     await consume();
-    const fast=started&&['sim','audit'].includes(s.validation);
+    const fast=started&&['sim','audit','audit6'].includes(s.validation);
     while(!paused&&!commands.length&&performance.now()-start<16){
       const pending=fast?.05:timerState.pendingS;
       const budget=timedPBF(s)?batchBudget(s.time,pending,deadline):0;
@@ -256,10 +261,10 @@ async function init(m){
         delete s.separated;
         gpu.upload();
       }
-      if(!preferGpu(record,spec.device)){gpu.dispose();gpu=null;}
+      if(!(spec.device==='auto'&&timedPBF(s)?probeDecision(record).ok:preferGpu(record,spec.device))){gpu.dispose();gpu=null;}
     }
     s.backend=gpu?'WebGPU 상주':'CPU';
-    s.reason=gpu?'동일 장치 계산·렌더링 · 거리장 실험':'상주 성능 또는 재고 조건 미달';
+    s.reason=gpu?'동일 장치 계산·렌더링 · 거리장 실험':'상주 성능 또는 재고 조건 미달 · '+probeDecision(record).reason;
     if(record)s.reason+=(record.fill!=null?' · 비교 초기 '+record.fill+' mL':'')+' · CPU '+record.cpu.toFixed(2)+' / GPU '+record.cost.toFixed(2)+' ms/모의 초 · '+record.frames+
       '스텝 · 묶음 P95 '+record.p95.toFixed(2)+' ms · '+record.ratio.toFixed(2)+'× · 최대 재고 차이 '+record.delta+'입자';
     if(gpu){

@@ -102,16 +102,17 @@ export async function createDraw(device,canvas,buffers,onMesh){
     if(approved&&n)enc.copyBufferToBuffer(approved,0,buffers[read],0,n*pointBytes);
     const layer=view=>({view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]});
     const limit=scene.find(o=>o.clip!=null)?.clip??1e6;
-    device.queue.writeBuffer(uniform,0,new Float32Array([...view,...proj,scale,d*scale*(water?.84:.485),kind,d,n,limit,frame.transmission,frame.selected+1,...freeJet(state),0]));
+    device.queue.writeBuffer(uniform,0,new Float32Array([...view,...proj,scale,d*scale*(water?.84:.485),kind,d,n,limit,frame.transmission,frame.selected+1,...freeJet(state),frame.rounds||2]));
     enc.clearBuffer(args);
-    const enabled=water&&frame.mesh&&mesh?.generateMesh(enc,read,state,frame.selected);
+    const resolution=frame.mesh,selected=frame.selected;
+    const enabled=water&&resolution&&mesh?.generateMesh(enc,read,state,selected,resolution);
     const key=frame.mesh?[frame.selected,step,frame.mesh].join('/'):'';
     let diagnostic;
     if(key&&key!==request){
       if(enabled){
         diagnostic=make(16,U.MAP_READ);
         enc.copyBufferToBuffer(args,0,diagnostic,0,16);
-      }else onMesh?.({step,selected:frame.selected,reason:meshError||'수직 유리컵·긴 유리컵·비커에서 모인 물이 필요합니다.'});
+      }else onMesh?.({step,selected,resolution,applied:null,reason:resolution+'³ 요청 · 수면 유지 · '+(meshError||(resolution>mesh?.size?'GPU 격자 한도 초과':'수직 유리컵·긴 유리컵·비커에서 모인 물이 필요합니다.'))});
     }
     request=key;
     if(kind===4){
@@ -165,8 +166,11 @@ export async function createDraw(device,canvas,buffers,onMesh){
     if(diagnostic)diagnostic.mapAsync(GPUMapMode.READ).then(()=>{
       if(key!==request)return;
       const triangles=new Uint32Array(diagnostic.getMappedRange())[0]/3;
-      onMesh?.({step,selected:frame.selected,reason:triangles?'GPU 64³ · '+triangles.toLocaleString()+'개 삼각형':'등면 없음 또는 한도 초과 · 수면 유지'});
-    }).catch(()=>{}).finally(()=>diagnostic.destroy());
+      onMesh?.({step,selected,resolution,applied:triangles?resolution:null,triangles,
+        reason:'GPU '+resolution+'³ 요청 · '+(triangles?resolution+'³ 적용 · '+triangles.toLocaleString()+'개 삼각형':'등면 없음 또는 한도 초과 · 수면 유지')});
+    }).catch(()=>{
+      if(key===request)onMesh?.({step,selected,resolution,applied:null,reason:resolution+'³ 메시 판독 실패 · 적용 미확정'});
+    }).finally(()=>diagnostic.destroy());
   }
   return {camera,draw};
 }

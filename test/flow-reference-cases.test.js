@@ -39,3 +39,41 @@ test('아직 재현할 수 없는 난류 조건을 물리 검증 성공으로 �
   const [invalid]=await runValidation(['naca0012'],'cpu',undefined,{reference:{yawDeg:10}});
   assert.match(invalid.reason,/yawDeg/);
 });
+
+import * as cases from '../src/simulation/flow/reference-cases.js';
+import * as loads from '../src/simulation/flow/loads.js';
+test('실험은 형상·좌표·단위·오차 예산·독립 검증 조건이 모두 맞아야 한다',()=>{
+  const r=checkReference('ahmed25',buildReference('ahmed25'));
+  const input={geometryId:r.reference.geometryId,source:'https://example.org/reference',dataset:'test',
+    split:'validation',calibration:['other'],conditions:{densityKgM3:1.2,muPaS:1.8e-5,speedMs:40,
+      lengthM:1.044,areaM2:.389*.288,turbulenceIntensity:.01,turbulenceLengthM:.01,groundMs:0,
+      wheelRadS:0,transition:'fully-turbulent',wall:'resolved',yawDeg:0},
+    values:[{id:'Cd',unit:'1',value:.3,uncertainty:.003,tolerance:.01,budget:.002},
+      {id:'Cp',unit:'1',point:[1,.2,0],value:-.2,uncertainty:.003,tolerance:.01,budget:.002}]};
+  const measured={geometryId:input.geometryId,conditions:input.conditions,values:structuredClone(input.values),
+    yPlus:[.1,.4,.8],gridChange:.001,numericalStatus:'pass'};
+  const trial=()=>cases.compareExperiment(r,input,measured);
+  assert.equal(trial().status,'pass');
+  measured.values[1].value=.2;
+  assert.equal(trial().status,'fail');
+  measured.values[0].unit='Pa';
+  assert.equal(trial().status,'incomparable');
+  measured.values=structuredClone(input.values);
+  measured.values[1].point[1]*=-1;
+  assert.equal(trial().status,'incomparable');
+  measured.values=structuredClone(input.values);
+  input.calibration.push('test');
+  assert.equal(trial().status,'incomparable');
+  input.calibration=[];
+  delete input.values[1].uncertainty;
+  assert.equal(trial().status,'incomparable');
+  assert.equal(cases.compareExperiment(r).status,'incomparable');
+});
+test('표면 압력과 벽 전단으로 계산한 힘의 축과 부호를 보존한다',()=>{
+  const face={areaM2:2,normal:[-1,0,0],pressurePa:8,shearPa:[0,-1,0]};
+  const c={dynamicPressurePa:4,areaM2:2,dragAxis:[1,0,0],liftAxis:[0,1,0]};
+  const r=loads.integrateTraction([face],c);
+  assert.equal(r.Cd,2);
+  assert.equal(r.Cl,-.25);
+  assert.throws(()=>loads.integrateTraction([face],{...c,liftAxis:[1,0,0]}));
+});

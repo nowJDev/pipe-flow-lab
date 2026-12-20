@@ -35,6 +35,9 @@ try{
   const until=(id,part)=>page.waitForFunction(([id,part])=>
     document.getElementById(id)?.textContent.includes(part),[id,part],{timeout:30000});
   await page.goto(server.resolvedUrls.local[0],{waitUntil:'networkidle'});
+  await until('runtime-support','Worker 생성 확인');
+  await until('runtime-support','WebGL 2 생성 확인');
+  console.log('실행 환경',await get('runtime-support'));
   await page.locator('#pipe-confidence summary').click();
   for(const preset of ['straight','elbow','coil']){
     await sel('preset',preset);
@@ -47,6 +50,35 @@ try{
       assert(!/NaN|Infinity/.test(await get('pipe-confidence')));
     }
   }
+  // 소스 적용 이후 좌표만 바꾸면 끝값을 조회하고 지정점은 그대로 남아야 한다.
+  await sel('preset','straight');
+  for(const [field,peak,base,unit] of [['temperature','9999.99','20.00','°C'],['pressureDemo','5.00','1.00','bar']]){
+    await page.click('[data-metric="'+field+'"]');
+    await sel('diffusion','full');
+    if(await page.isEnabled('#clear'))await click('clear');
+    await page.click('.pipe-options summary');
+    await page.fill('#peak',peak);
+    await page.click('#settings button');
+    await page.fill('#length','1');
+    await page.fill('#angle','90');
+    await page.click('#coordinates button');
+    await until('pipe-status','확산 완료');
+    await until('pipe-confidence','계산 범위 통과');
+    await until('pipe-confidence','시작 끝단 통과');
+    await until('pipe-confidence','종료 끝단 통과');
+    await until('pipe-confidence','지정점 '+Number(peak)+' '+unit);
+    assert.equal(await page.locator('#pipe-ticks span').last().textContent(),String(Number(peak)));
+    for(const end of ['0','100']){
+      await page.fill('#length',end);
+      assert.equal(await get('probe-value'),base+' '+unit);
+      assert.equal(await get('pipe-reading'),peak+' '+unit);
+    }
+  }
+  await sel('diffusion','local');
+  await page.waitForTimeout(5000);
+  await until('pipe-quality-note','자동 · 고급');
+  assert.equal(await get('pipe-reading'),'5.00 bar');
+  console.log('1% 소스·끝단·전송 정밀도와 계산 갱신 중 표시 품질 유지 확인');
   await sel('pipe-quality','0');
   await until('pipe-quality-note','수동 · 절약');
   console.log('배관 12건과 해상도 선택 확인');
@@ -90,6 +122,17 @@ try{
   await click('l-play');
   await page.locator('#liquid-confidence summary').click();
   await until('liquid-confidence','벽 관통 미측정');
+  const saved=page.waitForEvent('download');
+  await page.locator('#liquid-confidence button').click();
+  const stream=await (await saved).createReadStream();
+  let json='';
+  for await(const chunk of stream)json+=chunk.toString();
+  const record=JSON.parse(json);
+  assert.equal(record.origin,'current');
+  assert.equal(record.conditions.mm,5);
+  assert.equal(record.axes.find(x=>x.id==='leak').status,'unknown');
+  assert.equal(record.axes.find(x=>x.id==='balance').value,0);
+  console.log('화면과 내보낸 판정 일치',record.schemaVersion,record.conditions.device);
   await sel('l-quality','2');
   await until('l-reason','수동 · 고급');
   console.log('상주 급수와 일시정지',await get('l-status'));

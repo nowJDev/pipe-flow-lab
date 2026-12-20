@@ -1,10 +1,11 @@
 // 공개 치수와 수식으로 기준 형상을 생성하고 형상 확인과 난류 실험 비교를 분리한다.
 import {compareMetric,verdict} from './validation.js';
+import {researchConditions} from './conditions.js';
 
 const cases={
   ahmed25:{
     source:'https://www.mdpi.com/2076-3417/10/24/9066',
-    edition:'Applied Sciences 10 (2020) 9066 · 그림 1, §3.2',
+    edition:'Applied Sciences 10 (2020) 9066 · 그림 1, `3.2',
     axes:'앞면 중심 지면에서 +x 하류, +y 위, +z 폭 방향 · m',
     geometryId:'Ahmed-25-4posts',yawDeg:0,slantDeg:25,speedMs:40,lengthM:1.044,
     areaM2:.389*.288,ground:'고정 점착벽',turbulenceIntensity:.01,
@@ -111,6 +112,51 @@ export function checkReference(id,shape,requested={}){
   const reasons=['난류 유입·경계 조건 및 실험 불확실성 미검증'];
   if(mismatch.length)reasons.unshift('기준 조건 불일치 · '+mismatch.join(', '));
   if(geometryStatus!=='pass')reasons.unshift('기준 형상 불일치');
-  return {source:reference.source,reference,geometry,geometryStatus,metrics,physicalStatus:'incomparable',
+  return {source:reference.source,reference,geometry,geometryStatus,metrics,numericalStatus:'incomparable',physicalStatus:'incomparable',
     status:geometryStatus==='pass'?'incomparable':'fail',reason:reasons.join(' · '),reasons};
+}
+
+
+// 독립 실험 등록값과 별도 해석기 결과를 대조한다. 형상 시험의 통과 여부는 바꾸지 않는다.
+export function compareExperiment(check,experiment,solution){
+  const reject=reason=>({status:'incomparable',reason,metrics:[]});
+  const ref=check?.reference;
+  if(!ref||check.geometryStatus!=='pass'||experiment?.geometryId!==ref.geometryId||
+    solution?.geometryId!==ref.geometryId)return reject('기준 형상 또는 독립 실험 누락');
+  const {source,dataset,calibration,split,values}=experiment;
+  if(!/^https?:\/\//.test(source)||typeof dataset!=='string'||!dataset.trim()||split!=='validation'||
+    !Array.isArray(calibration)||calibration.includes(dataset))return reject('출처 또는 보정·검증 분리 근거 부족');
+  let expected,actual;
+  try{
+    expected=researchConditions(experiment.conditions);
+    actual=researchConditions(solution.conditions);
+  }catch(e){return reject(e.message);}
+  const body=ref.geometryId===cases.ahmed25.geometryId;
+  const fixed=body?['speedMs','lengthM','areaM2','turbulenceIntensity','yawDeg']:['alphaDeg','yawDeg','reD','mach','farfieldOverC'];
+  if(fixed.some(k=>!Number.isFinite(expected[k])||Math.abs(expected[k]-ref[k])>1e-9*Math.max(1,Math.abs(ref[k])))||
+    !body&&expected.areaM2!==expected.lengthM||
+    [...new Set([...Object.keys(expected),...Object.keys(actual)])].some(k=>expected[k]!==actual[k]))
+    return reject('실험과 적용 경계조건 또는 기준량 불일치');
+  const {yPlus,gridChange,numericalStatus}=solution;
+  if(numericalStatus!=='pass'||!Array.isArray(yPlus)||!yPlus.length||!yPlus.every(x=>x>0&&x<=1&&Number.isFinite(x))||
+    !(Number.isFinite(gridChange)&&gridChange>=0))return reject('수치 검증·벽 첫 셀 y⁺·격자 민감도 자료 부족');
+  if(!Array.isArray(values)||!Array.isArray(solution.values)||values.length!==solution.values.length||
+     !values.some(v=>v?.id===(body?'Cd':'Cl'))||!values.some(v=>v?.id==='Cp'))return reject('하중 또는 압력 표본 누락');
+  const key=v=>JSON.stringify([v.id,v.point]);
+  const valid=v=>v?.unit==='1'&&Number.isFinite(v.value)&&(v.id===(body?'Cd':'Cl')?v.point==null:
+    v.id==='Cp'&&Array.isArray(v.point)&&v.point.length===(body?3:2)&&v.point.every(Number.isFinite)&&
+    (body||v.point[0]>=0&&v.point[0]<=1));
+  if(!solution.values.every(valid)||!values.every(valid))return reject('계수 단위 또는 탐침 위치 불일치');
+  const index=new Map(solution.values.map(v=>[key(v),v])),metrics=[];
+  for(const v of values){
+    const match=index.get(key(v));
+    const {uncertainty,budget,tolerance}=v;
+    if(!match||![uncertainty,budget,tolerance].every(n=>Number.isFinite(n)&&n>=0)||tolerance===0)
+      return reject('탐침·불확실성·계산 오차 예산 누락');
+    index.delete(key(v));
+    const remaining=tolerance-uncertainty-budget;
+    if(gridChange>budget||remaining<0)return reject('격자 오차 또는 불확실성이 허용 예산 초과');
+    metrics.push(compareMetric(match.value,{id:v.id,point:v.point,reference:v.value,unit:'1',tolerance:remaining}));
+  }
+  return {status:verdict(metrics),metrics,source,dataset,conditions:expected,gridChange,yPlus};
 }

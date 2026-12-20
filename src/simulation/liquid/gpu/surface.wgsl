@@ -34,6 +34,38 @@ struct Vertex {
   @location(1) dye:vec3f,
   @location(2) z:f32, @location(3) axis:vec4f
 }
+// 고급 수면에서만 자유 낙하 구간의 이웃 공분산을 사용한다.
+fn jetAxis(i:u32,a:Point)->vec4f{
+  let sphere=vec4f(0.,1.,0.,1.);
+  var sum=vec3f(0.);
+  var xx=vec3f(0.);var yy=xx;var zz=xx;
+  var count=0.;
+  for(var j=0u;j<u32(camera.options.x);j++){
+    let b=points[j];
+    if(i==j||floor(b.normal.x)!=1.||b.p.y<=camera.tap.z||a.wall.w!=b.wall.w){continue;}
+    let delta=(b.p.xyz-a.p.xyz)/camera.params.w;
+    if(dot(delta,delta)>4.){continue;}
+    count+=1.;sum+=delta;
+    xx+=delta.x*delta;yy+=delta.y*delta;zz+=delta.z*delta;
+  }
+  if(count<3.){return sphere;}
+  let mean=sum/count;
+  xx-=sum.x*mean;yy-=sum.y*mean;zz-=sum.z*mean;
+  let total=xx.x+yy.y+zz.z;
+  if(total<1e-8){return sphere;}
+  var axis=vec3f(1.,0.,0.);
+  if(yy.y>xx.x){axis=vec3f(0.,1.,0.);}
+  if(zz.z>max(xx.x,yy.y)){axis=vec3f(0.,0.,1.);}
+  var eig=0.;
+  for(var k=0;k<6;k++){
+    let v=mat3x3f(xx,yy,zz)*axis;
+    eig=length(v);
+    if(eig<1e-8){return sphere;}
+    axis=v/eig;
+  }
+  if(eig<.58*total){return sphere;}
+  return vec4f(axis,min(2.5,sqrt(2.*eig/max(1e-8,total-eig))));
+}
 @vertex fn particle(@builtin(vertex_index) k:u32,@builtin(instance_index) i:u32)->Vertex{
   let a=points[i];
   let q=camera.params;
@@ -46,8 +78,13 @@ struct Vertex {
   let p=camera.view*vec4f(world*q.x,1.);
   let uv=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(1.,1.),vec2f(-1.,-1.),vec2f(1.,1.),vec2f(-1.,1.))[k];
   let speed=length(a.v.xyz);
-  let stretch=select(1.,min(2.5,1.+.004*speed/q.w),q.z==0.&&floor(a.normal.x)==1.);
-  let axis=vec4f((camera.view*vec4f(a.v.xyz/max(speed,.00001),0.)).xyz,stretch);
+  var stretch=select(1.,min(2.5,1.+.004*speed/q.w),q.z==0.&&floor(a.normal.x)==1.);
+  var direction3=a.v.xyz/max(speed,.00001);
+  if(tap.w==4.&&q.z==0.&&floor(a.normal.x)==1.&&a.p.y>tap.z){
+    let shape=jetAxis(i,a);
+    direction3=shape.xyz;stretch=shape.w;
+  }
+  let axis=vec4f((camera.view*vec4f(direction3,0.)).xyz,stretch);
   let loc=clip(p+vec4f(uv*q.y*stretch*select(1.,.735,q.z==0.&&floor(a.normal.x)==3.),0.,0.));
   var color=vec3f(.16,.73,.98);
   if(q.z==2.){color=mix(vec3f(.16,.41,1.),vec3f(1.,.18,.03),clamp(length(a.v.xyz)*.5,0.,1.));}

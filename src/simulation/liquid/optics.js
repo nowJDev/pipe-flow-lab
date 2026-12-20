@@ -33,3 +33,28 @@ export function freeJet({cups,nozzle,height,d}){
   const top=Math.max(...cups.map(c=>c.shape||c.a||c.rx||c.ry?Infinity:c.y+c.H));
   return [nozzle,height-.006,top+2*d];
 }
+
+// 이웃의 공분산에서 최대 고유벡터를 구한다. 거의 등방성이면 축을 정하지 않는다.
+export function principalJet(offsets,d){
+  const sphere=()=>ellipsoid([0,0,0],d);
+  if(offsets.length<3)return sphere();
+  const mean=[0,0,0],m=new Float64Array(9);
+  for(const v of offsets)for(let j=0;j<3;j++)mean[j]+=v[j]/offsets.length;
+  for(const v of offsets)for(let i=0;i<3;i++)for(let j=0;j<3;j++)
+    m[3*i+j]+=(v[i]-mean[i])*(v[j]-mean[j]);
+  const trace=m[0]+m[4]+m[8];
+  if(!(trace>1e-8*d*d))return sphere();
+  const axis=[0,0,0],major=Math.max(m[0],m[4],m[8]);
+  axis[major===m[0]?0:major===m[4]?1:2]=1;
+  let eig=0;
+  for(let k=0;k<6;k++){
+    const [x,y,z]=axis;
+    const u=m[0]*x+m[1]*y+m[2]*z,v=m[3]*x+m[4]*y+m[5]*z,w=m[6]*x+m[7]*y+m[8]*z;
+    eig=Math.hypot(u,v,w);
+    if(!(eig>0))return sphere();
+    axis[0]=u/eig;axis[1]=v/eig;axis[2]=w/eig;
+  }
+  if(eig<.58*trace)return sphere();
+  const stretch=Math.min(2.5,Math.sqrt(2*eig/Math.max(1e-9,trace-eig)));
+  return {axis,stretch,long:.84*d*stretch,short:.84*d/Math.sqrt(stretch)};
+}

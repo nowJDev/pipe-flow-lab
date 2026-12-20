@@ -161,3 +161,25 @@ test('비정상 밀도가 발견되면 앞 입자의 위치나 시간을 일부�
   assert.equal(s.step,0);
   assert.deepEqual(s.x,previous);
 });
+
+test('기체가 분열하고 합쳐져도 부모별 이월 질량과 전체 수지가 맞는다',()=>{
+  const s=particles(20,.005),log=openLog();
+  Object.assign(s,{ref:[1000,100],sound:20,box:{R:.08,H:.16},inner:new Uint8Array(20)});
+  for(let i=0;i<16;i++){
+    const j=add(s,.0775-i*.005,.05,0,0,0,0,1);
+    s.rho[j]=1;s.inner[j]=+(i>=8);
+  }
+  const start=observe(log,s,pairs(s));
+  s.separated=(i,j)=>(i<8)!==(j<8);
+  const apart=observe(log,s,pairs(s));
+  assert.equal(apart.gasBalance.residual,0);
+  assert.equal(apart.gasBalance.splits,1);
+  assert.equal(apart.components.reduce((m,c)=>m+c.massG,0),start.gasBalance.massG);
+  s.separated=null;
+  const merged=observe(log,s,pairs(s));
+  assert.equal(merged.gasBalance.merges,1);
+  assert.equal(merged.gasBalance.residual,0);
+  s.phase[2]=0;
+  const missing=observe(log,s,pairs(s));
+  assert.equal(missing.gasBalance.residual,1);
+});

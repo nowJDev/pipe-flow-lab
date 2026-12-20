@@ -31,7 +31,7 @@ export function attachFlyCamera(camera, canvas, render) {
   function move(time) {
     if (previous !== undefined) {
       driveCamera(camera, keys, Math.min((time - previous) / 1000, 0.05));
-      render();
+      render('camera',time);
     }
     previous = time;
     frame = requestAnimationFrame(move);

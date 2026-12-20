@@ -7,7 +7,7 @@ import { makePath, radius } from './simulation/pipe/geometry.js';
 import { modelGeometry } from './simulation/flow/models.js';
 import { heatColor, palette } from './simulation/palette.js';
 
-import { nextLevel, observeFrames } from './display-quality.js';
+import { freezeControls, nextLevel, observeFrames } from './display-quality.js';
 import { displayEvidence } from './guide/evidence.js';
 
 function createView(container, home, onRender) {
@@ -21,7 +21,7 @@ function createView(container, home, onRender) {
   canvas.setAttribute('aria-label', container.dataset.cameraLabel);
   canvas.setAttribute('aria-describedby', 'camera-help');
   container.prepend(canvas);
-  const stop = attachFlyCamera(camera, canvas, () => { atHome = false; render(); });
+  const stop = attachFlyCamera(camera, canvas, (cause,time) => { atHome = false; render(cause,null,time); });
 
   const key = new THREE.DirectionalLight(0xfff3db, 2);
   key.position.set(-3, 6, 8);
@@ -36,6 +36,7 @@ function createView(container, home, onRender) {
   const picker=document.getElementById(container.id.replace('-view','-quality'));
   const note=document.getElementById(picker.id+'-note');
   let level=2,history=[],locked=false,rejected,reason='관측 중';
+  let restore,sampleP95;
   const monitor=observeFrames(p95=>{
     history.push({p95});
     history=history.slice(-5);
@@ -49,20 +50,27 @@ function createView(container, home, onRender) {
       if(!level&&next.reason.includes('절약'))reason=next.reason;
       describe(p95);
     }
-  });
+  },{onGap:()=>{history=[];},onSamples:p95=>{sampleP95=p95;describe();}});
   function describe(p95){
     const automatic=picker.value==='auto';
     const actual=automatic?level:Number(picker.value);
     note.textContent=displayEvidence(actual,automatic,locked?'측정 고정':automatic?reason:'자동 권장 '+['절약','일반','고급'][level],p95)
-      +' · 픽셀 비율 '+renderer.getPixelRatio();
+      +' · 픽셀 비율 '+renderer.getPixelRatio()+(sampleP95?' · 계산 갱신 P95 '+sampleP95.toFixed(1)+' ms':'');
   }
   function resetQuality(){
-    history=[];
+    sampleP95=undefined;
     monitor.reset();
   }
   function lockQuality(value){
+    if(value===locked)return;
     locked=value;
-    picker.disabled=value;
+    if(locked){
+      const controls=[picker,...['arrow-density','arrow-count','arrow-relative'].map(id=>document.getElementById(id))];
+      restore=freezeControls(controls);
+    }else{
+      restore?.();
+      restore=null;
+    }
     resetQuality();
     describe();
   }
@@ -87,13 +95,13 @@ function createView(container, home, onRender) {
   };
   describe();
   let atHome = true;
-  function render() {
+  function render(cause='input', sampleId, requestedAt=performance.now()) {
     if (!container.clientWidth) return;
     renderer.setClearAlpha(home.orbit ? 0 : 1);
     home.beforeDraw?.(camera);
     renderer.render(scene, camera);
     onRender?.(camera);
-    if(!locked&&!document.hidden)monitor.frame(performance.now());
+    monitor.frame({cause,sampleId,requestedAt,presentedAt:performance.now(),active:!document.hidden,locked});
   }
   function reset() {
     stop();
@@ -202,9 +210,10 @@ function pipeGeometry(frames, nphi) {
   return geometry;
 }
 
-function pipeMaterial(texture) {
+function pipeMaterial(texture, axis) {
   return new THREE.ShaderMaterial({
     uniforms: { field: { value: texture }, range: { value: new THREE.Vector2(20, 80) },
+      axialPositions:{value:axis}, hasAxis:{value:false},
       ramp: { value: palette.map(hex => new THREE.Color(hex)) } },
     vertexShader: `
       varying vec2 surfaceUV;
@@ -216,6 +225,21 @@ function pipeMaterial(texture) {
       }`,
     fragmentShader: `
       uniform sampler2D field;
+      uniform sampler2D axialPositions;
+      uniform bool hasAxis;
+      float rowAt(float u,int last) {
+        if(u<=0.)return 0.;
+        if(u>=1.)return float(last);
+        int lo=0, hi=last;
+        float a=0., b=1.;
+        while(hi-lo>1){
+          int mid=(lo+hi)/2;
+          float x=texelFetch(axialPositions,ivec2(mid,0),0).r;
+          if(x<=u){lo=mid;a=x;}
+          else{hi=mid;b=x;}
+        }
+        return float(lo)+(u-a)/(b-a);
+      }
       uniform vec2 range;
       uniform vec3 ramp[6];
       varying vec2 surfaceUV;
@@ -226,6 +250,7 @@ function pipeMaterial(texture) {
       void main() {
         vec2 size = vec2(textureSize(field, 0));
         vec2 p = surfaceUV.yx * size - .5;
+        if(hasAxis)p.y=rowAt(surfaceUV.x,int(size.y)-1);
         vec2 i = floor(p), f = fract(p);
         float a = mix(readCell(i, size), readCell(i + vec2(1,0), size), f.x);
         float b = mix(readCell(i + vec2(0,1), size), readCell(i + vec2(1,1), size), f.x);
@@ -253,7 +278,10 @@ export function createPipeView(container, marker, grid, select, hover) {
   });
   const texture = new THREE.DataTexture(new Float32Array(ns * nphi), nphi, ns, THREE.RedFormat, THREE.FloatType);
   texture.wrapS = THREE.RepeatWrapping;
-  const tube = new THREE.Mesh(new THREE.BufferGeometry(), pipeMaterial(texture));
+  const axis = new THREE.DataTexture(new Float32Array(ns+3),ns+3,1,THREE.RedFormat,THREE.FloatType);
+  axis.needsUpdate=true;
+  let lastAxis;
+  const tube = new THREE.Mesh(new THREE.BufferGeometry(), pipeMaterial(texture,axis));
   const ends = [-1, 1].map(() => {
     const ring = new THREE.Mesh(new THREE.CylinderGeometry(radius * 1.13, radius * 1.13, 0.023, 48),
       new THREE.MeshStandardMaterial({ color: 0x91aab9, roughness: 0.4, metalness: 0.42 }));
@@ -284,7 +312,19 @@ export function createPipeView(container, marker, grid, select, hover) {
     anchor = null;
     view.reset();
   }
-  function update(values, config, source) {
+  function update(values, config, source, sampleId) {
+    if(lastAxis!==values.axis){
+      lastAxis=values.axis;
+      if(lastAxis){
+        axis.image.data.set(lastAxis);
+        axis.needsUpdate=true;
+      }
+      tube.material.uniforms.hasAxis.value=Boolean(lastAxis);
+    }
+    if(texture.image.height!==values.length/nphi){
+      texture.dispose();
+      texture.image.height=values.length/nphi;
+    }
     texture.image.data = values;
     texture.needsUpdate = true;
     tube.material.uniforms.range.value.set(config.base, config.peak);
@@ -296,9 +336,9 @@ export function createPipeView(container, marker, grid, select, hover) {
         .addScaledVector(B, radius * Math.sin(phi));
       anchor = at(frames[Math.floor(s)]).lerp(at(frames[Math.ceil(s)]), s % 1).multiply(tube.scale);
     }
-    view.render();
+    view.render('sample',sampleId);
   }
-  return { preset, update, resetQuality:view.resetQuality, reset: view.reset, dispose() { texture.dispose(); view.dispose(); } };
+  return { preset, update, resetQuality:view.resetQuality, reset: view.reset, dispose() { texture.dispose(); axis.dispose(); view.dispose(); } };
 }
 
 export function createFlowView(container, read) {
@@ -377,16 +417,16 @@ export function createFlowView(container, read) {
       arrows.instanceMatrix.needsUpdate = true;
     }
   };
-  function configureArrows(count,bySpeed) {
+  function configureArrows(count,bySpeed,sampleId) {
     perLine=count;
     relative=bySpeed;
     tracks=snapshot?timelines(snapshot,relative):[];
-    view.render();
+    view.render(sampleId?'sample':'input',sampleId);
   }
   function frame(time) {
     if (last !== undefined) progress += (time-last)/1000;
     last = time;
-    view.render();
+    view.render('lines',null,time);
     animation = requestAnimationFrame(frame);
   }
   function setPlaying(next) {
@@ -421,7 +461,7 @@ export function createFlowView(container, read) {
     }
     lines.visible = Boolean(data) && !painted;
     report();
-    configureArrows(perLine,relative);
+    configureArrows(perLine,relative,data&&[data.jobId,data.planEpoch,data.steps].join('/'));
     setPlaying(playing);
   }
   function paint(value) {

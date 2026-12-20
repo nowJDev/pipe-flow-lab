@@ -61,3 +61,52 @@ test('새 액체 작업을 준비할 때는 이전 수지나 급수 판정을 �
   const s=assess({channel:'liquid',jobId:3,initializing:true,totals:{residual:0}});
   assert.deepEqual(s.axes.map(a=>[a.title,a.status]),[['장치 준비','running']]);
 });
+
+test('배관 원본 범위, 전송 오차 및 한 각도의 경계 손상을 독립 검출한다',async()=>{
+  const {createFullField,createField,metrics,inspectPipe}=await import('../src/simulation/pipe/solver.js');
+  const {makeGrid}=await import('../src/simulation/pipe/geometry.js');
+  const grid=makeGrid('straight');
+  for(const [base,peak] of [[-9999.99,9999.99],[-.02,-.01],[9999.98,9999.99]]){
+    const config={...metrics.temperature,base,peak};
+    const source={u:.01,v:.25};
+    const field=createFullField(grid,config);
+    field.source(source.u,source.v);
+    field.step(4);
+    const sent=Float32Array.from(field.values);
+    const read=()=>inspectPipe(grid,field,config,source,sent);
+    const result=()=>assess({channel:'pipe',source,ready:true,checks:read()});
+    const record=result();
+    assert.equal(value(record,'point').value,peak);
+    for(const id of ['range','left','right','transfer'])assert.equal(value(record,id).status,'pass');
+    sent[11]=Math.fround(peak);
+    assert.equal(value(result(),'transfer').status,'fail');
+    field.values[11]=peak;
+    assert.equal(value(result(),'left').status,'fail');
+    assert.equal(value(result(),'right').status,'pass');
+    assert.equal(value(result(),'range').status,'pass');
+    field.values[11]=NaN;
+    assert.equal(read().finite,false);
+    assert.equal(value(result(),'range').status,'error');
+    const local=createField(grid,config);
+    local.source(source.u,source.v);
+    assert.equal(inspectPipe(grid,local,config,source).left,null);
+  }
+});
+
+import {comparison,evidenceRecord} from '../src/guide/record.js';
+test('수치 조건의 키 순서와 표시 변경은 무시하고 누락·다른 단위·기록 혼용을 거부한다',()=>{
+  const x={channel:'liquid',jobId:1,conditions:{mm:5,unit:'mL',fill:0,device:'CPU'},lineRevision:1};
+  const a=evidenceRecord(x,[{id:'water',value:0},{id:'missing',value:NaN,status:'pass'}]);
+  const b=evidenceRecord({...x,conditions:{unit:'mL',fill:0,device:'GPU',mm:5},lineRevision:2},[]);
+  assert.equal(comparison(a,b,'device'),true);
+  assert.equal(comparison(a,b),false);
+  assert.equal(comparison(a,{...b,origin:'recorded'},'device'),false);
+  assert.equal(comparison(a,{...b,conditions:{...b.conditions,unit:'L'}},'device'),false);
+  assert.equal(comparison(a,evidenceRecord({channel:'liquid'},[])),false);
+  assert.equal(a.axes[0].value,0);
+  assert.equal(a.axes[1].value,null);
+  assert.equal(a.axes[1].status,'unknown');
+  assert.equal(JSON.parse(JSON.stringify(a)).axes[1].reason,'비유한 값');
+  assert.equal(assess({...flow,origin:'recorded'}),null);
+  assert.equal(assess({...flow,generation:1},{generation:2}),null);
+});

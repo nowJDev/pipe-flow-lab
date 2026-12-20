@@ -164,7 +164,7 @@ export function createView(host,actions){
   let shellMode='glass',transparency=85,outline=true;
   function style(group){appearance(group,shellMode,transparency,outline,clip);}
   const clip=new T.Plane(new T.Vector3(0,0,-1),0);
-  function render(){
+  function render(cause,requestedAt){
     if(!active) return;
     axes.visible=!!sample&&!sample.multi&&actions.rotate()&&!!sample.cups[selected];
     if(axes.visible){
@@ -176,6 +176,7 @@ export function createView(host,actions){
     else renderer.render(scene,camera);
     scene.userData.selected=selected;
     actions.camera?.(camera,scale,mode,scene);
+    if(cause==='camera')actions.frame?.(requestedAt,performance.now());
   }
   function reset(){
     if(inTank){
@@ -189,6 +190,7 @@ export function createView(host,actions){
   }
   let fresh=true;
   function resize(){
+    actions.resize?.();
     const w=host.clientWidth,h=host.clientHeight;
     if(!w||!h)return;
     renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));

@@ -33,8 +33,8 @@ function measure(a,b,mask){
     const area=x.areaD2;
     all.areaD2+=area;
     part.areaD2+=area;
+    if(x.d&&y.d&&y.d<x.d)return skip('기존 벽 소유 해상도 감소');
     if(!x.valid||!y.valid||mask&&!mask.has(id))continue;
-    if(y.d<x.d)return skip('기존 벽 소유 해상도 감소');
     const key=x.d+'→'+y.d;
     transitions[key]=(transitions[key]??0)+area;
     const group=y.d===x.d?unchanged:refined;
@@ -62,32 +62,12 @@ export function wallPair(coarse,fine){
 
 // 동일한 표본의 네 벽면 결과가 모두 유효한 부분만 두 정책의 MAE 분모에 포함한다.
 export function policyIntersection(reference,trial) {
-  const remaining=new Map(reference.map(p=>[p.id,p]));
-  if(remaining.size!==reference.length||trial.length!==remaining.size)return skip('표본 집합 불일치');
-  const parts=new Map();
-  let total=0,area=0,a=0,b=0;
-  for(const p of trial){
-    const q=remaining.get(p.id);
-    if(!q||q.side!==p.side||q.partId!==p.partId||q.areaD2!==p.areaD2||!(p.areaD2>0&&Number.isFinite(p.areaD2)))
-      return skip('표본 구성 불일치');
-    remaining.delete(p.id);
-    if(!parts.has(p.partId))parts.set(p.partId,{area:0,total:0});
-    const part=parts.get(p.partId);
-    total+=p.areaD2;
-    part.total+=p.areaD2;
-    if(!Number.isFinite(q.deltaCp)||!Number.isFinite(p.deltaCp))continue;
-    area+=p.areaD2;
-    part.area+=p.areaD2;
-    a+=p.areaD2*Math.abs(q.deltaCp);
-    b+=p.areaD2*Math.abs(p.deltaCp);
-  }
-  const coverage=total?area/total:0;
-  if(coverage<.95||[...parts.values()].some(p=>p.area/p.total<.9))return {...skip('교집합 면적 부족'),coverage};
-  return {status:'diagnostic',coverage,baseline:a/area,candidate:b/area};
+  const r=policyMask({A:reference,B:trial});
+  return r.mae?{...r,baseline:r.mae.A,candidate:r.mae.B}:r;
 }
 
 // 각 반복은 [64,128,256] 또는 [128,256,512]이며 같은 비교 키와 노출 표본을 쓴다.
-export function wallSeries(trials){
+export function wallSeries(trials,commonIds){
   const runs=trials.map(rows=>rows.map(prepare));
   const comparisons=runs.map(rows=>rows.slice(1).map((r,i)=>measure(rows[i],r)));
   const incomplete=(reason,common)=>({...skip(reason),comparisons,common,trend:'incomparable'});
@@ -95,7 +75,7 @@ export function wallSeries(trials){
   const invalid=comparisons.flat().find(s=>s.status==='incomparable');
   if(invalid)return incomplete(invalid.reason);
   const base=runs[0][0];
-  const mask=new Set(base.index.keys());
+  const mask=new Set(commonIds??base.index.keys());
   for(const rows of runs){
     if(rows[0].d!==base.d||rows[0].timeD!==base.timeD||rows[0].conditionKey!==base.conditionKey)
       return incomplete('반복 조건 불일치');
@@ -114,4 +94,66 @@ export function wallSeries(trials){
     Math.min(...after)>Math.max(...before)?'increasing':'overlap';
   const status=comparisons.every(r=>r[1].status==='pass')?'pass':'fail';
   return {comparisons,common,status,trend,before,after};
+}
+
+
+// 화면에서 보관한 2~4개 정책에 같은 유효 면적을 적용한다.
+export function policyMask(sets){
+  const ids=Object.keys(sets),base=sets.A;
+  if(!base?.length||ids.length<2)return skip('기준과 후보 표본 필요');
+  const indices=ids.map(k=>new Map(sets[k].map(p=>[p.id,p])));
+  if(indices.some((m,i)=>m.size!==base.length||m.size!==sets[ids[i]].length))return skip('표본 수 또는 중복 ID 오류');
+  const byPart=Object.create(null),sum=ids.map(()=>0);
+  let area=0,total=0,count=0;
+  for(const {id,side,partId,areaD2:w} of base){
+    const rows=indices.map(m=>m.get(id));
+    if(id==null||!partId||side==null||!Number.isFinite(w)||w<=0||
+        rows.some(p=>!p||p.side!==side||p.partId!==partId||p.areaD2!==w))return skip('표본 구성 불일치');
+    const part=byPart[partId]??={area:0,total:0};
+    total+=w;
+    part.total+=w;
+    if(!rows.every(p=>Number.isFinite(p.deltaCp)))continue;
+    area+=w;
+    part.area+=w;
+    count++;
+    rows.forEach((p,i)=>sum[i]+=w*Math.abs(p.deltaCp));
+  }
+  const coverage=area/total;
+  for(const p of Object.values(byPart))p.coverage=p.area/p.total;
+  const result={coverage,byPart,count,area,total};
+  if(!Number.isFinite(coverage)||coverage<.95||Object.values(byPart).some(p=>p.coverage<.9))
+    return {...skip('교집합 면적 부족'),...result};
+  return {status:'diagnostic',...result,mae:Object.fromEntries(ids.map((k,i)=>[k,sum[i]/area]))};
+}
+
+// 세 격자와 세 반복을 통틀어 모든 정책에서 유효한 표본만 남긴다.
+export function policyMatrix(sets){
+  const ids=['A','B','C','D'];
+  const base=sets.A?.[0]?.[0];
+  if(!base?.samples?.length)return skip('기준 표본 누락');
+  const mask=new Set(base.samples.map(p=>p.id));
+  for(const id of ids){
+    const runs=sets[id],twin=sets['AC'.includes(id)?'A':'B'];
+    if(runs?.length!==3||runs.some(rows=>rows.length!==3))return skip(id+' 세 격자 × 세 반복 필요');
+    for(const rows of runs)for(const [i,r] of rows.entries()){
+      if(!r.planId||r.planId!==twin[0][i].planId)return skip('동일 배치 재실행 필요 · '+id);
+      if(r.conditionKey!==base.conditionKey||r.timeD!==base.timeD||r.d!==[64,128,256][i])
+        return skip('정책 조건 또는 시각 불일치');
+      const row=prepare(r);
+      if(!row||row.index.size!==base.samples.length)return skip(id+' 미수렴 또는 표본 중복·누락');
+      for(const p of base.samples){
+        const q=row.index.get(p.id);
+        if(!q||q.partId!==p.partId||q.side!==p.side||q.areaD2!==p.areaD2)return skip('정책 표본 구성 불일치');
+        if(!q.valid)mask.delete(p.id);
+      }
+    }
+  }
+  const policies={};
+  for(const id of ids){
+    const study=policies[id]=wallSeries(sets[id],mask);
+    if(study.status==='incomparable')return {...skip(id+' · '+study.reason),policies};
+    study.qualified=study.status==='pass'&&study.comparisons.every(pair=>pair[1].loadStatus==='pass')&&
+      study.common.strict.every(pair=>pair[1].status==='pass');
+  }
+  return {status:'diagnostic',policies,coverage:policies.A.common.coverage,count:mask.size};
 }

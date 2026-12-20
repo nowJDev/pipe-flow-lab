@@ -13,3 +13,10 @@ test('빈 마지막 그룹, 직전 인자 지우기와 삼각형 예산',()=>{
  meshScan([],4,args);assert.equal(args[0],0);
  assert.equal(meshBudget({maxBufferSize:500,maxStorageBufferBindingSize:500},64,100000),false);
 });
+
+test('세 해상도별 스캔 그룹, 그리기 메모리와 하드웨어 상한',()=>{
+  const limits={maxBufferSize:1e7,maxStorageBufferBindingSize:1e7,maxComputeWorkgroupsPerDimension:4096,maxComputeInvocationsPerWorkgroup:256};
+  for(const n of [32,64,96])assert.ok(meshBudget(limits,n,100000));
+  assert.equal(meshBudget({...limits,maxComputeWorkgroupsPerDimension:1024},96,100000),false);
+  assert.equal(meshBudget(limits,65,100000),false);
+});

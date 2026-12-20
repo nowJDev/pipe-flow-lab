@@ -36,3 +36,29 @@ test('세 반복 평균과 실제 완화 시간, 키 순서, 단일 추정과 �
   rows[3].conditions.levels[0].tau+=.1;
   assert.equal(v.series(rows).Cd[1].fine,null);
 });
+
+import {readFileSync} from 'node:fs';
+test('원통의 두 격자 계열과 저속 대조를 기록에서 독립 재판정한다',()=>{
+  const raw=JSON.parse(readFileSync(new URL('../docs/flow-detail/windows-36-55.json',import.meta.url)));
+  for(const r of raw) r.status='pass';
+  const replay=v.replayDfg(raw,dfg);
+  assert.deepEqual(replay.precision.rows.map(r=>r.status),['fail','pass','pass','pass']);
+  assert.deepEqual(replay.target.rows.map(r=>r.status),['fail','pass','pass']);
+  assert.equal(replay.target.finestStatus,'pass');
+  assert.equal(replay.target.suiteStatus,'fail');
+  assert.equal(replay.precision.gridSeries.Cd.length,2);
+  assert.equal(replay.slow.rows[0].d,40);
+  assert.equal(replay.slow.rows[0].applied.uLat,.01);
+  const dup=[...raw,raw[0]];
+  assert.equal(v.replayDfg(dup,dfg).slow.suiteStatus,'incomparable');
+  raw[0].applied.probeRule='both';
+  assert.equal(v.replayDfg(raw,dfg).slow.suiteStatus,'incomparable');
+});
+test('원통 실험은 조건 하나씩만 변경하고 같은 10개 관측창에서 비교한다',()=>{
+  const plan=v.dfgExperiments();
+  assert.equal(plan.length,6);
+  for(const {axis,solver} of plan.slice(1)){
+    assert.deepEqual(Object.keys(solver).filter(k=>solver[k]!==plan[0].solver[k]),[axis]);
+    assert.equal(v.dfgRequest({schemaVersion:'4.0',profile:'precision',stopT:160,solver},'webgpu').stopT,160);
+  }
+});

@@ -46,6 +46,11 @@ export function stepMicros(s,wall=0,budget=Infinity,factor=1){
   if(!(factor>0&&factor<=1&&dt*factor>=1e-6))throw RangeError('안정 시간 간격이 1 µs 미만입니다.');
   if(!(budget>=0))throw RangeError('시간 예산을 확인하세요.');
   // 249 µs를 초로 바꿨다가 그대로 내림하면 248이 될 수 있다.
-  const span=Math.min(dt,budget)*factor,nearest=Math.round(span*1e6);
-  return nearest/1e6<=span?nearest:nearest-1;
+  const floorUs=span=>{
+    const nearest=Math.round(span*1e6);
+    return nearest/1e6<=span?nearest:nearest-1;
+  };
+  // GPU selectDt와 같이 마지막 두 구간을 나눠 위치 차분의 속도 증폭을 피한다.
+  const cap=floorUs(dt*factor),left=floorUs(budget*factor);
+  return left>cap&&left<2*cap?Math.floor(left/2):Math.min(cap,left);
 }

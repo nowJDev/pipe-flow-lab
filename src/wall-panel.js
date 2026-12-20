@@ -1,5 +1,5 @@
 // 상세 벽면 연구 조건과 부품별 격자 차이 지도를 관리한다.
-import { policyIntersection } from './simulation/flow/wall-series.js';
+import { policyMask } from './simulation/flow/wall-series.js';
 const $=id=>document.getElementById(id);
 export function wallPanel(view,run) {
   const mode=$('wall-map-mode'),part=$('wall-part'),note=$('wall-note');
@@ -11,14 +11,31 @@ export function wallPanel(view,run) {
     const {refinement,expand,...fixed}=study;
     const key=JSON.stringify([d.geometryKey,d.appliedConditions,d.applied.population,fixed,
       s.fromD,s.toD,s.sampleVersion,s.steps]);
-    if(refinement==='geometry'&&!expand){
-      reference={key,pairs:s.pairs.map(({id,partId,side,areaD2,deltaCp})=>({id,partId,side,areaD2,deltaCp}))};
-      note.textContent='기준 표본 보관 · 동일 조건에서 정련 또는 반경 확장 후 교집합을 비교합니다.';
-    }else if(reference?.key===key){
-      const r=d.policyIntersection=policyIntersection(reference.pairs,s.pairs);
-      note.textContent=r.reason??('교집합 '+(100*r.coverage).toFixed(1)+'% · 기준 MAE '+r.baseline.toFixed(5)+
-        ' → 후보 '+r.candidate.toFixed(5));
-    }else note.textContent='같은 조건의 기준 표본이 없습니다. 전체 표본 저장을 켜고 정련과 반경 확장을 끈 채 먼저 계산하세요.';
+    const id=refinement==='geometry'?(expand?'C':'A'):refinement==='protected'?(expand?'D':'B'):'기타';
+    if(s.status==='incomparable'){
+      note.textContent='정책 비교 불가 · '+(s.reason??'유효 면적 부족');
+      return;
+    }
+    const layout=d.rows.map(r=>r.planId).join('|');
+    if(id==='A')reference={key,sets:{},plans:{}};
+    if(reference?.key!==key){
+      note.textContent='같은 조건의 기준 표본이 없습니다. 전체 표본 저장을 켜고 정련과 반경 확장을 끈 채 먼저 계산하세요.';
+      return;
+    }
+    const {sets,plans}=reference;
+    sets[id]=s.pairs.map(({id,partId,side,areaD2,deltaCp})=>({id,partId,side,areaD2,deltaCp}));
+    plans[id]=layout;
+    if(id==='A'){
+      note.textContent='기준 A 표본 보관 · 같은 조건에서 B 보호, C 반경 확장, D 두 설정을 비교합니다.';
+      return;
+    }
+    if(id!=='기타'){delete sets['기타'];delete plans['기타'];}
+    const batch=id==='기타'?{A:sets.A,기타:sets['기타']}:sets;
+    const mismatch=id!=='기타'&&((plans.C&&plans.C!==plans.A)||(plans.B&&plans.D&&plans.B!==plans.D));
+    const result=mismatch?{status:'incomparable',reason:'정책별 배치 불일치 · 같은 배치로 재실행하세요.'}:policyMask(batch);
+    d.policyIntersection={...result,plans:{...plans},baseline:result.mae?.A,candidate:result.mae?.[id]};
+    note.textContent=result.reason??('교집합 '+(100*result.coverage).toFixed(1)+'% · MAE '+
+      Object.entries(result.mae).map(([policy,v])=>policy+' '+v.toFixed(5)).join(' · ')+' · 단일 실행');
   }
   function paint(){
     const choice=snapshot?.delta?mode.value:'cp',id=part.value;
@@ -36,6 +53,7 @@ export function wallPanel(view,run) {
     const plan=snapshot.diagnostics.pressureRefinement;
     $('wall-detail').textContent=p?[s.status==='incomparable'?'진단 전용 · 비교 불가':'','공통 면적 '+(100*p.coverage).toFixed(1)+'%',
       'MAE '+metric(p.mae),'편향 '+metric(p.bias),'P95 '+metric(p.p95),
+      !id&&snapshot.diagnostics.displayOnlyParts?.length?'표시 전용 · '+snapshot.diagnostics.displayOnlyParts.join(', '):'',
       id&&p.wallD?'벽 '+p.wallD+'셀':'',
       id&&p.links!=null?'교점 '+p.links+' · 중간점 '+p.midpoints+'개':'',
       id&&p.expanded?'반경 확장 '+p.expanded+'개':'',

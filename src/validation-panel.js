@@ -104,6 +104,9 @@ export function validationPanel(run,stop,observe) {
     if(r.suiteStatus&&r.rows?.length)return showDfg(r);
     if(r.geometryStatus) {
       note('형상 '+labels[r.geometryStatus]+' · 물리 판정 '+labels[r.physicalStatus]+' · '+(r.reason??''));
+      note('수치 검증 '+labels[r.numericalStatus??'incomparable']+
+        ' · 실험 대조 '+labels[r.physicalStatus]+' · 현재 적용 범위는 기준 형상과 탐침 좌표입니다.');
+      note('일반 모델의 압력·하중을 이 실험의 성능값으로 사용할 수 없습니다.');
       if(r.source)note('기준 자료 '+(r.source.url??r.source));
     }
     if(!r.metrics?.length) return;
@@ -156,7 +159,7 @@ export function validationPanel(run,stop,observe) {
     const other=r.rows.filter(a=>a.alternative);
     if(other.length)note('같은 10구간 재판정 · '+other.map(a=>a.d+'셀 '+(a.alternative.profile==='target'?'최종':'정밀')+
       ' '+labels[a.alternative.status]+' '+a.alternative.reasons.join(' · ')).join(' / '));
-    if(opts?.schemaVersion==='3.0')table(['셀/D','τ','짝 이완율','홀 이완율','GPU 버퍼 (MiB)','실행 (s)'],
+    if(['3.0','4.0'].includes(opts?.schemaVersion))table(['셀/D','τ','짝 이완율','홀 이완율','GPU 버퍼 (MiB)','실행 (s)'],
       r.rows.map(a=>[a.d,value(a.relaxation?.tau),value(a.relaxation?.shear),value(a.relaxation?.odd),
         value(a.allocatedBytes/2**20),value(a.ms/1000)]));
     const balances=r.rows.filter(a=>a.massBalance);

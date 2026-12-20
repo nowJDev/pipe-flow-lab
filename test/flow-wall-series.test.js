@@ -79,3 +79,37 @@ test('정책 간 비교는 양쪽 쌍의 유효 표본 교집합에 같은 면�
  b[0].partId='body';
  assert.equal(series.policyIntersection(a,b).status,'incomparable');
 });
+
+test('네 정책은 지정한 배치, 시각과 공통 유효 면적을 고정해 압력과 하중을 각각 검사한다',()=>{
+  const set=Object.fromEntries(['A','B','C','D'].map(id=>[id,create().map(rows=>rows.map((r,i)=>({
+    ...r,planEpoch:i,planId:'AC'.includes(id)?'original'+i:'protected'+i,
+    samples:r.samples.map(p=>({...p,valid:!(id==='D'&&p.id===2)}))
+  })))]));
+  set.B[0][2].samples.reverse();
+  const r=series.policyMatrix(set);
+  assert.equal(r.status,'diagnostic');
+  assert.equal(r.coverage,1/1.01);
+  assert.equal(r.policies.A.trend,'decreasing');
+  assert.equal(r.policies.A.common.strict[0][0].status,'fail');
+  assert.equal(r.policies.C.qualified,true);
+  set.C[2][2].Cd=1.1;
+  assert.equal(series.policyMatrix(set).policies.C.qualified,false);
+  set.D[2][2].planId='changed';
+  assert.match(series.policyMatrix(set).reason,/배치/);
+  set.D[2][2].planId='protected2';
+  set.A[2][2].samples[1].partId='fin';
+  assert.equal(series.policyMatrix(set).status,'incomparable');
+});
+test('결측이 한 부품에 집중되면 전체 면적이 충분해도 네 정책을 비교할 수 없다',()=>{
+  const p=Array.from({length:100},(_,id)=>({partId:id<5?'fin':'main',areaD2:1,side:1,id,deltaCp:0}));
+  const q=structuredClone(p);
+  q[1].deltaCp=null;
+  assert.equal(series.policyMask({A:p,B:p,C:p,D:q}).status,'incomparable');
+  q[1].deltaCp=.012;
+  const r=series.policyMask({A:p,B:p,C:p,D:q});
+  assert.equal(r.mae.A,0);
+  assert.equal(r.mae.D,.012/100);
+  assert.equal(r.count,100);
+  assert.equal(r.byPart.fin.coverage,1);
+  assert.equal(series.policyMask({A:p,B:p,C:p,D:q.slice(1)}).status,'incomparable');
+});

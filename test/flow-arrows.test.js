@@ -46,3 +46,14 @@ test('점 수 상한에서 잘린 경로의 마지막 점은 다음 구간을 �
   assert.equal(lineOffsets[1],640);
   assert.equal(lineSpeedRatio[639],0);
 });
+
+test('비교가 끝나면 수동 화살표 설정과 잠금 전 사용 가능 여부가 복원된다',async()=>{
+  const {freezeControls}=await import('../src/display-quality.js');
+  const density={value:'600',disabled:false},count={value:'6',disabled:true},relative={checked:false,disabled:false};
+  const restore=freezeControls([density,count,relative]);
+  assert.ok(density.disabled&&count.disabled&&relative.disabled);
+  density.value='auto';count.value='3';relative.checked=true;
+  restore();
+  assert.deepEqual([density.value,count.value,relative.checked],['600','6',false]);
+  assert.deepEqual([density.disabled,count.disabled,relative.disabled],[false,true,false]);
+});

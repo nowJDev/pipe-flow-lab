@@ -83,3 +83,11 @@ export function advance(s,dt){
     }
   }
 }
+
+// 첫 유출 시험은 벽의 각속도까지 갱신한다. 회전 시작은 1초다.
+export function tiltTrial(s,rate,dt){
+  const c=s.cups[0];
+  c.a=Math.max(0,s.time+dt-1)*rate*Math.PI/180;
+  c.omega=s.time>=1?rate*Math.PI/180:0;
+  c.spin=[0,0,-c.omega];s.targets[0].a=c.a;
+}

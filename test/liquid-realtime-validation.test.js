@@ -50,3 +50,22 @@ test('실측 3회 이상과 모의 5회 및 독립 안전 검사가 모두 필�
   assert.equal(qualifySeries(all,all.slice(1),a).pass,false);
   assert.equal(qualifySeries([...all.slice(1),{...b,safe:false}],all,a).pass,false);
 });
+
+test('모의 6초 전수 관통 검사는 빠진 스텝 및 중간 누수를 거부한다',()=>{
+  const a=approved(250000,100,{leaks:0,auditedSteps:250000});
+  const b=approved(6000000,8000,{leaks:0,auditedSteps:6000000});
+  const check=(x,y)=>validateSupply(trace([x,y],'audit6'));
+  assert.ok(check(a,b).pass);
+  assert.ok(!check({...a,leaks:1},b).pass);
+  assert.ok(!check({...a,auditedSteps:249999},b).pass);
+  assert.ok(!check(a,{...b,leaks:null}).pass);
+});
+
+import {seriesSummary} from '../scripts/liquid-browser-supply.mjs';
+test('장치 전환이나 중단이 섞인 반복에서는 대표값을 공개하지 않는다',()=>{
+  const ok={ml:300,safe:true};
+  const metric=rows=>seriesSummary(rows,2,x=>x.ml);
+  assert.equal(metric([ok]),null);
+  assert.equal(metric([ok,{ml:20,safe:false}]),null);
+  assert.equal(metric([ok,{ml:200,safe:true}]).median,250);
+});

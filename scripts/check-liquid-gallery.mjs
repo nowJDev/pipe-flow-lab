@@ -1,4 +1,9 @@
 // 배포본에서 28종 용기와 두 입자 간격의 전환·주입·기울임·배수 동작을 검사한다.
+import {pathToFileURL} from 'node:url';
+import {experiment,cpuAdvance,control} from '../src/simulation/liquid/engine.js';
+import {model} from '../src/simulation/liquid/geometry/compile.js';
+import {measure,totals} from '../src/simulation/liquid/inventory.js';
+import {planSelection} from '../src/simulation/liquid/gallery.js';
 import assert from 'node:assert/strict';
 import {homes} from '../src/simulation/liquid/controls.js';
 import {spacingPlan} from '../src/simulation/liquid/gallery.js';
@@ -133,4 +138,53 @@ export async function checkGallery(page){
     assert.ok(end.totals[to]>0,'용기 '+to+' 내부 전달량');
   }
   console.log('자동 전환 수락·취소 17건 및 자동 간격 28종 급수·기울기·초기화, 비커 왕복 확인');
+}
+
+// 브라우저의 정적 784쌍 검사와 독립적으로 동일한 자동 따르기를 CPU에서 실제 적분한다.
+export function transferMatrix({mm=5,fill=10,limit=0,offset=0,simulate=transferTrial}={}){
+  if(![4,5].includes(mm)||!Number.isFinite(fill)||fill<=0||fill>400||
+     !Number.isInteger(limit)||limit<0||!Number.isInteger(offset)||offset<0)throw RangeError('검사 범위 오류');
+  const rows=[],counts={unavailable:0,rejected:0,untested:0,failed:0,passed:0};
+  const keys=Object.keys(allNames),mode=mm===5?'realtime':'precision';
+  let done=0;
+  for(const a of keys)for(const b of keys){
+    const cups=homes([a,b]),id=rows.length;
+    const row={id,a,b};
+    const spacing=spacingPlan(cups,mm);
+    row.qualitative=spacing.cells<8;
+    const closed=cups.some(c=>c.shape&&!model(c.type).ports.some(p=>p.to==='outside'));
+    if(closed||a==='funnel')Object.assign(row,{status:'unavailable',reason:closed?'닫힌 용기':'초기 충전 불가'});
+    else if(!spacing.ok)Object.assign(row,{status:'rejected',reason:spacing.reason});
+    else{
+      const plan=planSelection({mode,fill,device:'cpu'},cups);
+      if(plan.kind!=='apply')Object.assign(row,{status:'rejected',reason:plan.reason});
+      else if(id<offset||done>=limit)row.status='untested';
+      else{
+        done++;
+        try{
+          const data=simulate({cups,capacity:plan.capacity,d:mm/1000,fill,model:'pbf',mode});
+          Object.assign(row,data,{status:data.passed?'passed':'failed'});
+        }catch(error){Object.assign(row,{status:'failed',reason:error.message});}
+      }
+    }
+    counts[row.status]++;rows.push(row);
+  }
+  assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),784);
+  return {mm,fill,offset,limit,counts,rows};
+}
+function transferTrial(spec){
+  const s=experiment(spec),home=structuredClone(s.cups[0]);
+  control(s,{seq:1,action:'transfer',id:0});
+  while(s.action&&s.time<9){
+    cpuAdvance(s);measure(s);
+  }
+  const t=totals(s);
+  const returned=['x','y','z','a','rx','ry'].every(k=>Math.abs((s.cups[0][k]||0)-(home[k]||0))<1e-7);
+  const passed=returned&&!s.action&&!s.obstacle&&t.transfer>0&&t.b>0&&!t.leaks&&!t.residual;
+  return {passed,returned,time:s.time,steps:s.step,receivedMl:t.b,transferMl:t.transfer,
+    remainingMl:t.a,airMl:t.air,trayMl:t.tray,leaks:t.leaks,residual:t.residual,reason:s.block||null};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const [mm=5,limit=0,offset=0,fill=10]=process.argv.slice(2).map(Number);
+  console.log(JSON.stringify(transferMatrix({mm,limit,offset,fill})));
 }

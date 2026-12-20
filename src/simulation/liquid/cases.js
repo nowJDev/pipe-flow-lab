@@ -3,7 +3,8 @@ import {vessel,capacity} from './vessels.js';
 import {experiment,cpuStep,prepare} from './engine.js';
 import {measure} from './inventory.js';
 import {emit} from './emitter.js';
-import {theory,observation} from './validation.js';
+import {tiltTrial} from './motion.js';
+import {spillAngle,keepCrossing,observation} from './validation.js';
 
 export function basic(){
   const result=[];
@@ -26,30 +27,46 @@ export function basic(){
   result.push(['3초 자유 급수',(s.n*s.unit).toFixed(3)+' mL',s.pour&&Math.abs(s.n*s.unit-150)<s.unit]);
   return result;
 }
-export function* runCase(type,rate,model='pbf'){
+export function* runCase(type,rate,model='pbf',{d=.005,smooth=.18,iterations=4}={}){
   const c=vessel(type,0,.1);
-  const s=experiment({cups:[c],fill:150,d:.005,capacity:2000,model});
-  const expected=theory(c,s.unit*s.n);
+  const s=experiment({cups:[c],fill:150,d,capacity:Math.ceil(.00015/d**3)+1,model,smooth,iterations});
+  const expected=spillAngle(c,s.unit*s.n);
+  const pending=new Map();
+  let balance=0;
   let until=rate?1+70/rate:10,elapsed=0,height=0,speed=0;
   const start=performance.now();
   while(s.time<until){
-    const dt=prepare(s);
-    if(rate){
-      c.omega=s.time>=1?rate*Math.PI/180:0;
-      c.a+=c.omega*dt;s.targets[0].a=c.a;
-    }
+    const from=s.time,before=c.a;
+    const dt=prepare(s,1,from<1?1-from:Infinity);
+    if(rate)tiltTrial(s,rate,dt);
     cpuStep(s,dt);measure(s);
+    balance=Math.max(balance,Math.abs(s.initial-s.inv.counts.reduce((x,y)=>x+y,0)));
     if(!rate&&s.time>=8){
       const obs=observation(s);
       height+=obs.height*dt;speed+=obs.speed*dt;elapsed+=dt;
     }
-    if(rate&&s.inv.first&&s.time-s.inv.first.time>.1){
-      const first=s.inv.first;
-      if(s.inv.place[first.id-1]!==1){
-        const angle=first.angle*180/Math.PI;
-        return [type+' 첫 유출',angle.toFixed(2)+'° / 이론 '+expected.toFixed(2)+'°',Math.abs(angle-expected)<=5&&!s.inv.leaks];
+    if(rate){
+      const ca=Math.cos(c.a),sa=Math.sin(c.a),cb=Math.cos(before),sb=Math.sin(before);
+      let first=null;
+      for(let i=0;i<s.n;i++){
+        const next=(s.x[i]-c.x)*sa+(s.y[i]-c.y)*ca-c.H;
+        if(next<0&&!pending.has(s.id[i]))continue;
+        const prev=(s.oldX[i]-c.x)*sb+(s.oldY[i]-c.y)*cb-c.H;
+        if(prev<0&&next>=0){
+          const f=-prev/(next-prev);
+          const oldX=(s.oldX[i]-c.x)*cb-(s.oldY[i]-c.y)*sb;
+          const newX=(s.x[i]-c.x)*ca-(s.y[i]-c.y)*sa;
+          if(Math.hypot(oldX+f*(newX-oldX),s.oldZ[i]+f*(s.z[i]-s.oldZ[i])-c.z)>c.R)continue;
+        }
+        const hit=keepCrossing(pending,s.id[i],from,s.time,before,c.a,prev,next);
+        if(hit&&(!first||hit.time<first.time))first=hit;
       }
-      s.inv.first=null;
+      if(first){
+        const angle=first.angle*180/Math.PI;
+        return [type+' 첫 유출',angle.toFixed(2)+'° / 이론 '+expected.toFixed(2)+'° · 수지 '+balance+' · 누수 '+s.inv.leaks,
+          Math.abs(angle-expected)<=5&&!s.inv.leaks&&!balance,
+          {angle,expected,rate,d,iterations,smooth,balance,leaks:s.inv.leaks,time:first.time,id:first.id}];
+      }
     }
     if(s.step%12===0)yield type+' '+s.time.toFixed(2)+' / '+until+' s';
   }

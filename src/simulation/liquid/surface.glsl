@@ -48,7 +48,9 @@ void main(){
     vec2 grad=vec2(slope(vec2(pixel.x,0.),z),slope(vec2(0.,pixel.y),z));
     vec3 n=normalize(vec3(grad*factor/(2.*z),1.));
     vec2 q=coord-n.xy*.016;
-    if(min(q.x,q.y)>0.&&max(q.x,q.y)<1.&&zAt(depthMap,q)>z)col=texture2D(backdrop,q).rgb;
+    bool inside=min(q.x,q.y)>0.&&max(q.x,q.y)<1.;
+    float behind=inside?zAt(depthMap,q):0.;
+    col=behind>z&&behind<farClip-.1?texture2D(backdrop,q).rgb:mix(vec3(.025,.12,.21),vec3(.8,.95,1.),.5-.5*n.y);
     float t=data.y;
     vec3 trans=exp(-vec3(3.,1.,.5)*t);
     float fresnel=.02037+.97963*pow(1.-n.z,5.);

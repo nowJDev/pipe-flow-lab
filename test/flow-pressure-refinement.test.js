@@ -82,3 +82,19 @@ test('예산 초과 시 필수 벽 영역을 보존하고 선택 타일만 두 �
   assert.equal(reduceOptionalTiles(mandatory,e),null);
   assert.equal(all.selected,32);
 });
+
+import * as tiles from '../src/simulation/flow/tile-study.js';
+test('예비·정식 세대가 달라도 실제 타일이 같으면 같은 배치로 판정한다',()=>{
+  const layout=[{D:16,size:320},{D:32,size:1600,planEpoch:1,tiles:[{coord:[0,0,0]},{coord:[8,0,0]}]}];
+  const id=tiles.wallPlanId(layout);
+  layout[1].planEpoch++;
+  layout[1].tiles.reverse();
+  assert.equal(tiles.wallPlanId(layout),id);
+  layout[1].tiles[0].coord[0]=16;
+  assert.notEqual(tiles.wallPlanId(layout),id);
+});
+test('창문·등화와 팬 블레이드는 해석 부품에 포함된 외피와 구분한다',()=>{
+  assert.ok(tiles.displayOnlyParts('car').includes('등화'));
+  assert.ok(tiles.displayOnlyParts('plane').includes('팬 블레이드'));
+  assert.deepEqual(tiles.displayOnlyParts('sphere'),[]);
+});

@@ -34,3 +34,37 @@ test('탭 복귀와 긴 정지 구간 전후의 간격을 합치지 않는다',(
   monitor.frame(8000);
   assert.deepEqual(windows,[20]);
 });
+
+test('15 Hz 계산 대기는 표시 품질을 내리지 않고 연속 그리기만 측정한다',()=>{
+  const windows=[],monitor=observeFrames(p95=>windows.push({p95}));
+  const frame=(cause,t,options={})=>monitor.frame({cause,requestedAt:t-3,presentedAt:t,active:true,locked:false,...options});
+  for(let i=0;i<180;i++)frame('sample',1000*i/15,{sampleId:i});
+  assert.deepEqual(windows,[]);
+  for(let i=0;i<=118;i++){
+    frame('lines',12000+i*34);
+    if(i%2===0)frame('sample',12001+i*34,{sampleId:i+180});
+  }
+  assert.deepEqual(windows,series(34,34));
+  assert.equal(nextLevel(windows,2).level,1);
+  monitor.reset();windows.length=0;
+  for(let i=0;i<=400;i++)frame('camera',20000+i*25);
+  assert.equal(nextLevel(windows,1).level,2);
+  windows.length=0;
+  for(const options of [{locked:true},{active:false},{presentedAt:NaN},{requestedAt:Infinity}]){
+    for(let i=0;i<=200;i++)frame('camera',32000+i*25,options);
+  }
+  assert.deepEqual(windows,[]);
+});
+
+test('같은 계산 표본을 다시 그려도 새 표본 간격에는 한 번만 반영한다',()=>{
+  const samples=[],windows=[];
+  const monitor=observeFrames(p95=>windows.push(p95),{onSamples:p95=>samples.push(p95)});
+  for(let i=0;i<=40;i++){
+    for(const delay of [0,25]){
+      const t=i*50+delay;
+      monitor.frame({cause:'sample',requestedAt:t,presentedAt:t+10,active:true,sampleId:i});
+    }
+  }
+  assert.deepEqual(samples,[50]);
+  assert.deepEqual(windows,[]);
+});

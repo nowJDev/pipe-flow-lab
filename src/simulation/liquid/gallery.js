@@ -1,7 +1,7 @@
 // 용기 검색과 해상도 판정, 키보드 탐색 및 미리보기를 관리한다.
 import {allNames} from './vessels.js';
 import {model} from './geometry/compile.js';
-import {levels,resolveMode,remainingMl} from './backend.js';
+import {levels,resolveMode,supplyBudget} from './backend.js';
 import {particles} from './particles.js';
 import {fill} from './emitter.js';
 import {$} from './controls.js';
@@ -58,7 +58,7 @@ export function planSelection(applied,pair,limits){
     const backend=plan.gpu?device:'cpu';
     const kind=auto||index===0?'apply':'offer';
     return {kind,requested,effective,limitingCup:reason?'A':limitingCup,capacity:plan.capacity,backend,initial,
-      remainingMl:remainingMl(plan,initial),reason:[reason,width.reason,!plan.gpu&&plan.reason].filter(Boolean).join(' · ')};
+      ...supplyBudget(plan,initial,6*(applied.rate??50)),reason:[reason,width.reason,!plan.gpu&&plan.reason].filter(Boolean).join(' · ')};
   }
   return reject(reason||'통로 폭을 만족하는 입자 간격이 없습니다.',reason?'A':limitingCup);
 }
@@ -174,7 +174,9 @@ export function comparison(spec,pause){
   $('compare').onclick=()=>{
     stop();pause(true);
     $('results').replaceChildren();$('progress').textContent='비교 준비 중';
-    const w=task=new Worker(new URL('./compare.worker.js',import.meta.url),{type:'module'});
+    let w;
+    try{w=task=new Worker(new URL('./compare.worker.js',import.meta.url),{type:'module'});}
+    catch(e){pause(false);stop('비교 실패 · '+e.message);return;}
     $('cancel').disabled=false;
     w.onmessage=({data})=>{
       if(w!==task)return;
@@ -192,7 +194,8 @@ export function comparison(spec,pause){
       else $('progress').textContent='독립 계산 중 · '+data.progress+'%';
     };
     w.onerror=e=>{if(task===w)stop('비교 실패 · '+e.message);};
-    w.postMessage({solver:['rest','supply'].includes($('basis').value)?$('basis').value:null,spec:spec(),boot:$('basis').value==='boot',fraction:$('basis').value==='fraction'});
+    try{w.postMessage({solver:['rest','supply'].includes($('basis').value)?$('basis').value:null,spec:spec(),boot:$('basis').value==='boot',fraction:$('basis').value==='fraction'});}
+    catch(e){stop('비교 실패 · '+e.message);}
   };
   $('cancel').onclick=()=>stop('비교 중단');
   return ()=>{stop();$('results').replaceChildren();};

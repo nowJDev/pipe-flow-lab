@@ -2,17 +2,23 @@
 import {displayStats} from '../src/simulation/liquid/validation.js';
 import {validateSupply,qualifySeries} from '../src/simulation/liquid/qualification.js';
 
-function instrument(){
+export function instrument(first=false){
+  if(first){
+    window.plan={kind:'real',first:true};
+    document.addEventListener('click',e=>{
+      if(e.target.closest('#l-pour')&&window.trace)window.trace.clickAtMs??=performance.timeOrigin+performance.now();
+    },true);
+  }
   const stamp=()=>performance.timeOrigin+performance.now();
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden&&window.trace)window.trace.invalid='탭 숨김';
   });
   window.Worker=class extends window.Worker{
     postMessage(m,...rest){
-      if(window.plan&&m.type==='init'&&m.spec?.device==='resident'){
-        const {kind,profile,adaptive}=window.plan;
+      if(window.plan&&m.type==='init'&&m.spec?.device===(window.plan.first?'auto':window.plan.device??'resident')){
+        const {kind,profile,adaptive,first,device}=window.plan;
         window.plan=null;
-        m={...m,spec:{...m.spec,validation:kind,profile,adaptive,seed:17}};
+        m={...m,spec:{...m.spec,validation:kind,...(first?{}:{profile,adaptive,seed:17})}};
         const {mode,mm,capacity,fill,height,rate,nozzle}=m.spec;
         const trace=this.trace=window.trace={mode,mm,capacity,fill,height,rate,nozzle,jobId:m.jobId,kind,
           approvals:[],frames:[],samples:[]};
@@ -20,7 +26,7 @@ function instrument(){
           if(trace!==window.trace||s.jobId!==trace.jobId)return;
           const receivedAtMs=stamp();
           switch(s.type){
-            case 'ready':trace.backend=s.backend;break;
+            case 'ready':trace.backend=s.backend;trace.record=s.record;break;
             case 'startSupply':trace.start=s;break;
             case 'approved':
               if(trace.start)trace.approvals.push({...s,receivedAtMs});
@@ -46,7 +52,7 @@ function instrument(){
   };
 }
 
-export async function prepareSupply(page,mode){
+export async function prepareSupply(page,mode,device='resident'){
   await page.evaluate(instrument);
   await page.locator('#l-options summary').click();
   await page.selectOption('#l-mode',mode);
@@ -56,11 +62,25 @@ export async function prepareSupply(page,mode){
       if(window.trace)window.trace.invalid='측정 중 표시 품질 변경';
     });
   });
-  await page.selectOption('#l-device','resident');
+  await page.selectOption('#l-device',device);
   await page.fill('#l-fill','0');
 }
-export async function collectSupply(page,kind,profile=false,adaptive=true){
-  await page.evaluate(plan=>{window.trace=null;window.plan=plan;},{kind,profile,adaptive});
+export async function checkFirst(page){
+  await page.waitForFunction(()=>window.trace?.reason!=null);
+  await page.click('#l-pour');
+  await page.waitForTimeout(6300);
+  const trace=await page.evaluate(()=>window.trace);
+  if(trace.mode!=='realtime'||trace.fill!==0||trace.rate!==50||trace.mm!==5||!trace.clickAtMs)
+    throw Error('최초 설정 또는 급수 클릭 누락');
+  const click=validateSupply({...trace,start:{...trace.start,appliedAtMs:trace.clickAtMs}});
+  const applied=validateSupply(trace);
+  const shown=trace.frames.find(f=>f.step>=trace.approvals.find(a=>a.created>0)?.step);
+  console.log(JSON.stringify({backend:trace.backend,reason:trace.reason,click,applied,
+    firstDisplayMs:shown?shown.completedAtMs-trace.clickAtMs:null}));
+  return click.pass&&applied.pass;
+}
+export async function collectSupply(page,kind,profile=false,adaptive=true,device){
+  await page.evaluate(plan=>{window.trace=null;window.plan=plan;},{kind,profile,adaptive,device});
   await page.click('#l-apply');
   await page.waitForFunction(()=>window.trace?.invalid||window.trace?.reason!=null);
   if(!await page.evaluate(()=>!!trace.invalid)){
@@ -96,17 +116,19 @@ export function printProfile(trace){
   console.log(JSON.stringify(stats));
 }
 
-function summary(values,high=true){
+export function seriesSummary(rows,runs,metric,high=true){
+  if(rows.length!==runs||rows.some(r=>!r.safe))return null;
+  const values=rows.map(metric);
   if(!values.length||values.some(v=>!Number.isFinite(v)))return null;
   values.sort((a,b)=>a-b);
   const n=values.length;
   return {median:(values[(n-1)>>1]+values[n>>1])/2,worst:values[high?0:n-1]};
 }
 
-export async function checkSupply(page,{mode,runs,kind}){
-  await prepareSupply(page,mode);
+export async function checkSupply(page,{mode,runs,kind,device}){
+  await prepareSupply(page,mode,device);
   async function run(k,index,adaptive=true){
-    const trace=await collectSupply(page,k,false,adaptive);
+    const trace=await collectSupply(page,k,false,adaptive,device);
     const {mm,backend,reason,samples,fill,height,rate,nozzle}=trace;
     if(trace.mode!==mode||fill!==0||height!==.17||rate!==50||nozzle!==-.08)trace.invalid='실험 조건 불일치';
     if(!backend?.startsWith('WebGPU'))trace.invalid=reason||'WebGPU 미지원';
@@ -115,6 +137,7 @@ export async function checkSupply(page,{mode,runs,kind}){
     console.log(JSON.stringify({mode,mm,backend,reason,index,adaptive,kind:k,...row,lastSampleA:sample?.a,lastSampleStep:sample?.step}));
     return row;
   }
+  if(kind==='audit6')return run('audit6',1);
   const real=[],sim=[];
   for(const k of ['real','sim']){
     if(kind&&kind!==k)continue;
@@ -133,9 +156,10 @@ export async function checkSupply(page,{mode,runs,kind}){
       levelError<=(mode==='realtime'?.0025:.002)&&peakIncrease<=.005;
     audit={pass,levelError,peakIncrease};
   }
-  const results={mode,realMl:summary(real.map(r=>r.ml)),progress:summary(real.map(r=>r.progress)),
-    fps:summary(real.map(r=>r.display?.fps)),p95:summary(real.map(r=>r.display?.p95),false),
-    simMs:summary(sim.map(r=>r.elapsedMs),false),audit,...qualifySeries(real,sim,audit)};
+  const results={mode,device,realCount:real.length,simCount:sim.length,
+    realMl:seriesSummary(real,runs,r=>r.ml),progress:seriesSummary(real,runs,r=>r.progress),
+    fps:seriesSummary(real,runs,r=>r.display?.fps),p95:seriesSummary(real,runs,r=>r.display?.p95,false),
+    simMs:seriesSummary(sim,runs,r=>r.elapsedMs,false),audit,...qualifySeries(real,sim,audit)};
   console.log('급수·표시·단기 관통 및 수치 대조',JSON.stringify(results));
   return results;
 }

@@ -130,3 +130,29 @@ test('전체 확산 범위와 사용자 지정 상한·하한을 적용한다', 
   assert.equal(sample(grid, f.values, 0.5, 0.25), 150);
   assert.ok(sample(grid, f.values, 0.35, 0.25) > -10);
 });
+
+test('전체 확산의 가까운 소스와 양 끝은 독립 표본이며 둘레는 주기적이다',()=>{
+  for(const shape of ['straight','elbow','coil']){
+    const grid=makeGrid(shape);
+    for(const config of Object.values(metrics)){
+      const field=createFullField(grid,config);
+      const at=(u,v)=>sample(grid,field.values,u,v);
+      for(const u of [.01,.99,0,1,.5,.5/grid.ns-1e-8,.5/grid.ns,.5/grid.ns+1e-8]){
+        for(const v of [0,.25,359.99/360]){
+          field.source(u,v);
+          for(const dt of [0,2,2]){
+            field.step(dt);
+            for(const end of [0,1])if(end!==u){
+              for(let j=0;j<grid.nphi;j++)assert.equal(at(end,(j+.5)/grid.nphi),config.base);
+            }
+            assert.ok(Math.abs(at(u,v)-config.peak)<1e-10);
+            assert.ok(Math.abs(at(u,1e-12)-at(u,1-1e-12))<1e-7);
+          }
+          assert.equal(field.axis.length,grid.ns+2+Number(u>0&&u<1&&u!==.5/grid.ns));
+          assert.ok(field.axis.includes(u));
+          if(u>0&&u<.5/grid.ns)assert.ok(at(u/2,v)<config.peak);
+        }
+      }
+    }
+  }
+});

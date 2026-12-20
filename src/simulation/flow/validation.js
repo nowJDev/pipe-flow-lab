@@ -187,3 +187,34 @@ export function series(rows) {
   }
   return result;
 }
+
+
+// 한 변수씩 교체해 기존 격자·시각과 관측 조건을 고정한다.
+export function dfgExperiments(){
+  const fixed={lattice:'d2q9',collision:'trt',lambda:3/16,storage:'mixed',accumulation:'kahan',
+    wallRule:'bfl',inletRule:'legacy',probeRule:'linear',uLat:.02,population:'shifted',forceMode:'centered'};
+  return [{axis:null,solver:fixed},...Object.entries({wallRule:'quadratic',probeRule:'both',
+    inletRule:'face',accumulation:'plain',uLat:.01}).map(([axis,value])=>({axis,solver:{...fixed,[axis]:value}}))];
+}
+
+// 36~55단계의 시간창은 고정된 Re 20 원통 사례다. 기록된 평균과 통과 표시는 사용하지 않는다.
+export function replayDfg(raw,reference){
+  const base=dfgExperiments()[0].solver;
+  function group(profile,uLat,gridList){
+    const expected={...base,uLat,profile,backend:'webgpu',schemaVersion:'4.0',stopT:160};
+    const rows=gridList.map(d=>{
+      const samples=raw.filter(r=>r.d===d&&r.applied?.profile===profile&&r.applied.uLat===uLat);
+      const reject=reason=>({d,applied:expected,status:'incomparable',reason});
+      if(samples.length!==3||![1,2,3].every(n=>samples.some(r=>r.trial===n))||
+          samples.some(r=>canonical(r.applied)!==canonical(expected)||r.sampling?.windows!==10))
+        return reject('반복 번호 또는 관측 조건 불일치');
+      const trials=samples.map(r=>regradeDfg(r,reference,profile));
+      if(trials.some(t=>t.status==='incomparable'))return reject('측정 시각 또는 관측창 불일치');
+      return {...trials[0],trials,status:trials.every(t=>t.status==='pass')?'pass':'fail',
+        reasons:[...new Set(trials.flatMap(t=>t.reasons))]};
+    });
+    return {profile,uLat,rows,gridSeries:series(rows),...aggregate(rows,gridList)};
+  }
+  return {precision:group('precision',.02,[20,40,80,160]),target:group('target',.02,[40,80,160]),
+    slow:group('target',.01,[40])};
+}

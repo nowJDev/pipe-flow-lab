@@ -20,3 +20,10 @@ export function contactAngle(points){
   const r=Math.sqrt((sum-2*center*sy)/n+center*center);
   return n>=4&&Math.abs(center)<r?Math.acos(-center/r)*180/Math.PI:null;
 }
+
+// 50 ms마다 읽은 최근 5회가 2° 이내에서 정착해야 한다.
+export function stableContact(values){
+  const window=values.slice(-5);
+  if(window.length<5||!window.every(Number.isFinite)||Math.max(...window)-Math.min(...window)>2)return null;
+  return window.sort((a,b)=>a-b)[2];
+}

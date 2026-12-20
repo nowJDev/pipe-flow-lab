@@ -2,6 +2,8 @@
 
 [후속 순서](README.md) · [현재 재현 명령](../improvements/results.md#재현-방법) · [기존 WASM 설계](../liquid/29-wasm.md)
 
+[실행 결과](results.md)에서 구현한 검사, 실제 실행 환경과 미확인 실기기를 구분한다.
+
 ## P11. 저사양 PC와 공개 배포의 실행 경로
 
 ### 관측과 지원 범위

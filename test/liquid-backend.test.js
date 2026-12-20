@@ -20,3 +20,11 @@ test('자동 품질은 지연과 모의 시간 기준을 함께 만족해야 한
  const scores=[{mm:5,p95:25,ratio:1},{mm:4,p95:32,ratio:.91},{mm:2.5,p95:35,ratio:.92}];
  assert.equal(automatic(scores),4);scores[1].ratio=.89;assert.equal(automatic(scores),5);
 });
+
+import {probeDecision} from '../src/simulation/liquid/gpu/probe.js';
+test('묶음 장치 선택은 수지·급수·재고·실행 속도를 각각 검사한다',()=>{
+ const r={cpu:2000,cost:900,births:1,p95:33.3,ratio:.9,delta:1,valid:true};
+ for(const delta of [0,1,2,572])assert.equal(probeDecision({...r,delta}).ok,delta<=1);
+ for(const change of [{p95:33.4},{cost:2000},{births:0},{ratio:.89},{valid:false},{delta:NaN}])
+   assert.equal(probeDecision({...r,...change}).ok,false);
+});

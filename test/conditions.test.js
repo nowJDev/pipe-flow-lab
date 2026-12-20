@@ -20,3 +20,16 @@ test('입력 오류, 범위 양끝, 국소 격자 특이점',()=>{
   for(const re of [19.99,24.96,30.01]) assert.throws(()=>resolveConditions(at(re),[16,32,64]),{code:'unsupported'});
   assert.throws(()=>resolveConditions({...air,lengthM:4.5,speedMs:100/3.6}),{code:'unsupported'});
 });
+
+import * as conditions from '../src/simulation/flow/conditions.js';
+test('별도 난류 경로는 SI 물성과 벽 조건을 요구하며 기존 저속 예제와 섞지 않는다',()=>{
+  const input={lengthM:1,speedMs:2,densityKgM3:1.2,muPaS:.000018,areaM2:1,
+    turbulenceIntensity:.01,turbulenceLengthM:.1,groundMs:0,wheelRadS:0,yawDeg:0,
+    transition:'fully-turbulent',wall:'resolved'};
+  const c=conditions.researchConditions(input);
+  assert.equal(c.dynamicPressurePa,2.4);
+  assert.equal(c.reD,2.4/.000018);
+  assert.throws(()=>resolveConditions({...input,mode:'research'}));
+  for(const edit of [{transition:null},{turbulenceLengthM:0},{wheelRadS:1},{groundMs:2},{wall:'unknown'},{speedMs:Infinity}])
+    assert.throws(()=>conditions.researchConditions({...input,...edit}));
+});

@@ -21,3 +21,21 @@ test('벽 위 구면 윤곽의 접촉각을 입력값 없이 복원한다',()=>{
   assert.ok(Math.abs(contactAngle(points)-a)<.001);
  }
 });
+
+import {stableContact} from '../src/simulation/liquid/wetting.js';
+test('윤곽이 없거나 각도가 계속 바뀌면 정착한 접촉각을 보고하지 않는다',()=>{
+  assert.equal(stableContact([89,null,91,90,90]),null);
+  assert.equal(stableContact([50,55,60,65,70]),null);
+  assert.equal(stableContact([88,88]),null);
+  assert.equal(stableContact([90,90,89,91,90]),90);
+});
+
+test('후보 선장력의 벽 없는 대칭 응력은 내부 쌍의 합력을 보존한다',()=>{
+ const s=particles(200,.00125);
+ Object.assign(s,{sigma:.072,theta:60,lineStress:true});
+ for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++)for(let k=-2;k<=2;k++)
+  if(i*i+j*j+k*k<=6)add(s,i*s.d,j*s.d,k*s.d);
+ const p=pairs(s);density(s,p);capillary(s,p,.0001);
+ assert.ok(s.cap.max>0);
+ for(const x of [s.u,s.v,s.w])assert.ok(Math.abs(x.reduce((sum,v)=>sum+v,0))<1e-6);
+});

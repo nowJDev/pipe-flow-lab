@@ -3,6 +3,20 @@ import {experiment,prepare,cpuStep,cpuAdvance} from '../engine.js';
 import {measure} from '../inventory.js';
 
 export const eligible=r=>r.delta<=1&&r.cost>0&&r.cost<r.cpu&&r.p95<=33.3&&r.ratio>=.9;
+export function probeDecision(r){
+  const reason=!r?.valid?'수지 또는 시간 불일치':!(r.births>0)?'급수 미확인':
+    !(r.delta>=0&&r.delta<=1)?'분류 재고 불일치':
+    !(Number.isFinite(r.cpu+r.cost+r.ratio+r.p95)&&r.cost>0&&r.cost<r.cpu)?'계산 비용':
+    !(r.p95>=0&&r.p95<=33.3)?'묶음 지연':r.ratio<.9?'모의 시간 지연':'';
+  return {ok:!reason,reason};
+}
+function checkpoint(s){
+  const {step,n,initial,created,drained,remainder,maxSpeed}=s;
+  const counts=[...s.inv.counts];
+  return {step,n,timeUs:Math.round(s.time*1e6),created,counts,remainder,maxSpeed,
+    requested:s.requestedMl||0,unsent:s.unsent||0,
+    balanced:initial+created===n+drained&&counts.reduce((x,y)=>x+y,0)===n};
+}
 const rank=(a,p)=>a.slice().sort((x,y)=>x-y)[Math.ceil(a.length*p)-1];
 
 // 동일한 모의 시간과 급수 명령으로 양쪽 경로의 실제 처리량을 잰다.
@@ -55,12 +69,17 @@ async function probeBatches(s,gpu,seed,full,batch){
   const load=probeSeed(seed),trial=experiment(structuredClone(load));
   Object.assign(s,experiment(load));
   gpu.upload();
+  const checks=[],diagnostic=!!seed.probeTrace;
+  const replay=diagnostic?experiment(structuredClone(load)):null;
+  let stopped=null,first=null;
+  if(diagnostic)await gpu.readState();
+  checks.push({phase:'upload',cpu:checkpoint(trial),gpu:checkpoint(s)});
   let valid=true,delta=0,steps=0;
   const cpu=[],cost=[],frames=[];
   for(let i=0;i<=(full?5:3);i++){
     s.pour=trial.pour=i>0;
     const start=performance.now(),before=s.step;
-    const {dt}=await batch(16000);
+    const {dt,journal}=await batch(16000);
     gpu.draw();await gpu.complete();
     const ms=performance.now()-start;
     const t=performance.now();
@@ -73,11 +92,42 @@ async function probeBatches(s,gpu,seed,full,batch){
     const cpuMs=performance.now()-t;
     delta=Math.max(delta,...trial.inv.counts.map((v,k)=>Math.abs(v-s.inv.counts[k])));
     valid&&=s.created===trial.created&&s.n===trial.n&&!trial.inv.leaks&&!s.block&&!trial.block;
+    const left=checkpoint(trial),right=checkpoint(s);
+    valid&&=left.balanced&&right.balanced&&left.timeUs===right.timeUs;
+    const row={phase:i?'supply':'warmup',batch:i,cpu:left,gpu:right};
+    if(diagnostic){
+      replay.pour=i>0;
+      for(const item of journal){
+        if(stopped)break;
+        try{
+          const span=cpuAdvance(replay,item.dt);
+          if(Math.abs(span-item.dt)>1e-9)stopped={step:replay.step,allowed:span,requested:item.dt};
+          measure(replay);
+        }catch(e){stopped={step:replay.step,reason:e.message};}
+      }
+      row.replay=stopped??checkpoint(replay);
+    }
+    if(!first&&(!valid||delta>1)){
+      first=row;
+      if(diagnostic){
+        await gpu.readState();
+        const transitions={};
+        for(let j=0;j<Math.min(s.n,trial.n);j++){
+          const a=trial.inv.place[j],b=s.inv.place[j];
+          if(a===b)continue;
+          const key=a+'→'+b;
+          transitions[key]=(transitions[key]||0)+1;
+          row.example??={id:s.id[j],cpu:[trial.x[j],trial.y[j],trial.z[j]],gpu:[s.x[j],s.y[j],s.z[j]]};
+        }
+        row.transitions=transitions;
+      }
+    }
+    checks.push(row);
     if(i){steps+=s.step-before;cpu.push(cpuMs/dt);cost.push(ms/dt);frames.push(ms);}
   }
   const median=rank(cost,.5);
   return {cpu:rank(cpu,.5),cost:median,ratio:1000/Math.max(.001,median),valid,births:s.created,delta,
-    mode:seed.mode,capacity:s.capacity,fill:load.fill,p95:rank(frames,.95),frames:steps,date:Date.now()};
+    checks,first,selectedFill:seed.fill,mode:seed.mode,capacity:s.capacity,fill:load.fill,p95:rank(frames,.95),frames:steps,date:Date.now()};
 }
 export function probe(s,gpu,seed,full,batch){
   if(gpu.runBatch&&batch)return probeBatches(s,gpu,seed,full,batch);
