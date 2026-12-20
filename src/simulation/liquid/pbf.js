@@ -46,6 +46,10 @@ export function stepPBF(s,dt,project,layer){
     }
     if(!parallel){
       density(s,list);
+      if(pass===0&&s.recordCompression){
+        s.preCompression=0;
+        for(let i=0;i<n;i++)s.preCompression=Math.max(s.preCompression,rho[i]-1);
+      }
       if(adaptive?assess(s,pass,shift):pass===s.iterations)break;
       let max=0;
       for(let i=0;i<n;i++){

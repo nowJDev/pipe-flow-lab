@@ -60,6 +60,15 @@ export async function runner(spec){
     }
   }
   const state=experiment({...spec,...plan,...(spec.model==='pockets'?{capacity:180000,d:mm*.001}:config?{d:config.d,capacity:config.capacity}:quality(mm)),...(spec.model==='neck'?{capacity:mm<5?80000:10000}:{})});
+  if(spec.model==='dfsph'&&spec.device==='resident'){
+    try{
+      const {eligible,createResidentDF}=await import('./gpu/dfsph-resident.js');
+      const reason=eligible(state);
+      if(!reason)gpu=await createResidentDF();
+      if(gpu){state.backend='WebGPU';state.reason='상주 DFSPH · 정지 원통 · 1스텝별 승인';}
+      else state.reason='CPU DFSPH · '+(reason||'WebGPU 미지원');
+    }catch(e){state.reason='CPU DFSPH · '+e.message;}
+  }
   if(spec.model==='dfsph'&&spec.device==='webgpu'){
     if(!special&&spec.cups.length===2&&!spec.sigma&&mm>=4){
       try{
@@ -87,5 +96,5 @@ export async function runner(spec){
     }
     cpuStep(s,dt);
   }
-  return {state,advance,record};
+  return {state,advance,record,dispose:()=>gpu?.dispose()};
 }

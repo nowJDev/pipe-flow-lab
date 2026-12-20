@@ -1,11 +1,14 @@
 // 깊이와 누적 두께를 분리해 수면을 합성하고 입자 진단 모드로 전환한다.
 import * as T from 'three';
 import post from './surface.glsl?raw';
-import {resolution,ellipsoid,freeJet,principalJet} from './optics.js';
+import {resolution,ellipsoid,freeJet,principalJet,jetSections,waveHeight} from './optics.js';
+import {local} from './vessels.js';
 
 const vs=`
 uniform float radius, factor;
 attribute vec3 dye;
+attribute float ripple;
+varying float amplitude;
 attribute float replaced;
 uniform int pass;
 attribute vec4 shape;
@@ -14,13 +17,14 @@ varying float z;
 varying vec3 tint;
 void main(){
   vec4 p=modelViewMatrix*vec4(position,1.);
-  z=-p.z;tint=dye;
+  z=-p.z;tint=dye;amplitude=ripple;
   gl_Position=(pass==2&&replaced>.5)?vec4(2.,2.,1.,1.):projectionMatrix*p;
   axis=vec4(mat3(viewMatrix)*shape.xyz,shape.w);
   gl_PointSize=radius*abs(axis.w)*factor/max(z,.001);
 }`;
 const fs=`
 varying vec4 axis;
+varying float amplitude;
 uniform float nearClip,farClip,radius,transmission,sceneScale;
 uniform vec2 projectionScale;
 uniform sampler2D glassDepth;
@@ -42,7 +46,7 @@ void main(){
   float center=z+radius*B/A;
   float f=max(nearClip,center-span);
   gl_FragDepth=(farClip-nearClip*farClip/f)/(farClip-nearClip);
-  if(pass==2){gl_FragColor=vec4(tint.r,0.,0.,1.);return;}
+  if(pass==2){gl_FragColor=vec4(tint.rgb,.5+.5*amplitude);return;}
   if(pass==1){
     float wall=nearClip*farClip/(farClip-texture2D(depthMap,gl_FragCoord.xy*pixel).x*(farClip-nearClip));
     float ray=length(vec3((gl_FragCoord.xy*pixel*2.-1.)*projectionScale,1.));
@@ -84,19 +88,21 @@ export function createSurface(renderer,fail){
     model=new T.Mesh(g,meshDepth);particles.add(model);
     skip=new Set(data.indices);
   }
-  function update(s,mode,principal){
+  function update(s,mode,principal,events=[]){
     if(!geo.attributes.position||geo.attributes.position.count<s.n){
       geo.dispose();
       for(const k of ['position','dye'])geo.setAttribute(k,new T.BufferAttribute(new Float32Array(s.buffer.byteLength/(s.layout===2?16:8)),3));
       geo.setAttribute('replaced',new T.BufferAttribute(new Float32Array(geo.attributes.position.count),1));
+      geo.setAttribute('ripple',new T.BufferAttribute(new Float32Array(geo.attributes.position.count),1));
       geo.setAttribute('shape',new T.BufferAttribute(new Float32Array(4*geo.attributes.position.count),4));
     }
     const ids=new Uint32Array(s.buffer),raw=new Float32Array(s.buffer),grid=mode==='grid',cells=new Map(),d=2*s.d;
     const {position,dye,shape}=geo.attributes;
-    const [tap,outlet,lip]=freeJet(s);
-    const jet=[];
-    if(principal&&s.layout===2&&mode==='surface'&&!s.multi)for(let k=0;k<s.n*12;k+=12)
-      if((ids[k+10]&3)===1&&raw[k+1]>lip)jet.push(k);
+    const ripple=geo.attributes.ripple;
+    ripple.array.fill(0,0,s.n);
+    ripple.needsUpdate=true;
+    const [tap,,lip]=freeJet(s);
+    const sections=mode==='surface'?jetSections(s):null;
     let count=0;
     for(let i=0;i<s.n;i++){
       geo.attributes.replaced.setX(count,skip?.has(i)?1:0);
@@ -114,27 +120,28 @@ export function createSurface(renderer,fail){
       if(s.layout===2&&mode==='surface'&&!s.multi){
         const type=ids[k+10]&3;
         let e=ellipsoid(type===1?[raw[k+6],raw[k+7],raw[k+8]]:[0,0,0],s.d);
-        if(principal&&type===1&&y>lip){
-          const offsets=[];
-          for(const j of jet){
-            if(k===j||ids[k+11]!==ids[j+11])continue;
-            const a=raw[j]-x,b=raw[j+1]-y,c=raw[j+2]-z;
-            if(a*a+b*b+c*c<=4*s.d*s.d)offsets.push([a,b,c]);
-          }
-          e=principalJet(offsets,s.d);
-        }
-        if(type===1&&y>lip&&Math.hypot(x-tap,z)<.012){
-          const falling=Math.max(0,Math.min(1,(outlet-y)/.05));
-          contraction=1-(.42+.48*falling)*Math.min(1,(y-lip)/(.015));
-        }
+        const section=sections.get(k);
+        if(section){
+          contraction=section.contraction;
+          e=principal?principalJet(section.offsets,s.d):ellipsoid([0,0,0],s.d);
+        }else if(type===1&&y>lip)e=ellipsoid([0,0,0],s.d);
         if(type===3)e.stretch=-1;
+        if(events.length&&type===2)for(const [cupId,c] of s.cups.entries()){
+          if(c.a||c.rx||c.ry||!['glass','tall'].includes(c.type))continue;
+          const p=local(c,x,y,z);
+          if(p[1]>=0&&p[1]<=c.H&&Math.hypot(p[0],p[2])<=c.R)
+            ripple.setX(count,waveHeight(events,cupId,ids[k+10]>>>2,p));
+        }
         shape.setXYZW(count,...e.axis,e.stretch);
       }else shape.setXYZW(count,0,1,0,1);
-      position.setXYZ(count,contraction===1?x:tap+(x-tap)*contraction,y,z*contraction);
+      position.setXYZ(count,contraction===1?x:tap+(x-tap)*contraction,y,z+((s.nozzleZ??0)-z)*(1-contraction));
       if(mode==='speed')color.setHSL(.6*(1-Math.min(1,raw[k+3]/2)),.89,.56);
       else if(mode==='density')color.setHSL(.33-Math.max(-.33,Math.min(.33,(raw[k+4]-1)*3.3)),.86,.55);
       else color.setHex(raw[k+5]?(s.gas?0xf5ffff:0xffb430):0x31bdfa);
-      dye.setXYZ(count++,mode==='surface'&&!s.multi?(ids[k+10]>>>2)/255:color.r,color.g,color.b);
+      if(mode==='surface'&&!s.multi){
+        const stream=ids[k+11];
+        dye.setXYZ(count++,(ids[k+10]>>>2)/255,(stream&255)/255,((stream>>>8)&255)/255);
+      }else dye.setXYZ(count++,color.r,color.g,color.b);
     }
     for(const {a,b,n} of cells.values()){
       shape.setXYZW(count,0,1,0,1);
@@ -152,7 +159,7 @@ export function createSurface(renderer,fail){
     const water=mode==='surface'&&!s.multi;
     if(water&&!halfFloat){fail('부동소수점 렌더 타깃 미지원 · 입자 표시');return;}
     const [W,H]=scene.userData.rounds===4?[w,h]:resolution(w,h);
-    update(s,mode,scene.userData.rounds===4);
+    update(s,mode,scene.userData.rounds===4,scene.userData.impacts);
     dots.scale.setScalar(scale);
     if(model){model.visible=water;model.scale.setScalar(scale);}
     uniforms.radius.value=scale*s.d*(water?.84:mode==='grid'?.94:.485);

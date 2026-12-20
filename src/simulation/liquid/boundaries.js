@@ -1,6 +1,6 @@
 // 열린 용기의 로컬 거리와 움직이는 벽 접촉을 계산한다.
 import {matrix,rotation,poseAt} from './pose.js';
-import {local,lip,radius} from './vessels.js';
+import {local,lip,radius,world} from './vessels.js';
 
 import {model} from './geometry/compile.js';
 import {contact,crosses,blocked,volumeField} from './geometry/distance.js';
@@ -75,8 +75,16 @@ function clipSegment(s,i){
 export function project(s,checkMotion=false){
   const {d,n,x,y,z}=s,r=s.clearance??d*.5;
   const field=s.volumeMap?(s.volumeField??={
-    maps:s.cups.map(c=>volumeField(d,(x,y,z)=>distance(c,x,y,z),['glass','tall'].includes(c.type))),
-    floor:volumeField(d,(_,y)=>y,false),
+    maps:s.cups.map(c=>{
+      const axial=['glass','tall'].includes(c.type);
+      return volumeField(d,(x,y,z)=>distance(c,x,y,z),axial,s.mapResolution,(x,y,z)=>{
+        if(c.shape)return model(c.type).region(x*1000,y*1000,z*1000)||'outside';
+        const t=Math.atan2(z,x),h=lip(c,t);
+        if(y<0||Math.hypot(x,z)>radius(c,y,t))return 'outside';
+        return y<h?'inside':y===h?'opening':'outside';
+      },axial?0:null);
+    }),
+    floor:volumeField(d,(_,y)=>y,false,s.mapResolution,null,0),
     b:new Float32Array(s.capacity),x:new Float32Array(s.capacity),y:new Float32Array(s.capacity),z:new Float32Array(s.capacity),
   }):null;
   const side=s.side??=new Uint8Array(s.capacity);
@@ -132,7 +140,13 @@ export function project(s,checkMotion=false){
         nx=(a*m[0]+b*m[4]+h*m[8])*inv;ny=(a*m[1]+b*m[5]+h*m[9])*inv;nz=(a*m[2]+b*m[6]+h*m[10])*inv;
       }
       const step=Math.max(0,r-f);
-      x[i]+=nx*step;y[i]+=ny*step;z[i]+=nz*step;
+      if(step>0&&(c.type==='glass'||c.type==='tall')&&Y>=0&&Y<r+e&&X*X+Z*Z<=c.R*c.R){
+        // 바닥과 내벽의 교차부는 두 제약을 동시에 투영한다. 한 법선만 쓰면 반대 면에 파묻힌다.
+        const scale=Math.min(1,(c.R-r)/(Math.hypot(X,Z)||1e-12));
+        [x[i],y[i],z[i]]=world(c,X*scale,Math.max(Y,r),Z*scale);
+      }else{
+        x[i]+=nx*step;y[i]+=ny*step;z[i]+=nz*step;
+      }
       if(y[i]<r)y[i]=r;
       if(field){
         const [b,u,v,w]=field.maps[k](...local(c,x[i],y[i],z[i]));
@@ -159,29 +173,77 @@ function hit(s,i,f,a,b,h,c){
   s.wallW[i]=c?.w||0;
 }
 
-// 승인 구간에서 입자 중심과 벽의 상대 이동 상한으로 재표본화한다.
-export function movingSweep(start,end,a,b,r,maxSteps=4096){
+// 선형 병진과 일정 각속도의 상대 속력 상한으로 구간을 좁힌다. 허용 관통 깊이는 m 단위다.
+export function sweepInterval({a,b,r,dt},{start,end,maxSteps=4096},tolerance=1e-6){
   const rel=a.map((v,k)=>v-[start.x,start.y,start.z][k]);
   const dest=b.map((v,k)=>v-[end.x,end.y,end.z][k]);
   const angle=rotation(start).angleTo(rotation(end));
-  const travel=Math.hypot(...dest.map((v,k)=>v-rel[k]))+angle*Math.max(Math.hypot(...rel),Math.hypot(...dest));
-  const n=Math.max(1,Math.ceil(travel/Math.min(.0005,r/2||.0005)));
-  if(!Number.isFinite(n)||n>maxSteps)return {status:'unresolved'};
-  let minimum=Infinity,previous;
-  for(let j=0;j<=n;j++){
-    const t=j/n,c=j===0?start:j===n?end:poseAt(start,end,t);
-    const point=local(c,...a.map((v,k)=>v+(b[k]-v)*t));
-    const clearance=distance(c,...point)-r;
-    minimum=Math.min(minimum,clearance);
-    if(clearance< -1e-6){
-      if(c.shape&&contact(c,...point).distance>r+.0005)return {status:'unresolved',minimum,t};
-      return {status:'penetration',minimum,t};
+  const span=Math.hypot(...dest.map((v,k)=>v-rel[k])),radius=Math.max(Math.hypot(...rel),Math.hypot(...dest));
+  const travel=span+angle*radius;
+  const axial=['glass','tall'].includes(start.type);
+  let minimum=Infinity,steps=0;
+  const result=(status,t=null,normal=null,method='conservative')=>
+    ({status,t,toi:t==null?null:t*dt,normal,clearance:minimum,minimum,method});
+  if(!(dt>0&&r>=0&&tolerance>0&&Number.isFinite(travel+dt+r+tolerance)&&start.type===end.type))
+    return result('unresolved');
+  const at=t=>{
+    const c=t===0?start:t===1?end:poseAt(start,end,t);
+    const p=local(c,...a.map((v,k)=>v+t*(b[k]-v)));
+    const gap=distance(c,...p)-r;
+    minimum=Math.min(minimum,gap);
+    return {c,p,gap};
+  };
+  // 원통 내부는 볼록하다. 회전한 상대 경로의 현 오차는 max|x''|/8로 감싼다.
+  const margin=(angle*angle*radius+2*angle*span)/8;
+  const inside=({p,c})=>Math.min(p[1],c.R-Math.hypot(p[0],p[2]))>=r+margin-tolerance;
+  if(axial&&!start.rimRadius&&!end.rimRadius&&inside(at(0))&&inside(at(1)))return result('clear',null,null,'convex');
+  const step=Math.min(.0005,r/2||.0005);
+  let t=0,previous=0,uncertain=false,previousGap;
+  while(steps++<maxSteps){
+    const {gap}=at(t);
+    if(!Number.isFinite(gap))return result('unresolved');
+    if(gap < -tolerance){
+      // 투과를 관측한 뒤 최초 영점의 위치와 세계 좌표 법선을 복원한다.
+      let lo=previous,hi=t;
+      for(let i=0;i<30&&hi-lo>1e-10;i++){
+        const mid=(lo+hi)/2;
+        if(at(mid).gap<=0)hi=mid;else lo=mid;
+      }
+      const {p,c}=at(hi),m=matrix(c);
+      const g=p.map((x,i)=>{
+        const l=p.slice(),h=p.slice();
+        l[i]=x-1e-7;h[i]=x+1e-7;
+        return distance(c,...h)-distance(c,...l);
+      });
+      const length=Math.hypot(...g);
+      if(!length)return result('unresolved');
+      const normal=g.map((_,i)=>(m[i]*g[0]+m[i+4]*g[1]+m[i+8]*g[2])/length);
+      return result('penetration',hi,normal,axial?'conservative':'analytic');
     }
-    if(c.shape&&previous&&clearance+r<=travel/n&&crosses(c,previous,point))
-      return {status:'penetration',minimum,t};
-    previous=point;
+    if(axial&&previousGap!=null&&previousGap+gap+2*tolerance<(t-previous)*travel-1e-12)uncertain=true;
+    if(t>=1||!travel)return result(!uncertain&&(axial||!travel)?'clear':'unresolved',null,null,axial?'conservative':'sampled');
+    previous=t;previousGap=gap;
+    // 복합 암시식은 거리 하한이 증명되지 않았다. 관통만 검출하고 통과는 보류한다.
+    t=Math.min(1,t+(axial?Math.max(tolerance,2*(gap+tolerance)*.49):step)/travel);
   }
-  return {status:minimum+1e-6>=travel/(2*n)?'clear':'unresolved',minimum};
+  return result('unresolved');
+}
+export function movingSweep(start,end,a,b,r,maxSteps=4096){
+  return sweepInterval({a,b,r,dt:1},{start,end,maxSteps});
+}
+// 입술을 돌아가는 선분은 양 끝이 모두 합법이어도 둥근 입자 반경만큼 벽을 파고들 수 있다.
+export function rimConflict(before,s){
+  const r=s.clearance??s.d/2;
+  for(const [k,c] of s.cups.entries()){
+    if(c.type!=='glass'&&c.type!=='tall')continue;
+    for(let i=0;i<s.n;i++){
+      const b=[s.x[i],s.y[i],s.z[i]],p=local(c,...b);
+      if(Math.abs(p[1]-c.H)>2*s.d||Math.abs(Math.hypot(p[0],p[2])-c.R)>2*s.d)continue;
+      const a=[s.oldX[i],s.oldY[i],s.oldZ[i]];
+      if(movingSweep(before[k],c,a,b,r).status!=='clear')return true;
+    }
+  }
+  return false;
 }
 export function sweepAudit(){
   const stats={target:0,checked:0,unresolved:0,penetrations:0};

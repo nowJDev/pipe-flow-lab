@@ -42,6 +42,26 @@ export function restore(log,jobId,control,step){
 }
 // 한 스텝의 예측·짝수 회 보정·속도·마무리는 홀수 번 버퍼를 바꾼다.
 export const acceptedIndex=(initial,count)=>initial^(count&1);
+export function readSlots(buffers){
+  const free=new Set(buffers);
+  return {take(){
+    if(!free.size)return null;
+    const buffer=free.values().next().value;
+    free.delete(buffer);
+    let state='submitted';
+    function release(){
+      if(state!=='mapped')throw Error('읽기 슬롯 순서 오류');
+      buffer.unmap?.();state='released';free.add(buffer);
+    }
+    return {buffer,release,map(){
+      if(state!=='submitted')throw Error('읽기 중복');
+      state='mapped';
+    },cancel(){
+      if(state==='released')return;
+      state='mapped';release();
+    }};
+  }};
+}
 export function frameQueue(){
   const slots=[false,false];
   let next,closed=false;

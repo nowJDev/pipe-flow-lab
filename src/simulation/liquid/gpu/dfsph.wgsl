@@ -2,8 +2,8 @@
 struct Row { wall:vec4f, normal:vec4f, coeff:vec4f }
 struct Info { n:u32, limit:u32, ratio:f32, tolerance:f32 }
 struct Stats { count:f32, mean:f32, peak:f32, valid:f32, stop:f32 }
-@group(0) @binding(0) var<storage,read> rows:array<Row>;
-@group(0) @binding(1) var<storage,read> edges:array<vec4f>;
+@group(0) @binding(0) var<storage,read_write> rows:array<Row>;
+@group(0) @binding(1) var<storage,read_write> edges:array<vec4f>;
 @group(0) @binding(2) var<storage,read_write> vel:array<vec4f>;
 @group(0) @binding(3) var<storage,read_write> rates:array<vec2f>;
 @group(0) @binding(4) var<storage,read_write> stats:Stats;

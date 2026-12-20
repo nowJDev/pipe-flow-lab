@@ -1,5 +1,6 @@
 // 용기 조작과 실험 적용, 화면 아래 계측 패널을 생성한다.
-import { allNames, vessel, minHeight } from './vessels.js';
+import {openings} from './ports.js';
+import { allNames, vessel, minHeight, world } from './vessels.js';
 
 export const $=id=>document.getElementById('l-'+id);
 export function homes(types){
@@ -15,6 +16,13 @@ export const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 export function target(c) {
   const a=clamp(c.a,-Math.PI,Math.PI);
   return {...c,a,x:clamp(c.x,-.18,.18),y:clamp(c.y,minHeight(c,a),.32),z:clamp(c.z,-.1,.1)};
+}
+export function inletFor(c){
+  const port=openings(c).sort((a,b)=>b.normal[1]-a.normal[1])[0];
+  const [x,y,z]=port?world(c,...port.center.map(v=>v/1000)):[c.x,c.y+c.H,c.z];
+  const mm=x=>Math.round(x*1000)/1000;
+  return {nozzle:mm(clamp(x,-.28,.28)),nozzleZ:mm(clamp(z,-.18,.18)),
+    height:clamp(Math.ceil(1000*y+35)/1000,.17,.5)};
 }
 export function setup(){
   for(const [value,name] of Object.entries(allNames))$('type').add(new Option(name,value));
@@ -44,8 +52,10 @@ export function setup(){
         <label>Y <input type="number" id="l-y" min="0" max="320" value="4"></label>
         <label>Z <input type="number" id="l-z" min="-100" max="100" value="0"></label>
         <button id="l-move">위치 적용</button>
-        <label>노즐 X <input id="l-nozzle" type="range" min="-170" max="170" value="-80"></label>
-        <label>높이 <input type="number" id="l-height" min="60" max="360" value="170"> mm</label>
+        <label><input id="l-align" type="checkbox" checked> 급수 시작 시 선택한 컵에 맞춤</label>
+        <label>노즐 Z <input id="l-depth" type="range" min="-180" max="180" value="0"></label>
+        <label>노즐 X <input id="l-nozzle" type="range" min="-280" max="280" value="-80"></label>
+        <label>높이 <input type="number" id="l-height" min="60" max="500" value="170"> mm</label>
         <button id="l-drain">받침대 배수</button>
       </div>
       <p>좌클릭 드래그로 이동 · Shift + 드래그로 기울이기 · Space 재생 전환 · 위치 단위 mm</p>
@@ -89,6 +99,7 @@ export function setup(){
         <label>초기 A <input id="l-fill" type="number" min="0" max="400" value="0"> mL</label>
         <label>재생 <select id="l-speed"><option value="1">1×</option><option value=".5">0.5×</option><option value=".25">0.25×</option></select></label>
         <label>수면 품질 <select id="l-quality"><option value="auto">자동</option><option value="0">절약</option><option value="1">일반</option><option value="2">고급</option></select></label>
+        <label><input type="checkbox" id="l-review"> A → B 경로 재검사 · CPU PBF 160입자 이하</label>
         <button id="l-example">기존 100 mL 설정 불러오기</button>
         <button id="l-apply" class="l-key">새 실험 적용</button>
         <button id="l-remeasure">다시 측정</button>

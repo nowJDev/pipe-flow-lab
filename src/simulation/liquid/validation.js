@@ -40,12 +40,14 @@ export function retainAt(c,angle){
   if(!['glass','tall'].includes(c.type)||!(angle>=0&&angle<=90))return null;
   if(angle===90)return 0;
   const slope=Math.tan(angle*Math.PI/180);
-  const end=Math.asin(Math.max(-1,1-c.H/(c.R*slope)));
+  // 원형 입술의 세계 좌표 최고점을 넘는 평면과 원통 내부의 교집합.
+  const crest=c.rimRadius?Math.max(0,c.rimRadius/Math.cos(angle*Math.PI/180)-.001*slope):0;
+  const end=Math.asin(Math.max(-1,1-(c.H+crest)/(c.R*slope)));
   const N=256,dt=(Math.PI/2-end)/N;
   let sum=0;
   for(let i=0;i<=N;i++){
     const t=end+i*dt;
-    const h=Math.max(0,c.H-c.R*(1-Math.sin(t))*slope);
+    const h=Math.min(c.H,Math.max(0,c.H+crest-c.R*(1-Math.sin(t))*slope));
     sum+=(i===0||i===N?1:i%2?4:2)*h*Math.cos(t)**2;
   }
   return 2e6*c.R*c.R*sum*dt/3;
@@ -97,4 +99,44 @@ export function wallStats(s){
   }
   return {kinetic,bias:bins.map(b=>b.count?b.bias/b.count:null),
     center:[...heights.values()].sort((a,b)=>a-b)[Math.floor(heights.size/2)]??null};
+}
+
+// 수위는 중심 열 중앙값에 표면 반간격을 더한 값이다. 압축은 마지막 구간 밖에서도 보존한다.
+export function restReport(samples,c,actualMl,baselineBias){
+  const expectedHeight=actualMl*1e-6/(Math.PI*c.R*c.R),last=samples.at(-1);
+  const window=[];
+  let stable=false,maxCompression=0,maxBefore=0,conserved=true,complete=last?.time>=10-1e-8;
+  for(const [i,row] of samples.entries()){
+    complete&&=row.step===i+1&&row.time>(samples[i-1]?.time??0)&&row.d===last.d&&Number.isFinite(row.compression);
+    conserved&&=row.balance===0&&row.leaks===0;
+    maxCompression=Math.max(maxCompression,row.compression);
+    maxBefore=Math.max(maxBefore,row.before??0);
+    stable=settled(window,{time:row.time,height:row.center,speed:row.speed,converged:row.converged&&row.center!=null},row.d);
+  }
+  const height=stable?window.reduce((a,p)=>a+p.height,0)/window.length:null;
+  const errorPercent=height===null||!(expectedHeight>0)?null:100*Math.abs(height/expectedHeight-1);
+  const bias=last?.bias??[];
+  const improved=[baselineBias,bias[0]].every(Number.isFinite)?Math.abs(bias[0])<Math.abs(baselineBias):null;
+  const pass=limit=>!complete?null:stable&&conserved&&errorPercent!==null&&errorPercent<=limit&&maxCompression<=limit/100?improved:false;
+  return {complete,settled:stable,conserved,maxCompression,maxBefore,actualMl,expectedHeight,height,
+    particleCenter:height===null?null:height-last.d/2,surfaceOffset:last?.d/2,errorPercent,
+    kinetic:last?.kinetic,bias,improved,passed:pass(2),longTerm:pass(1)};
+}
+
+// 동일 입자의 다른 출구를 통한 재진입도 원래 용기 기준으로 취소한다.
+export function firstOverflow(events,poses,startTime){
+  const end=poses.at(-1)?.time;
+  const list=events.filter(e=>e.external&&e.time>=startTime&&e.time<=end).sort((a,b)=>a.time-b.time);
+  for(const event of list){
+    const {id,time,key,signedMl}=event;
+    if(!(signedMl>0)||end-time<.1-1e-10)continue;
+    const back=list.find(e=>e.id===id&&e.signedMl<0&&e.time>=time&&e.key.split('.')[0]===key.split('.')[0]);
+    if(back&&back.time-time<.1-1e-10)continue;
+    const i=poses.findIndex(p=>p.time>=time);
+    if(i<0||!i&&poses[0].time!==time)continue;
+    const before=poses[i-1]??poses[i],after=poses[i];
+    const angle=i?before.a+(after.a-before.a)*(time-before.time)/(after.time-before.time):after.a;
+    if(Number.isFinite(angle))return {id,time,key,angle,reentered:!!back};
+  }
+  return null;
 }

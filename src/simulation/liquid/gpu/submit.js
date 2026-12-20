@@ -1,5 +1,5 @@
 // 묶음마다 승인본을 보관하고 모든 하위 기록을 한 번에 검사한 후에만 공개한다.
-import {acceptedIndex} from './resume.js';
+import {acceptedIndex,readSlots} from './resume.js';
 import {disk} from '../emitter.js';
 import {verifyCommit,auditSegments,commitRow,decodeBatch,inletState,sameBatch} from './batch.js';
 
@@ -27,7 +27,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
   oldPosition,statsBytes,profile,valid,uniforms,accept,getRead}){
   const q=device.queue,bytes=s.capacity*64,spots=disk(s.d);
   const stride=s.cups.some(c=>c.shape)?statsBytes:512;
-  const shadow=buffer(bytes),summary=staging(32*stride);
+  const shadow=buffer(bytes),summaries=readSlots([staging(32*stride),staging(32*stride)]);
   const indirect=s.indirect?buffer(12,GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_DST):null;
   const controls=new Uint32Array(128+2*spots.length);
   const plans=new Map();
@@ -35,6 +35,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     const key=[list,reuse,max,adaptive,linked].join('/');
     if(!plans.has(key)){
       const stages=stepPlan(list,reuse,max,adaptive,linked);
+      stages.push('certify');
       if(s.stableCells&&!linked){
         for(let j=stages.length-1;j>=0;j--)if(stages[j]==='scatter')stages.splice(j+1,0,'sortCells');
       }
@@ -42,13 +43,13 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
         name,pipeline:pipelines[name],reverse:name==='selectDt',
         flip:['predict','correct','velocity','finish'].includes(name),
         count:name==='sortCells'?Math.ceil(s.capacity*2/64):name==='clearGrid'?Math.ceil((s.capacity*2+1)/256):
-          ['selectDt','scan','markList','decide'].includes(name)?1:0,
+          ['selectDt','scan','markList','decide','certify'].includes(name)?1:0,
       })));
     }
     return plans.get(key);
   }
   const auditStride=bytes+s.capacity*16;
-  let trajectory;
+  let trajectory,motionUniform;
   const certification=['audit','audit6'].includes(s.validation);
   let lastId=0;
   return async function runBatch(key,current,limit=4166){
@@ -58,32 +59,54 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     if(!Number.isInteger(size)||size<1||size>32||budgetUs<1||lastId>=key.batchId||!sameBatch(key,current()))
       throw RangeError('GPU 묶음 요청 불일치');
     lastId=key.batchId;
+    const slot=summaries.take();
+    if(!slot)throw Error('승인 슬롯 포화');
+    const trace=profile.trace(s.n,true);
+    try{
+      return await execute(key,current,limit,slot,audit,trace);
+    }finally{
+      trace.cancel();
+      slot.cancel();
+      audit?.unmap();
+    }
+  };
+  async function execute(key,current,limit,slot,audit,trace){
+    const {size,budgetUs,motion}=key;
+    const summary=slot.buffer;
     if(summary.mapState!=='unmapped'||audit&&audit.mapState!=='unmapped')throw Error('GPU 승인 버퍼 사용 중');
     const t0=performance.now(),initial=getRead(),population=s.n;
     const activeBytes=population*64;
     let read=initial;
-    const enc=device.createCommandEncoder(),trace=profile.trace(population);
+    const enc=device.createCommandEncoder();
     const control=inletState(s,budgetUs,spots,limit,controls);
     // 일반적인 경우는 한 번 구축한 목록과 4회 보정으로 끝난다.
     // 변위나 잔차가 상한을 넘으면 승인본에서 전체 검사를 다시 실행한다.
     const reuse=s.useList!==false&&!key.rebuild;
     const linked=reuse&&!s.stableCells&&s.linkedGrid!==false;
     const max=key.extend||4;
+    control[92]=Number(linked&&s.partialRows===true);
+    control[93]=Number(!!s.profile&&s.capacity<65536);
     control[73]=Number(reuse);control[74]=max;
     control[76]=Number(linked);
     control[77]=Number(stride===512);
-    control[79]=Number(reuse&&s.reuseSteps!==false&&s.adaptive!==false);
+    control[79]=Number(!motion&&reuse&&s.reuseSteps!==false&&s.adaptive!==false);
     q.writeBuffer(stats,0,control);
-    q.writeBuffer(uniform,0,uniforms(0,true));
+    if(motion){
+      motionUniform??=buffer(16*288);
+      const data=new Float32Array(size*72);
+      motion.frames.forEach((cups,i)=>data.set(uniforms(0,true,cups),i*72));
+      q.writeBuffer(motionUniform,0,data);
+    }else q.writeBuffer(uniform,0,uniforms(0,true));
     if(activeBytes)enc.copyBufferToBuffer(points[initial],0,shadow,0,activeBytes);
     const width=Math.ceil(Math.min(s.capacity,s.n+8*size)/64);
     const stages=commands(s.useList!==false,reuse,max,s.adaptive!==false,linked);
     for(let k=0;k<size;k++){
+      if(motion)enc.copyBufferToBuffer(motionUniform,k*288,uniform,0,288);
       if(stride>512)enc.clearBuffer(stats,1040*4,64*4);
       let pass;
       let bound;
       for(const {name,pipeline,reverse,flip,count} of stages){
-        pass??=trace.pass(enc,name);
+        pass??=trace.pass(enc,s.profile==='batch'?'step':name);
         pass.setPipeline(pipeline);
         const next=groups[reverse?1-read:read];
         if(next!==bound){pass.setBindGroup(0,next);bound=next;}
@@ -91,7 +114,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
         else pass.dispatchWorkgroups(count||width);
         if(flip)read=1-read;
         const args=indirect&&name==='selectDt';
-        if(s.profile||args){pass.end();pass=null;bound=null;}
+        if(s.profile&&s.profile!=='batch'||args){pass.end();pass=null;bound=null;}
         if(args)enc.copyBufferToBuffer(stats,80*4,indirect,0,12);
       }
       pass?.end();
@@ -107,20 +130,28 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     let mapped;
     try{
       await Promise.all([summary.mapAsync(GPUMapMode.READ,0,size*stride),audit?.mapAsync(GPUMapMode.READ,0,size*auditStride)]);
-      mapped=performance.now();
+      slot.map();mapped=performance.now();
       valid();
       if(!sameBatch(key,current()))throw Error('취소된 GPU 묶음');
       const {rows,used}=decodeBatch(summary.getMappedRange(0,size*stride),stride,size,s,budgetUs);
       verifyCommit(key,current(),rows.length);
+      if(motion&&(rows.length!==size||rows.some(({us},i)=>us!==motion.us||
+        ((i?rows[i-1].f[8]:s.maxSpeed)+motion.wall)*us>250000*s.d)))
+        throw Object.assign(Error('이동 벽 시간 간격 재검사'),{single:true});
+      const summaryRow=rows.at(-1).w;
+      if(summaryRow[86]!==rows.length||summaryRow[87]||summaryRow[88]!==used)
+        throw RangeError('GPU 승인 접두부 대조 실패');
       if(audit){
         const check=auditSegments(rows,audit.getMappedRange(0,size*auditStride),auditStride,s);
         s.checkedLeaks=(s.checkedLeaks||0)+check.leaks;s.level=check.level;
         s.auditedSteps=(s.auditedSteps||0)+rows.length;
       }
-      if(s.profile)for(const {w} of rows)profile.add({rebuilds:w[39],iterations:s.adaptive===false?4:w[37]});
+      if(s.profile)for(const {w} of rows)profile.add({rebuilds:w[39],iterations:s.adaptive===false?4:w[37],
+        interiorPeak:(w[94]>>>16)/1e6,wallPeak:(w[95]>>>16)/1e6,newPeak:(w[96]>>>16)/1e6},population);
       if(s.lossBoundary==='checked'&&s.pour&&s.created>=12)throw Error('검사 직후 손실 주입');
       const journal=rows.map(row=>commitRow(s,row));
       // 예산이 먼저 소진되면 이후의 빈 디스패치는 위치 버퍼를 쓰지 않는다.
+      if(motion)Object.assign(s,motion.next);
       accept(acceptedIndex(initial,rows.length),rows,journal);
       s.batchPeak=Math.max(...rows.map(row=>row.f[9]));
       const cost={fixed:submit-t0+performance.now()-mapped,variable:mapped-submit,count:rows.length};
@@ -131,8 +162,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
       q.submit([rollback.finish()]);
       throw e;
     }finally{
-      summary.unmap();audit?.unmap();
       if(mapped)profile.add({encode:submit-t0,wait:mapped-submit,inspect:performance.now()-mapped},population);
     }
-  };
+  }
 }

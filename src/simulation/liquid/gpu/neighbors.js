@@ -44,3 +44,36 @@ export function planNeighbors(n,limits){
   const orderBytes=listed?packed:n*4;
   return {listed,orderBytes,bytes:3*64*n+orderBytes+(2*n+1)*4};
 }
+export function refreshRows(previous,points,d,ids,{moving=false,rollback=false}={}){
+  if(!(d>0)||ids.length!==points.length||new Set(ids).size!==ids.length)throw RangeError('이웃 기준 입력 오류');
+  const position=points.map(p=>p.slice());
+  const base={ids:[...ids],position,d,updated:points.length,revision:(previous?.revision??0)+1};
+  const full=()=>{
+    try{return {...base,rows:gridRows(points,d)};}
+    catch(e){if(!(e instanceof RangeError))throw e;return {...base,rows:null,reason:e.message};}
+  };
+  if(!previous?.rows||previous.d!==d||moving||rollback)return full();
+  const old=new Map(previous.ids.map((id,i)=>[id,i])),indices=new Map(ids.map((id,i)=>[id,i]));
+  const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+  const dirty=new Set(),sites=[];
+  for(const [id,i] of old)if(!indices.has(id))sites.push(previous.position[i]);
+  for(const [id,i] of indices){
+    const j=old.get(id);
+    if(j==null||distance(points[i],previous.position[j])>=.199*d){
+      sites.push(points[i]);if(j!=null)sites.push(previous.position[j]);
+    }
+  }
+  for(const [i,p] of points.entries())if(sites.some(x=>distance(x,p)<=2.8*d))dirty.add(i);
+  const rows=ids.map((id,i)=>{
+    if(!dirty.has(i)){
+      const j=old.get(id);
+      position[i]=previous.position[j];
+      return previous.rows[j].map(k=>indices.get(previous.ids[k])).filter(Number.isInteger).sort((a,b)=>a-b);
+    }
+    const hits=[];
+    for(let k=0;k<points.length;k++)if(k!==i&&distance(points[k],points[i])<=2.4*d)hits.push(k);
+    return hits;
+  });
+  if(rows.some(r=>r.length>neighborLimit))return full();
+  return {...base,updated:dirty.size,rows};
+}

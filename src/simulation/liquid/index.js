@@ -4,7 +4,7 @@ import {resolveMode,remainingMl,supplyBudget,particleBuffers,useResident,multira
 import {stamp} from './gpu/profile.js';
 import {freezeControls,nextLevel,observeFrames} from '../../display-quality.js';
 import {displayEvidence} from '../../guide/evidence.js';
-import { $, setup, homes, target } from './controls.js';
+import { $, setup, homes, target, inletFor } from './controls.js';
 import {isTank,pocketCases,pocketSpacing} from './phases.js';
 import {allNames} from './vessels.js';
 import {gallery,comparison,spacingPlan,planSelection} from './gallery.js';
@@ -114,7 +114,7 @@ export function createLiquid(panel,publish){
     send('control',{id:i,pose:targets[i]});lastMove=seq;
   }
   function inlet(){
-    return {nozzle:+$('nozzle').value/1000,height:+$('height').value/1000,rate:+$('rate').value,pour};
+    return {nozzleZ:+$('depth').value/1000,nozzle:+$('nozzle').value/1000,height:+$('height').value/1000,rate:+$('rate').value,pour};
   }
   function button(){
     $('pour').setAttribute('aria-pressed',String(pour));
@@ -155,7 +155,7 @@ export function createLiquid(panel,publish){
     meters(s);
     evidence(assess({...s,channel:'liquid',jobId,playing,frameP95,cells,conditionKey:experimentKey,limitNote:qualityNote,requested:experimentInputs,deviceTrial,
       conditions:{...experimentInputs,mm:s.d*1000,capacity:s.capacity,device:s.backend,
-        rate:s.rate??experimentInputs.rate,nozzle:s.nozzle??experimentInputs.nozzle,height:s.height??experimentInputs.height,
+        rate:s.rate??experimentInputs.rate,nozzleZ:s.nozzleZ??0,nozzle:s.nozzle??experimentInputs.nozzle,height:s.height??experimentInputs.height,
         cups:s.cups?.map(({type,x,y,z,a,rx,ry})=>({type,x,y,z,a,rx:rx??0,ry:ry??0}))}}));
     const mode=applied.mode;
     const timed=mode!=='legacy';
@@ -198,9 +198,15 @@ export function createLiquid(panel,publish){
     $('note').textContent=[
       meshNote,qualityNote,s.block,s.obstacle?'용기가 겹쳐 이동을 제한했습니다.':'',
       types[0]!=='funnel'&&s.shortfall>s.unit?'초기량 중 '+s.shortfall.toFixed(2)+' mL 초과':'',
-      s.active!=null?'자동 이동 중 · '+s.time.toFixed(2)+' s':''].filter(Boolean).join(' · ');
+      s.active!=null?'자동 이동 중 · '+s.time.toFixed(2)+' s':'',s.reviewNote].filter(Boolean).join(' · ');
     if(!s.multi&&s.lastSeq>=lastInlet)pour=s.pour;
     if((s.active!=null||latest?.active!=null)&&s.lastSeq>=lastMove){targets=structuredClone(s.cups);pose();}
+    if(lastAction>s.lastSeq){
+      $('transfer').disabled=$('back').disabled=$('pour').disabled=true;
+      $('empty').textContent='동작 중지';
+      button();
+      return;
+    }
     $('transfer').disabled=$('back').disabled=!!s.multi||s.active!=null||types.includes('hourglass');
     $('pour').disabled=!!s.multi||s.active!=null;
     $('empty').disabled=!!s.multi||(s.active==null&&types[selected]==='hourglass');
@@ -209,7 +215,12 @@ export function createLiquid(panel,publish){
     const {buffer,...stats}=s;
     publish({channel:'liquid',kind:'sample',jobId,...stats,playing});
   }
-  let lastInlet=0,lastMove=0;
+  let lastInlet=0,lastMove=0,lastAction=0;
+  function positionInlet({nozzle,nozzleZ=0,height}){
+    $('nozzle').value=Math.round(nozzle*1000);
+    $('depth').value=Math.round(nozzleZ*1000);
+    $('height').value=Math.round(height*1000);
+  }
   function openWorker(resident){
     return resident?startResident(document.getElementById('liquid-view')):new Worker(new URL('./liquid.worker.js',import.meta.url),{type:'module'});
   }
@@ -286,11 +297,12 @@ export function createLiquid(panel,publish){
     // 기본 용기의 5 mm 자동 선택만 기존 장치 측정으로 더 세밀하게 할 수 있다.
     if(planned&&(special||spec.mm||plan.mm!==5))spec.mm=plan.mm;
     if(reset&&(selected===0||selection&&pair[0].x!==homes(types)[0].x)){
+      spec.nozzleZ=pair[0].z+(port?.center[2]??0)/1000;
       spec.nozzle=Math.round(pair[0].x*1000+(port?.center[0]??0))/1000;
       spec.height=Math.max(170,Math.ceil(1000*pair[0].y+(port?.center[1]??0)+35))/1000;
     }
     const resident=useResident(spec,special);
-    const bucket=[buildRevision,spec.device,spec.mode,5,$('quality').value,...nextTypes,spec.height,spec.rate,spec.nozzle,spec.fluid,spec.fill,spec.model,Math.ceil(spec.fill/50),spec.mm,Math.ceil(innerWidth*innerHeight*devicePixelRatio**2/1e6)];
+    const bucket=[buildRevision,spec.device,spec.mode,5,$('quality').value,...nextTypes,spec.height,spec.rate,spec.nozzle,spec.nozzleZ,spec.fluid,spec.fill,spec.model,Math.ceil(spec.fill/50),spec.mm,Math.ceil(innerWidth*innerHeight*devicePixelRatio**2/1e6)];
     if(special)bucket.push('resident-v2',...nextTypes,spec.fluid,spec.fill);
     const cacheKey=bucket.join('/');
     const canCache=!!buildRevision&&!buildRevision.endsWith('-dirty')&&planned!=null&&spec.mode==='legacy'&&!spec.profile;
@@ -351,7 +363,8 @@ export function createLiquid(panel,publish){
     const tank=isTank(spec.model);
     worker?.terminate();worker=null;latest=null;resetHistory();
     frames=fps=0;lastFrame=performance.now();
-    $('nozzle').value=Math.round(spec.nozzle*1000);$('height').value=Math.round(spec.height*1000);
+    positionInlet(spec);
+    lastAction=lastInlet=lastMove=0;
     targets=spec.cups;select(selected);
     refreshMesh();jobId++;firstPour=firstVisible=null;pour=false;button();
     $('note').textContent=$('detail').textContent='';
@@ -372,9 +385,10 @@ export function createLiquid(panel,publish){
     }
     $('gallery').disabled=tank;
     $('compare').disabled=tank;
-    for(const id of ['cup','type','pour','transfer','empty','back','drain','move','home','angle','rx','ry','rate','nozzle','height']){
+    for(const id of ['cup','type','pour','transfer','empty','back','drain','move','home','angle','rx','ry','rate','nozzle','depth','align','height']){
       $(id).disabled=tank;
     }
+    $('transfer').disabled=$('back').disabled=$('pour').disabled=$('empty').disabled=true;
     if(tank)spec.mm=5;
     if(spec.model==='pockets')spec.mm=pocketSpacing(spec.scenario);
     if(spec.model==='neck'){
@@ -471,9 +485,22 @@ export function createLiquid(panel,publish){
   };
   $('speed').onchange=()=>{resetHistory();run();};
   $('play').onclick=()=>{playing=!playing;resetHistory();button();run();refreshMesh();if(latest)report(latest);};
-  $('empty').onclick=()=>send('control',{action:latest?.active!=null?'stop':'empty',id:selected});
-  $('transfer').onclick=()=>send('control',{action:'transfer',id:0});
-  $('back').onclick=()=>send('control',{action:'transfer',id:1});
+  function action(id,kind){
+    if(!latest||pending||offer)return;
+    const stopping=kind==='stop';
+    if(!stopping&&(latest.active!=null||lastAction>latest.lastSeq))return;
+    const requested=$('review').checked&&kind==='transfer'&&id===0;
+    const review=requested&&latest.backend==='CPU'&&latest.model==='pbf'&&latest.n<=160&&applied.device==='cpu';
+    $('constraint').textContent=requested&&!review?'경로 재검사 범위 초과 · 기본 따르기를 사용합니다.':'';
+    if(!stopping&&!playing)$('play').click();
+    send('control',{action:kind,id,requireContent:true,review,baseStep:latest.step,epoch:latest.epoch});
+    lastAction=lastMove=seq;
+    $('transfer').disabled=$('back').disabled=$('pour').disabled=true;
+    $('empty').textContent='동작 중지';
+  }
+  $('empty').onclick=()=>action(selected,latest?.active!=null||lastAction>latest?.lastSeq?'stop':'empty');
+  $('transfer').onclick=()=>action(0,'transfer');
+  $('back').onclick=()=>action(1,'transfer');
   $('drain').onclick=()=>send('control',{drain:true});
   function supply(){
     if(!$('height').value||!$('height').reportValidity())return;
@@ -483,9 +510,15 @@ export function createLiquid(panel,publish){
   $('pour').onclick=()=>{
     if(pour){
       pour=false;send('control',{inlet:{pour:false}});lastInlet=seq;button();
-    }else if($('height').value&&$('height').reportValidity()){firstPour={count:latest?.created||0,at:performance.now()};firstVisible=null;pour=true;supply();}
+    }else if(latest){
+      if($('align').checked)positionInlet(inletFor(latest.cups[selected]));
+      if(!$('height').value||!$('height').reportValidity())return;
+      if(!playing)$('play').click();
+      firstPour={count:latest.created,at:performance.now()};firstVisible=null;pour=true;supply();
+    }
   };
-  $('rate').oninput=$('nozzle').oninput=$('height').onchange=supply;
+  $('rate').oninput=supply;
+  $('nozzle').oninput=$('depth').oninput=$('height').onchange=()=>{$('align').checked=false;supply();};
   $('apply').onclick=()=>start();
   $('reset').onclick=()=>start(true);
   $('remeasure').onclick=()=>start(false,true);

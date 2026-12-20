@@ -6,7 +6,7 @@ export function particleBuffers(n,limits={}){
   const max=Math.min(limits.maxBufferSize??Infinity,limits.maxStorageBufferBindingSize??Infinity);
   const listBytes=(6+neighborLimit)*n*4,compact=listBytes>max;
   const order=compact?4*n:listBytes;
-  const point=n*64,draw=point*2,checkpoint=point,rollback=point;
+  const point=n*64,draw=point*2,checkpoint=point,rollback=2*point;
   const total=point*2+draw+checkpoint+rollback+order+8*n+4+8*n+16*n;
   const largest=Math.max(point,order);
   return {total,largest,draw,checkpoint,rollback,compact,

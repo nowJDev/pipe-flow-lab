@@ -7,6 +7,7 @@ import {stamp,profiler} from './gpu/profile.js';
 import {control,prepare,snapshot,cpuAdvance} from './engine.js';
 
 import {updateClasses} from './classification.js';
+import {reviewLive,applyCorrection} from './transfer.js';
 import {clock} from './clock.js';
 const timerState=clock();
 let profile,approvedAtMs,appliedAtMs,solve,s,jobId,running=false,busy=false,last=0,failed=false;
@@ -50,6 +51,19 @@ async function tick(){
       const dt=timedPBF(s)?cpuAdvance(s,timerState.pendingS):await retryStep(s,(state,f)=>prepare(state,f,timerState.pendingS),solve);
       if(!s.box){measure(s);updateClasses(s,dt);}
       dtLast=dt;timerState.accept(dt);approvedAtMs=stamp();
+      if(s.action?.review&&!s.action.reviewed){
+        const key={jobId,epoch:0,planId:s.action.planId,step:s.step,throughSeq:s.lastSeq};
+        const proposal=await reviewLive(s,key,()=>!running||commands.length>0);
+        if(s.action.reviewed){
+          // 대기 중인 중지·수동 조작을 받은 뒤에도 같은 계획인지 확인한다.
+          await new Promise(resolve=>setTimeout(resolve,0));
+          const applied=proposal&&running&&!commands.length&&applyCorrection(s,key,proposal);
+          s.reviewNote=applied?'경로 보정 적용':'경로 보정 보류 · 기존 동작 유지';
+        }
+      }else if(s.recordPorts&&!s.action?.review){
+        s.recordPorts=false;s.inv.portEvents=[];
+        if(s.reviewNote==='이송 경로 관측 중')s.reviewNote='경로 보정 미적용';
+      }
     }
     ms=performance.now()-start;
     if(running)profile?.add({cpu:ms});

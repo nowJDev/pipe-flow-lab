@@ -15,7 +15,7 @@ export async function createDFGPU(){
   device.onuncapturederror=e=>lost=e.error.message;
   try{
     const module=device.createShaderModule({code:source});
-    const layout=device.createBindGroupLayout({entries:['read-only-storage','read-only-storage','storage','storage','storage','uniform']
+    const layout=device.createBindGroupLayout({entries:['storage','storage','storage','storage','storage','uniform']
       .map((type,binding)=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}}))});
     const descriptor=device.createPipelineLayout({bindGroupLayouts:[layout]});
     const pipelines=await Promise.all(['predict','reduce','correct'].map(entryPoint=>

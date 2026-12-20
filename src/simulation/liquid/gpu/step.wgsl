@@ -28,7 +28,7 @@ fn emitInlet(us:u32){
       for(var t=0u;t<word(23u);t++){
         let j=128u+2u*(cursor%word(23u));
         cursor++;
-        let p=vec3f(cfg.tap.x+number(j),cfg.tap.y-.006+speed*lag,number(j+1u));
+        let p=vec3f(cfg.tap.x+number(j),cfg.tap.y-.006+speed*lag,cfg.cups[0].speed.w+number(j+1u));
         let a=field(0u,p);
         let b=field(1u,p);
         let wall=min(a.x,b.x);
@@ -88,9 +88,11 @@ fn selectDt(){
   put(35u,0u);put(36u,0u);put(37u,0u);put(72u,0u);
   // 단일 구축 연결 목록은 별도 markList 디스패치를 거치지 않는다.
   put(39u,0u);
+  put(83u,word(21u));put(84u,word(16u));put(85u,word(19u));
   emitInlet(us);
   put(80u,select(0u,(word(16u)+63u)/64u,us>0u));put(81u,1u);put(82u,1u);
-  let reuse=word(79u)!=0u&&word(30u)>1u&&word(26u)==0u;
+  let append=word(92u)!=0u&&word(26u)>0u&&word(76u)!=0u;
+  let reuse=word(79u)!=0u&&word(30u)>1u&&(word(26u)==0u||append);
   put(38u,select(1u,0u,reuse));
 }
 fn particleCount()->u32 {
@@ -143,4 +145,18 @@ fn decide(){
     }
     put(37u,iteration+1u);put(35u,0u);put(36u,0u);
   }
+}
+// finish의 전역 원자 축약 이후 임시 승인 길이와 최초 거절 위치를 보존한다.
+@compute @workgroup_size(1)
+fn certify(){
+  if(word(18u)==0u||word(87u)!=0u){return;}
+  let used=word(18u);
+  let n=word(16u);
+  let ok=word(0u)+word(1u)+word(2u)+word(3u)==n&&n==word(84u)+word(26u)
+    &&word(27u)==word(85u)*used*1000u&&word(21u)<word(20u)
+    &&word(83u)+word(27u)==word(26u)*word(20u)+word(28u)+word(21u);
+  if(word(10u)==0u&&!ok){put(10u,1u);}
+  if(word(10u)!=0u||word(14u)>1024u){put(87u,word(30u));return;}
+  put(86u,word(86u)+1u);put(88u,word(88u)+used);
+  put(89u,max(word(89u),word(9u)));put(90u,max(word(90u),word(35u)));
 }

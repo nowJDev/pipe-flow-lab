@@ -30,12 +30,12 @@ export async function createDraw(device,canvas,buffers,onMesh){
   })));
   const counter=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'gridCount'}});
   const U=GPUBufferUsage,make=(size,usage)=>device.createBuffer({size:(size+3)&~3,usage:usage|U.COPY_DST});
-  const uniform=make(176,U.UNIFORM),matrices=make(80*256,U.STORAGE),cells=make(256*256*4,U.STORAGE);
+  const uniform=make(192,U.UNIFORM),matrices=make(80*256,U.STORAGE),cells=make(256*256*4,U.STORAGE);
   const resource=(binding,buffer)=>({binding,resource:{buffer}});
   const bind=(pipeline,entry)=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[resource(0,uniform),entry]});
   const args=make(16,U.STORAGE|U.INDIRECT|U.COPY_SRC);
   const capacity=buffers[0].size/pointBytes;
-  const links=make(4*capacity,U.STORAGE),streams=make(4*capacity,U.STORAGE),axes=make(16*capacity,U.STORAGE);
+  const links=make(4*capacity,U.STORAGE),streams=make(4*capacity,U.STORAGE),axes=make(32*capacity,U.STORAGE);
   const jets=await Promise.all(['jetBin','jetShapes'].map(async(entryPoint,i)=>{
     const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}});
     const groups=buffers.map(buffer=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
@@ -114,7 +114,8 @@ export async function createDraw(device,canvas,buffers,onMesh){
     if(approved&&n)enc.copyBufferToBuffer(approved,0,buffers[read],0,n*pointBytes);
     const layer=view=>({view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]});
     const limit=scene.find(o=>o.clip!=null)?.clip??1e6;
-    device.queue.writeBuffer(uniform,0,new Float32Array([...view,...proj,scale,d*scale*(water?.84:.485),kind,d,n,limit,frame.transmission,frame.selected+1,...freeJet(state),frame.rounds||2]));
+    device.queue.writeBuffer(uniform,0,new Float32Array([...view,...proj,scale,d*scale*(water?.84:.485),kind,d,n,limit,frame.transmission,frame.selected+1,...freeJet(state),frame.rounds||2,
+      state.pour?state.rate*1e-6:0,state.streamId||0,state.time,state.nozzleZ??0]));
     enc.clearBuffer(args);
     const resolution=frame.mesh,selected=frame.selected;
     const enabled=water&&resolution&&mesh?.generateMesh(enc,read,state,selected,resolution);
@@ -128,7 +129,7 @@ export async function createDraw(device,canvas,buffers,onMesh){
     }
     request=key;
     if(water&&n)device.queue.writeBuffer(streams,0,state.stream,0,n);
-    if(water&&frame.rounds===4&&n){
+    if(water&&n&&state.pour){
       enc.clearBuffer(cells);
       const compute=enc.beginComputePass();
       for(const {pipeline,groups} of jets){

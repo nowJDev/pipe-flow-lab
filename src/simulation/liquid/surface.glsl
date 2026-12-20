@@ -15,6 +15,11 @@ vec2 readLayer(vec2 p){
 float slope(vec2 offset,float z){
   float x=readLayer(coord+offset).x-z;
   float y=z-readLayer(coord-offset).x;
+  vec4 center=texture2D(regions,coord);
+  vec4 forward=texture2D(regions,coord+offset);
+  vec4 backward=texture2D(regions,coord-offset);
+  if(all(equal(center.rgb,forward.rgb)))x+=(forward.a-center.a)*radius*.08;
+  if(all(equal(center.rgb,backward.rgb)))y+=(center.a-backward.a)*radius*.08;
   return abs(x)<abs(y)?x:y;
 }
 void main(){
@@ -31,7 +36,8 @@ void main(){
       for(int j=1;j<=6;j++){
         if(float(j)>ceil(2.*sigma))break;
         vec2 p=coord+dir*float(signIndex*j);
-        if(texture2D(regions,p).r!=texture2D(regions,coord).r)break;
+        if(any(notEqual(texture2D(regions,p).rgb,texture2D(regions,coord).rgb)))break;
+        if(transmission<1.&&(texture2D(glassDepth,p).x<1.)!=(texture2D(glassDepth,coord).x<1.))break;
         float other=zAt(front,p);
         float delta=(other-raw)*.84/radius;
         if(abs(delta)>2.||other>=zAt(depthMap,p))break;

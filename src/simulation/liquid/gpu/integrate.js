@@ -36,26 +36,27 @@ function field(device,c,d){
   const texture=device.createTexture({size,dimension:'3d',format:'rg16float',
     usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
   device.queue.writeTexture({texture},data,{bytesPerRow:w*4,rowsPerImage:h},size);
-  return {view:texture.createView(),low,step,size,zones};
+  return {texture,view:texture.createView(),low,step,size,zones};
 }
 
 const statsBytes=(1104+8*1024)*4;
-export async function integrate(s,canvas,onLost,onMesh){
-  const adapter=await navigator.gpu?.requestAdapter();
-  if(!adapter||!canvas||!globalThis.Float16Array)throw Error('WebGPU 상주 미지원');
-  const device=await adapter.requestDevice({requiredFeatures:
+export async function integrate(s,canvas,onLost,onMesh,study){
+  const adapter=study?null:await navigator.gpu?.requestAdapter();
+  if(!study&&(!adapter||!canvas)||!globalThis.Float16Array)throw Error('WebGPU 상주 미지원');
+  const device=study?.device??await adapter.requestDevice({requiredFeatures:
     s.profile&&adapter.features.has('timestamp-query')?['timestamp-query']:[]});
   const profile=profiler(s.profile,device);
   let fault;
   const valid=()=>{if(fault)throw Error(fault);};
-  device.lost.then(e=>{
+  const resources=[];
+  if(!study)device.lost.then(e=>{
     fault=e.message||'장치 손실';
     if(e.reason!=='destroyed')onLost?.(fault);
   });
-  device.onuncapturederror=e=>{fault=e.error.message;onLost?.(fault);};
+  if(!study)device.onuncapturederror=e=>{fault=e.error.message;onLost?.(fault);};
   try{
     checkBudget(s.capacity,device.limits);
-    device.pushErrorScope('validation');
+    if(!study)device.pushErrorScope('validation');
     const layout=device.createBindGroupLayout({entries:[
       ...['read-only-storage','storage','storage','storage','storage','storage','uniform']
         .map(type=>({buffer:{type}})),
@@ -67,20 +68,27 @@ export async function integrate(s,canvas,onLost,onMesh){
     const issues=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');
     if(issues.length)throw Error(issues.map(m=>m.lineNum+'행 '+m.message).join(' · '));
     const pipelines={};
-    await Promise.all(['selectDt','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','sortCells','density','correct','velocity','finish'].map(async entryPoint=>{
+    await Promise.all(['selectDt','certify','decide','clearGrid','markList','candidates','predict','countCells','scan','scatter','sortCells','density','correct','velocity','finish'].map(async entryPoint=>{
       pipelines[entryPoint]=await device.createComputePipelineAsync({layout:pipelineLayout,compute:{module,entryPoint}});
     }));
 
     const U=GPUBufferUsage,cap=s.capacity,bytes=cap*pointBytes;
-    const buffer=(size,usage=U.STORAGE|U.COPY_DST|U.COPY_SRC)=>device.createBuffer({size,usage});
+    const buffer=(size,usage=U.STORAGE|U.COPY_DST|U.COPY_SRC)=>{
+      const b=device.createBuffer({size,usage});
+      if(study)resources.push(b);
+      return b;
+    };
     const staging=bytes=>buffer(bytes,U.MAP_READ|U.COPY_DST);
     const points=[buffer(bytes),buffer(bytes)];
     const grid=buffer((cap*2+1)*4),stats=buffer(statsBytes),uniform=buffer(288,U.UNIFORM|U.COPY_DST);
     const plan=timedPBF(s)?planNeighbors(cap,device.limits):null;
     if(plan&&!plan.listed)s.useList=false;
     const shared=[grid,buffer(plan?.orderBytes??4*cap),buffer(8*cap),stats,uniform];
-    const a=field(device,s.cups[0],s.d);
-    const maps=[a,s.cups[1].type===s.cups[0].type?a:field(device,s.cups[1],s.d)];
+    function makeMaps(){
+      const a=field(device,s.cups[0],s.d);
+      return [a,s.cups[1].type===s.cups[0].type?a:field(device,s.cups[1],s.d)];
+    }
+    const maps=study?(study.maps??=makeMaps()):makeMaps();
     const items=[];
     const portBounds=s.cups.map(c=>{
       const start=items.length/8;
@@ -96,9 +104,9 @@ export async function integrate(s,canvas,onLost,onMesh){
       ...[points[i],points[1-i],...shared].map(buffer=>({buffer})),maps[0].view,maps[1].view,sampler,{buffer:ports},{buffer:oldPosition},
     ].map((resource,binding)=>({resource,binding}))}));
     const summary=staging(statsBytes),recovery=staging(bytes);
-    const views=timedPBF(s)?[buffer(bytes),buffer(bytes)]:points;
-    const renderer=await createDraw(device,canvas,views,onMesh);
-    const error=await device.popErrorScope();
+    const views=!study&&timedPBF(s)?[buffer(bytes),buffer(bytes)]:points;
+    const renderer=study?{}:await createDraw(device,canvas,views,onMesh);
+    const error=study?null:await device.popErrorScope();
     if(error)throw Error(error.message);
     let read=0;
     const q=device.queue;
@@ -143,12 +151,12 @@ export async function integrate(s,canvas,onLost,onMesh){
 
     const poses=()=>s.cups.map(c=>[c.x,c.y,c.z,0,...rotation(c).toArray()]);
     let previous=poses();
-    function uniforms(dt,batch){
+    function uniforms(dt,batch,cups=s.cups){
       const args=[s.n,s.d,dt,s.smooth,s.nozzle,s.height,s.g,batch?(s.useList===false?2:s.rowLayout?3:1):0];
-      s.cups.forEach((c,k)=>{
+      cups.forEach((c,k)=>{
         const {low,step,size}=maps[k];
         args.push(c.x,c.y,c.z,portBounds[k][0],...rotation(c).toArray(),...low,step,...size,portBounds[k][1],
-          c.u||0,c.v||0,c.w||0,0,...(c.spin||[0,0,0]),0,...previous[k]);
+          c.u||0,c.v||0,c.w||0,s.nozzleZ??0,...(c.spin||[0,0,0]),0,...previous[k]);
       });
       return new Float32Array(args);
     }
@@ -173,13 +181,22 @@ export async function integrate(s,canvas,onLost,onMesh){
     }
     const runBatch=timedPBF(s)?createSubmit({s,device,points,buffer,staging,stats,uniform,groups,pipelines,
       oldPosition,statsBytes,profile,valid,uniforms,accept,getRead:()=>read}):null;
-    async function step(dt,start){
+    const safe=timedPBF(s)?buffer(bytes):null;
+    async function step(dt,start,iterations=s.iterations){
+      try{return await attempt(dt,start,iterations);}
+      catch(e){
+        if(!e.refine||iterations>=16)throw e;
+        return step(dt,start,({4:6,6:8,8:12,12:16})[iterations]??16);
+      }
+    }
+    async function attempt(dt,start,iterations){
       valid();
       if(!s.n){previous=poses();s.time+=dt;s.step++;return;}
       const startMs=performance.now(),trace=profile.trace();
       upload(start);
       q.writeBuffer(uniform,0,uniforms(dt,false));
-      const enc=device.createCommandEncoder();
+      const enc=device.createCommandEncoder(),initial=read;
+      if(safe&&iterations===s.iterations)enc.copyBufferToBuffer(points[read],0,safe,0,s.n*pointBytes);
       function dispatch(...names){
         const pass=trace.pass(enc,names.join('+'));
         for(const key of names){
@@ -191,10 +208,10 @@ export async function integrate(s,canvas,onLost,onMesh){
       }
       enc.clearBuffer(stats);
       dispatch('predict');
-      for(let k=0;k<=s.iterations;k++){
+      for(let k=0;k<=iterations;k++){
         enc.clearBuffer(grid);
-        if(k===s.iterations-1)enc.clearBuffer(stats,15*4,4);
-        dispatch('countCells','scan','scatter','density',k<s.iterations?'correct':'velocity');
+        if(k===iterations-1)enc.clearBuffer(stats,15*4,4);
+        dispatch('countCells','scan','scatter','density',k<iterations?'correct':'velocity');
       }
       dispatch('finish');
       enc.copyBufferToBuffer(stats,0,summary,0,statsBytes);
@@ -210,8 +227,13 @@ export async function integrate(s,canvas,onLost,onMesh){
         if(counts[10]===2)throw Error('거리장 정밀 검사 필요');
         if(counts[10]||counts[0]+counts[1]+counts[2]+counts[3]!==s.n)throw RangeError('GPU 수치 검사 실패 · 마지막 승인 표본에서 정지');
         // 단일 스텝의 마지막 보정량은 노즐 배열(16번 이후)과 분리한다.
-        if(timedPBF(s)&&!(metrics[9]<=.02&&metrics[15]<=.05))
-          throw Error('이동 중 GPU 보정 기준 초과 · 직전 승인부터 CPU 재계산');
+        if(safe&&!(metrics[9]<=.02&&metrics[15]<=.05)){
+          read=initial;
+          const restore=device.createCommandEncoder();
+          restore.copyBufferToBuffer(safe,0,points[read],0,s.n*pointBytes);
+          q.submit([restore.finish()]);
+          throw Object.assign(Error('이동 중 GPU 보정 기준 초과 · 직전 승인부터 CPU 재계산'),{refine:true});
+        }
         if(counts[14]>1024)throw Error('GPU 단면 통과 후보 한도 초과');
         if(counts[13]>256)throw Error('급수구 주변 입자 한도 초과');
         s.step++;s.time=timedPBF(s)?Math.round((s.time+dt)*1e6)/1e6:s.time+dt;
@@ -245,6 +267,6 @@ export async function integrate(s,canvas,onLost,onMesh){
         // 승인 상태를 같은 표시 명령의 첫 연산으로 복사해 별도 제출을 피한다.
         renderer.draw(slot,s,points[read]);
       },
-      dispose(){device.destroy();}};
-  }catch(e){device.destroy();throw e;}
+      dispose(){if(study)resources.forEach(b=>b.destroy());else device.destroy();}};
+  }catch(e){if(study)resources.forEach(b=>b.destroy());else device.destroy();throw e;}
 }

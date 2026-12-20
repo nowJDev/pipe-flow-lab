@@ -71,9 +71,10 @@ export function emit(s,dt){
   while(remaining+(integer?0:unit*1e-9)>=unit){
     let ok=false;
     for(let j=0;j<nozzle.length;j++){
-      const [a,z]=nozzle[(s.cursor||0)%nozzle.length];
+      const [a,offset]=nozzle[(s.cursor||0)%nozzle.length];
       s.cursor=(s.cursor||0)+1;
       const lag=Math.min(dt,Math.max(0,dt-(remaining-unit)/scale/s.rate));
+      const z=(s.nozzleZ??0)+offset;
       const p=[s.nozzle+a,s.height-.006+speed*lag,z];
       if(s.cups.some(c=>sweep(c,p,p,d*.5)))continue;
       let free=true;

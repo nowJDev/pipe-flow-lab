@@ -1,6 +1,7 @@
 // 목표 자세를 연속 이동으로 바꾸고 자동 따르기의 경유점을 관리한다.
 import {model} from './geometry/compile.js';
-import {extent,angular,aim} from './pose.js';
+import {bounds,extent,angular,aim} from './pose.js';
+import {sweep,wallVelocity} from './boundaries.js';
 import {openings} from './ports.js';
 import {minHeight,world,local,radius} from './vessels.js';
 
@@ -9,7 +10,13 @@ export function path(s,from,to){
   const special=a.shape||b.shape;
   const h=special?Math.max(.17,b.y+extent(b)[4]+Math.hypot(a.H,a.R,a.R)+.012):Math.max(.15,b.y+b.H+a.H*.5+(a.type==='mug'?.075:a.R)+Math.max(.052,b.type==='mug'?.08:b.R+.007));
   let follow;
-  let x=to?b.x-sign*(a.H+.027):a.x;
+  // 유리컵 → 비커의 5 mm 실측 두 지점 사이에서 수평 여유를 보간한다.
+  // 총 생성량에는 공중과 받침대의 물도 있으므로 현재 출발 컵의 승인 수량만 쓴다.
+  const ml=(s.inv?.counts?.[from+1]??0)*(s.unit??0);
+  const fraction=a.type==='glass'&&b.type==='beaker'&&s.d===.005?
+    Math.max(0,Math.min(1,(ml-60)/90)):0;
+  const lead=.027+.015*fraction;
+  let x=to?b.x-sign*(a.H+lead):a.x;
   let z=to?b.z:a.z;
   if(to&&special){
     const receive=b.shape?model(b.type).ports.find(p=>p.to==='outside'):null;
@@ -117,4 +124,75 @@ export function landing(target,point,velocity,g,r){
     first={time:t,port:port.id,position,offset,inside};
   }
   return first;
+}
+// 자동 동작 중에만 다음 강체 자세를 복사본에서 예측한다. 입력·수량은 수정하지 않는다.
+export function motionWindow(s,budgetUs){
+  if(!s.action||s.pour||!s.n||s.cups.some(c=>c.shape))return null;
+  const wall=Math.max(.68,...s.cups.map(c=>{
+    const b=bounds(c);
+    return .24+4.8*Math.hypot(...b.slice(0,3).map((x,i)=>Math.max(Math.abs(x),Math.abs(b[i+3]))));
+  }));
+  const us=Math.floor(Math.min(4166,1e6*.25*s.d/(wall+s.maxSpeed+.35),budgetUs));
+  if(us<1||budgetUs<us*2)return null;
+  const {cups,targets,action,time}=s;
+  const next=structuredClone({cups,targets,action,time,blockedUntil:s.blockedUntil,obstacle:s.obstacle});
+  const frames=[];
+  for(let i=0;i<Math.min(16,Math.floor(budgetUs/us))&&next.action;i++){
+    advance(next,us/1e6);
+    if(next.obstacle)return null;
+    frames.push(next.cups.map(c=>({...c})));
+    next.time=(Math.round(next.time*1e6)+us)/1e6;
+  }
+  return frames.length>=2?{frames,us,wall,next}:null;
+}
+export function adjustRoute(current,proposal){
+  if(['jobId','epoch','planId','step','throughSeq'].some(k=>current[k]!==proposal[k])||
+    !proposal.safe||!proposal.improved||!(proposal.returnTime<=proposal.remaining)||
+    current.replacedAt===current.step||!proposal.offsets.length)return null;
+  const delta=[0,1].map(k=>-proposal.offsets.map(p=>p[k]).sort((a,b)=>a-b)[proposal.offsets.length>>1]);
+  return Math.hypot(...delta)>proposal.clearance?delta:null;
+}
+export function routeOptions(s,target){
+  const source=s.cups[0],input={cups:s.cups,time:s.time,d:s.d,unit:s.unit,inv:s.inv};
+  path(input,0,true);
+  if(!input.action)return [];
+  const center=[0,0,0];
+  let n=0;
+  for(let i=0;i<s.n;i++)if(s.inv.place[i]===1){
+    const q=local(source,s.x[i],s.y[i],s.z[i]);
+    for(let k=0;k<3;k++)center[k]+=q[k];
+    n++;
+  }
+  if(!n)return [];
+  for(let k=0;k<3;k++)center[k]/=n;
+  const rows=[];
+  for(const port of openings(source)){
+    const point=port.center.map(x=>x/1000);
+    const toe=center[0]-point[0];
+    const action=structuredClone(input.action),poses=action.points;
+    const high=poses[0];
+    // 앞코를 목보다 높게 들어 올린 뒤 입술을 향해 회전한다.
+    if(source.shape&&Math.abs(toe)>s.d)poses.splice(1,0,{...high,a:-Math.sign(toe)*.72});
+    const pose=poses.at(-1);
+    const origin=world(pose,...point);
+    const wall=wallVelocity(pose,...origin);
+    const velocity=wall.map((v,k)=>v+(k===0?Math.sqrt(2*s.g*Math.max(s.d,Math.abs(toe))):0));
+    const hit=landing(target,origin,velocity,s.g,s.d/2);
+    if(!hit)continue;
+    const [dx,,dz]=hit.offset;
+    pose.x-=dx;pose.z-=dz;
+    const start=world(pose,...point);
+    let previous=start,reason=null;
+    const pieces=Math.ceil(hit.time/.002);
+    for(let j=1;j<=pieces;j++){
+      const t=hit.time*j/pieces;
+      const p=start.map((v,k)=>v+velocity[k]*t-(k===1?.5*s.g*t*t:0));
+      if(sweep(target,previous,p,s.d/2)){reason='중간 벽';break;}
+      previous=p;
+    }
+    const clearance=(port.radius??source.R*1000)*.001-s.d/2;
+    rows.push({portId:port.id,poses,flightTime:hit.time,offset:hit.offset,clearance,
+      reason:reason||(clearance<=0?'출구 협소':null),action});
+  }
+  return rows;
 }

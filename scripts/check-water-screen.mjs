@@ -47,18 +47,24 @@ try{
         advance(arrival+k*.01);
         for(let i=0;i<s.n;i++)points.set([s.x[i],s.y[i],s.z[i],s.rho[i],s.u[i],s.v[i],s.w[i],0,
           s.classes[i].value,0,0,0,0,0,0,s.inv.place[i]],16*i);
-        device.queue.writeBuffer(buffers[0],0,points,0,s.n*16);
-        for(const side of [false,true])for(const rounds of [2,4]){
-          const view=side?[0,0,1,0,0,1,0,0,-1,0,0,0,0,-center*scale,-4-x*scale,1]:
-            [1,0,0,0,0,1,0,0,0,0,1,0,-x*scale,-center*scale,-4,1];
-          render.camera({view,proj,scale,width,height,mode:'surface',meshes:[],transmission:1,selected:0,rounds});
-          render.draw(0,s);
-          await device.queue.onSubmittedWorkDone();
-          const bitmap=canvas.transferToImageBitmap();
-          read.clearRect(0,0,width,height);read.drawImage(bitmap,0,0);bitmap.close();
-          const data=read.getImageData(0,0,width,height).data;
-          const mask=Uint8Array.from({length:width*height},(_,i)=>Number(data[i*4+3]>0));
-          rows.push({step:s.step,time:s.time,side,rounds,...maskStats(mask,width)});
+        // 원래 알파 마스크를 보존하고, 이웃 없는 물방울을 분리한 화면을 한 번 더 측정한다.
+        const isolated=[];
+        for(let i=0;i<s.n;i++)if(s.classes[i].value===3&&s.nearCount[i]===0&&s.y[i]>=bottom-s.d)isolated.push(i);
+        for(const streamOnly of [false,true]){
+          if(streamOnly)for(const i of isolated)points[16*i+1]=-1;
+          device.queue.writeBuffer(buffers[0],0,points,0,s.n*16);
+          for(const side of [false,true])for(const rounds of [2,4]){
+            const view=side?[0,0,1,0,0,1,0,0,-1,0,0,0,0,-center*scale,-4-x*scale,1]:
+              [1,0,0,0,0,1,0,0,0,0,1,0,-x*scale,-center*scale,-4,1];
+            render.camera({view,proj,scale,width,height,mode:'surface',meshes:[],transmission:1,selected:0,rounds});
+            render.draw(0,s);
+            await device.queue.onSubmittedWorkDone();
+            const bitmap=canvas.transferToImageBitmap();
+            read.clearRect(0,0,width,height);read.drawImage(bitmap,0,0);bitmap.close();
+            const data=read.getImageData(0,0,width,height).data;
+            const mask=Uint8Array.from({length:width*height},(_,i)=>Number(data[i*4+3]>0));
+            rows.push({step:s.step,time:s.time,streamOnly,isolated:isolated.map(i=>s.id[i]),side,rounds,...maskStats(mask,width)});
+          }
         }
       }
       const error=await device.popErrorScope();
@@ -66,14 +72,15 @@ try{
       return {width,height,arrival,rows};
     }finally{device.destroy();}
   });
-  assert.equal(result.rows.length,124);
+  assert.equal(result.rows.length,248);
   assert.ok(result.rows.every(r=>r.components>0));
   const groups=[];
-  for(const side of [false,true])for(const rounds of [2,4]){
-    const rows=result.rows.filter(r=>r.side===side&&r.rounds===rounds);
-    groups.push({side,rounds,frames:rows.length,disconnected:rows.filter(r=>r.components>1).length,
+  for(const streamOnly of [false,true])for(const side of [false,true])for(const rounds of [2,4]){
+    const rows=result.rows.filter(r=>r.streamOnly===streamOnly&&r.side===side&&r.rounds===rounds);
+    groups.push({streamOnly,side,rounds,frames:rows.length,disconnected:rows.filter(r=>r.components>1).length,
       longest:Math.max(...rows.map(r=>r.longest)),empty:rows.reduce((a,r)=>a+r.empty,0)});
   }
   console.log(JSON.stringify({chrome:browser.version(),groups,...result}));
-  if(process.argv.includes('--strict')&&groups.some(g=>g.rounds===4&&(g.disconnected||g.empty)))process.exitCode=1;
+  if(process.argv.includes('--strict')&&groups.some(g=>!g.streamOnly&&g.rounds===4&&(g.disconnected||g.empty)))process.exitCode=1;
+  if(process.argv.includes('--strict-stream')&&groups.some(g=>g.streamOnly&&(g.disconnected||g.empty)))process.exitCode=1;
 }finally{await browser?.close();await server.close();}

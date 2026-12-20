@@ -1,6 +1,6 @@
 // 깊이와 두께를 한 번에 누적하고 경계 보존 필터로 자유 수면의 법선을 복원한다.
 struct Point {p:vec4f, v:vec4f, normal:vec4f, wall:vec4f}
-struct Camera {view:mat4x4f, proj:mat4x4f, params:vec4f, options:vec4f, tap:vec4f}
+struct Camera {view:mat4x4f, proj:mat4x4f, params:vec4f, options:vec4f, tap:vec4f, flow:vec4f}
 struct Transform {matrix:mat4x4f, clip:vec4f}
 struct Face { @builtin(position) loc:vec4f, @location(0) gap:f32 }
 @group(0) @binding(0) var<uniform> camera:Camera;
@@ -46,19 +46,23 @@ fn jetCell(p:vec3f)->vec3i{return vec3i(floor(p/(2.*camera.params.w)));}
 fn bucket(c:vec3i)->u32{
   return ((u32(c.x)*73856093u) ^ (u32(c.y)*19349663u) ^ (u32(c.z)*83492791u))&65535u;
 }
+fn falling(a:Point)->bool{
+  return camera.flow.x>0.&&a.p.y>camera.tap.z&&a.p.y<=camera.tap.y+camera.params.w&&
+    floor(a.normal.x)!=3.&&a.v.y<-.12&&length(a.p.xz-vec2f(camera.tap.x,camera.flow.w))<.012;
+}
 @compute @workgroup_size(64)
 fn jetBin(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i>=u32(camera.options.x)){return;}
   let a=points[i];
-  if(floor(a.normal.x)!=1.||a.p.y<=camera.tap.z){return;}
+  if(!falling(a)){return;}
   links[i]=atomicExchange(&counts[bucket(jetCell(a.p.xyz))],i+1u);
 }
 fn jetAxis(i:u32,a:Point)->vec4f{
   let sphere=vec4f(0.,1.,0.,1.);
   var sum=vec3f(0.);
   var xx=vec3f(0.);var yy=xx;var zz=xx;
-  var count=0.;
+  var count=0.;var speed=-a.v.y;
   let center=jetCell(a.p.xyz);
   for(var k=0;k<27;k++){
     let cell=center+vec3i(k%3,k/3%3,k/9)-vec3i(1);
@@ -68,13 +72,20 @@ fn jetAxis(i:u32,a:Point)->vec4f{
       cursor=links[j];
       let b=points[j];
       if(i==j||streams[i]!=streams[j]||a.wall.w!=b.wall.w||a.normal.y!=b.normal.y||any(jetCell(b.p.xyz)!=cell)){continue;}
-      let delta=(b.p.xyz-a.p.xyz)/camera.params.w;
+      let d=camera.params.w;
+      if(f32(max(i,j)-min(i,j))*d*d*d>.025*camera.flow.x){continue;}
+      let delta=(b.p.xyz-a.p.xyz)/d;
       if(dot(delta,delta)>4.){continue;}
-      count+=1.;sum+=delta;
+      count+=1.;sum+=delta;speed-=b.v.y;
       xx+=delta.x*delta;yy+=delta.y*delta;zz+=delta.z*delta;
     }
   }
-  if(count<3.){return sphere;}
+  if(count==0.){return sphere;}
+  let radius=sqrt(camera.flow.x*(count+1.)/(3.14159265*speed));
+  let d=camera.params.w;
+  let contraction=clamp((radius-.84*d)/max(.001,.008-.5*d),.08,1.);
+  shapes[2u*i+1u]=vec4f(contraction,radius,count,0.);
+  if(count<3.||camera.tap.w!=4.){return sphere;}
   let mean=sum/count;
   xx-=sum.x*mean;yy-=sum.y*mean;zz-=sum.z*mean;
   let total=xx.x+yy.y+zz.z;
@@ -97,24 +108,29 @@ fn jetShapes(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i>=u32(camera.options.x)){return;}
   let a=points[i];
-  if(floor(a.normal.x)==1.&&a.p.y>camera.tap.z){shapes[i]=jetAxis(i,a);}
+  if(falling(a)&&streams[i]==u32(camera.flow.y)){
+    shapes[2u*i+1u]=vec4f(1.,0.,0.,0.);
+    shapes[2u*i]=jetAxis(i,a);
+  }
 }
 @vertex fn particle(@builtin(vertex_index) k:u32,@builtin(instance_index) i:u32)->Vertex{
   let a=points[i];
   let q=camera.params;
   var world=a.p.xyz;
   let tap=camera.tap;
-  if(q.z==0&&floor(a.normal.x)==1&&world.y>tap.z&&length(world.xz-vec2f(tap.x,0))<.012){
-    let c=1.-(.42+.48*clamp((tap.y-world.y)/.05,0.,1.))*min(1.,(world.y-tap.z)/.015);
-    world=vec3f(tap.x+(world.x-tap.x)*c,world.y,world.z*c);
+  let jet=q.z==0.&&falling(a)&&streams[i]==u32(camera.flow.y);
+  if(jet){
+    let c=axes[2u*i+1u].x;
+    world=vec3f(tap.x+(world.x-tap.x)*c,world.y,mix(camera.flow.w,world.z,c));
   }
   let p=camera.view*vec4f(world*q.x,1.);
   let uv=array<vec2f,6>(vec2f(-1.,-1.),vec2f(1.,-1.),vec2f(1.,1.),vec2f(-1.,-1.),vec2f(1.,1.),vec2f(-1.,1.))[k];
   let speed=length(a.v.xyz);
   var stretch=select(1.,min(2.5,1.+.004*speed/q.w),q.z==0.&&floor(a.normal.x)==1.);
   var direction3=a.v.xyz/max(speed,.00001);
-  if(tap.w==4.&&q.z==0.&&floor(a.normal.x)==1.&&a.p.y>tap.z){
-    let shape=axes[i];
+  if(q.z==0.&&a.p.y>tap.z){stretch=1.;}
+  if(jet){
+    let shape=axes[2u*i];
     direction3=shape.xyz;stretch=shape.w;
   }
   let axis=vec4f((camera.view*vec4f(direction3,0.)).xyz,stretch);

@@ -1,7 +1,7 @@
 // 폐쇄 수조에서 고정 질량 두 상의 밀도, 운동량과 기체 수송을 적분한다.
 import {add,finish,save} from './particles.js';
 import {pairs} from './neighbors.js';
-import {startTracking,loadPocketCase,trackFlux,readPockets,pocketSummary} from './pockets.js';
+import {couplePocketPressure,startTracking,loadPocketCase,trackFlux,readPockets,pocketSummary} from './pockets.js';
 export {pocketCases,pocketSpacing} from './pockets.js';
 import {project,contains,sweep} from './boundaries.js';
 import {vessel} from './vessels.js';
@@ -65,11 +65,12 @@ export function stepTwo(s,dt){
   const {x,y,z,u,v,w,dx,dy,dz,dr,d,n,ref,phase,rho,p,tx,ty,tz,sound:c}=s;
   save(s);
   const pair=pairs(s),buf=[0,0];
-  if(s.log&&s.step&&s.step%8===0)readPockets(s,pair);
+  if(s.log&&s.step&&(s.couplePressure||s.step%8===0))readPockets(s,pair);
   for(let i=0;i<n;i++){
     dx[i]=dy[i]=dz[i]=dr[i]=tx[i]=ty[i]=tz[i]=0;
     p[i]=c*c*ref[phase[i]]*(rho[i]-1);
   }
+  if(s.log&&s.couplePressure)couplePocketPressure(s,pair,dt);
   for(let k=0;k<pair.count;k++){
     const i=pair.a[k],j=pair.b[k],r=pair.r[k],f=1/(d*r);
     const a=(x[j]-x[i])*f,b=(y[j]-y[i])*f,h=(z[j]-z[i])*f;

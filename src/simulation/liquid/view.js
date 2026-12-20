@@ -2,6 +2,7 @@
 import * as T from 'three';
 import { attachFlyCamera } from '../../fly-camera.js';
 import { radius, lip } from './vessels.js';
+import {impactHistory} from './optics.js';
 
 import {rotation} from './pose.js';
 import {extract,model} from './geometry/compile.js';
@@ -83,7 +84,17 @@ export function shell(b) {
 // 시선에 비스듬한 부분만 밝히므로 삼각형 모서리나 선택용 메시를 추가하지 않는다.
 function glassShader(shader){
   shader.uniforms.outline=this.userData.outline;
-  shader.fragmentShader='uniform float outline;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+  shader.uniforms.wet=this.userData.wet;
+  shader.vertexShader='varying vec3 cupPoint;\n'+shader.vertexShader.replace('#include <begin_vertex>',
+    '#include <begin_vertex>\n cupPoint = position;');
+  shader.fragmentShader='uniform float outline; uniform vec4 wet[8]; varying vec3 cupPoint;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+    float film = 0.;
+    for (int i=0; i<8; ++i) {
+      if(wet[i].w<=0.) break;
+      vec3 delta = (cupPoint-wet[i].xyz) * vec3(180.,100.,180.);
+      film += wet[i].w*exp(-dot(delta,delta));
+    }
+    outgoingLight = mix(outgoingLight, vec3(.32,.8,1.), min(.55,film));
     float rim = outline * pow(max(0., 1. - abs(dot(normal, normalize(vViewPosition)))), 3.);
     outgoingLight = mix(outgoingLight, vec3(.58,.94,1.), rim);
     diffuseColor.a = mix(diffuseColor.a, 1., rim);
@@ -96,6 +107,7 @@ export function appearance(group,shellMode,transparency,outline,clip){
   for(const o of group.children){
     const m=o.material,cut=shellMode==='cut';
     if(!m.userData.outline){
+      m.userData.wet={value:Array.from({length:8},()=>new T.Vector4(0,0,0,0))};
       m.userData.outline={value:0};
       m.userData.original=m.color.clone();
       m.onBeforeCompile=glassShader;
@@ -147,6 +159,7 @@ export function createView(host,actions){
   mesh(tap,new T.CylinderGeometry(.011,.011,.012,48),metal,0,.002);
   const valve=mesh(tap,new T.CylinderGeometry(.0112,.0112,.002,40),{color:0x3aedc9},0,-.001);
   const cups=[], halos=[],axes=new T.Group();
+  let impacts;
   lab.add(axes);
   for(const [i,key] of ['rx','ry','a'].entries()){
     const color=[0xff7a62,0x74dfae,0x77bcff][i];
@@ -217,8 +230,11 @@ export function createView(host,actions){
     for(const [i,c] of cups.entries()){
       c.visible=i<s.cups.length;halos[i].visible=false;
     }
-    tap.position.set(s.nozzle,s.height,0);
+    tap.position.set(s.nozzle,s.height,s.nozzleZ??0);
     valve.material.emissive.setHex(s.pour?0x00ffd0:0x001511);
+    const effects=scene.userData.rounds===4&&mode==='surface'&&s.layout===2&&!s.multi&&!s.resident;
+    if(!effects)impacts=null;
+    const events=scene.userData.impacts=effects?(impacts??=impactHistory()).approve(s):[];
     for(const [i,c] of s.cups.entries()){
       const shape=c.shape?c.type:c.type+c.profile.at(-1)[1];
       if(cups[i]?.userData.type!==shape){
@@ -232,6 +248,9 @@ export function createView(host,actions){
         }
       }
       cups[i].position.set(c.x,c.y,c.z);
+      const marks=events.filter(e=>e.cupId===i);
+      const wet=cups[i].children[0].material.userData.wet.value;
+      wet.forEach((v,j)=>marks[j]?v.set(...marks[j].point,marks[j].strength):v.set(0,0,0,0));
       cups[i].quaternion.copy(rotation(c));
       halos[i].position.set(c.x,.00045,c.z);
       halos[i].visible=!s.multi&&i===selected;

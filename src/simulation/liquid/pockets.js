@@ -151,7 +151,7 @@ export function observe(log,s,pair){
       a.inheritedG[largest.id]===a.massG;
     const reference=fixed?largest.reference:null;
     a.predictedPa=reference?reference.pressure*(reference.volume/a.volume)**gamma:null;
-    a.reference=a.outer?null:reference??{volume:a.volume,pressure:a.absolutePa};
+    a.reference=a.outer?null:reference??{volume:a.volume,pressure:a.absolutePa,massG:a.massG};
     a.ventedMassG=a.outer?a.massG-parents.reduce((sum,p)=>sum+(p.outer?a.inheritedG[p.id]:0),0):0;
     a.delta=external==null?null:a.pressure-external;
     if(a.age>=3){count++;volume+=a.volume;sum+=a.pressure*a.volume;}
@@ -381,4 +381,61 @@ export async function compareGasGPU(device,s,pair,signal){
   const result=await labelGas(device,s,pair,signal);
   if(s.step!==step)throw Error('기체 시험 중 승인 스텝 변경');
   return {...verifyGasLabels(s,pair,result.labels,result.converged),passes:result.passes};
+}
+
+// 단위는 mL, g, g/s, m², Pa, N·s. 연결 변경 때 observe가 기준 상태와 계보를 다시 정한다.
+export function stepPocketPressure(components,ports,dt,{atmosphere=101325,gamma=1}={}){
+  const reject=reason=>({ok:false,reason});
+  if(!(dt>0&&atmosphere>0&&gamma>=1&&Number.isFinite(dt+atmosphere+gamma)))return reject('parameters');
+  const out=[],ids=new Set(components.map(c=>c.id)),seen=new Map(),mass=new Map();
+  if(ids.size!==components.length)return reject('duplicate');
+  let ventMassG=0;
+  for(const port of ports){
+    const {component,id,rateG}=port;
+    if(!ids.has(component)||id==null||!Number.isFinite(rateG))return reject('port');
+    if(seen.has(id)){
+      const prev=seen.get(id);
+      if(prev.rateG!==rateG||prev.component!==component)return reject('conflict');
+      continue;
+    }
+    seen.set(id,port);
+    const change=rateG*dt;
+    mass.set(component,(mass.get(component)||0)+change);
+    ventMassG+=change;
+  }
+  for(const c of components){
+    const {volume,areaVector=[0,0,0]}=c;
+    const change=mass.get(c.id)??0,massG=c.massG+change;
+    if(c.converged===false||!(volume>0&&c.massG>0&&massG>0&&Number.isFinite(volume+massG)))return reject('state');
+    const base=c.reference??{pressure:c.absolutePa??atmosphere,volume,massG:c.massG};
+    if(!(base.pressure>0&&base.volume>0&&base.massG>0))return reject('reference');
+    if(gamma!==1&&massG!==base.massG)return reject('temperature');
+    const absolutePa=c.outer?atmosphere:base.pressure*(base.volume/volume)**gamma*(massG/base.massG);
+    const impulse=areaVector.map(v=>v*(absolutePa-atmosphere)*dt);
+    if(!(absolutePa>0&&Number.isFinite(absolutePa))||impulse.length!==3||!impulse.every(Number.isFinite))return reject('pressure');
+    const reference=c.outer?null:change?{volume,massG,pressure:absolutePa}:base;
+    out.push({...c,absolutePa,volume,massG,impulse,reference,ventMassG:change});
+  }
+  return {ok:true,components:out,ventMassG};
+}
+
+// 입자 재분류로 이월한 통기 질량은 다시 더하지 않는다. 계면의 기존 기체압을 대체한다.
+export function couplePocketPressure(s,pair,dt){
+  const ids=s.log.previous,components=s.log.sample.components;
+  if(s.log.maxResidual||ids.size!==s.mass0[1])throw Error('기체 질량 이월 오류');
+  const atmosphere=s.atmospherePa??101325;
+  const input=components.map(c=>({...c,areaVector:[0,0,0]}));
+  const index=new Map(input.map(c=>[c.id,c]));
+  for(let k=0;k<pair.count;k++){
+    const i=pair.a[k],j=pair.b[k];
+    if(s.phase[i]===s.phase[j])continue;
+    const gas=s.phase[i]?i:j,area=index.get(ids.get(s.id[gas]).id).areaVector;
+    const f=(i===gas?1:-1)*2*s.d**2/(s.rho[i]*s.rho[j]);
+    area[0]+=f*pair.gx[k];area[1]+=f*pair.gy[k];area[2]+=f*pair.gz[k];
+  }
+  const next=stepPocketPressure(input,[],dt,{atmosphere,gamma:s.gasGamma??1});
+  if(!next.ok)throw Error('기체 압력 결합 실패 · '+next.reason);
+  const pressures=new Map(next.components.map(c=>[c.id,c.absolutePa-atmosphere]));
+  for(let i=0;i<s.n;i++)if(s.phase[i])s.p[i]=pressures.get(ids.get(s.id[i]).id);
+  s.log.pressure=next;
 }

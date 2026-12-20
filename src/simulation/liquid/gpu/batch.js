@@ -18,6 +18,42 @@ export function dispatchCount(cap,budgetUs,previousUs){
   const step=previousUs>0?Math.min(4166,.8*previousUs):650;
   return Math.max(1,Math.min(cap,Math.ceil(budgetUs/step)));
 }
+export const batchCaps=[8,12,16,20,24,28,32];
+export function chooseBatch(history,budgetUs,interactive,initial=16,previousUs){
+  let cap=initial,best=0,reason='기본 상한';
+  for(const value of batchCaps){
+    const rows=history.filter(r=>r.cap===value).slice(-20);
+    if(rows.length<20||rows.some(r=>r.failed||!(r.p95<=1000/30)))continue;
+    const cost=rows.reduce((v,r)=>v+r.elapsedMs+(r.retryMs??0),0);
+    const gain=rows.reduce((v,r)=>v+r.simulatedUs,0)/cost;
+    if(cost>0&&gain>best){best=gain;cap=value;reason='승인 처리량';}
+  }
+  if(interactive){cap=Math.min(8,cap);reason='조작 대기';}
+  return {cap,count:dispatchCount(cap,budgetUs,previousUs),reason};
+}
+export function batchTuner(initial){
+  let cap,window,history,bin,previous,trial;
+  function reset(){cap=initial;window=[];history=[];previous=trial=null;}
+  reset();
+  return {
+    reset,
+    next(n){if(bin!==n>>10){reset();bin=n>>10;}return trial??cap;},
+    record(row){
+      if(row.failed||row.p95>1000/30){
+        cap=Math.max(8,cap-4);trial=previous=null;window=[];history=[];return;
+      }
+      window.push(row);history.push(row);
+      if(history.length>100)history.shift();
+      if(window.length<20)return;
+      window=[];
+      const candidate=chooseBatch(history,50000,false,cap).cap;
+      if(previous===candidate&&trial===candidate)cap=candidate;
+      previous=candidate;
+      trial=candidate!==cap?candidate:cap<32?cap+4:28;
+      if(history.slice(-20).every(r=>r.cap===trial)&&candidate===cap)trial=null;
+    }
+  };
+}
 export function batchSizer(max){
   const samples=[];
   function p95(key){
@@ -52,6 +88,17 @@ export function verifyCommit(key,current,rows){
   if(!Number.isInteger(rows)||rows<1||rows>key.size)throw RangeError('승인 길이 불일치');
   return key.baseStep+rows;
 }
+export function approvalPrefix(rows,budgetUs){
+  let elapsedUs=0,peak=0,maxCorrection=0,n=0;
+  for(const [i,row] of rows.entries()){
+    const {us,flags,sum,id}=row,p=row.peak??row.f?.[9]??0,d=row.shift??row.f?.[35]??0;
+    if(flags||!Number.isInteger(us)||us<1||elapsedUs+us>budgetUs||sum!==row.n||
+        id!=null&&!(Number.isSafeInteger(id)&&id>0)||!(p>=0&&p<=.02&&d>=0&&d<=.05))
+      return {validPrefix:i,firstFailure:i,flags:flags||1,elapsedUs,n,peak,maxCorrection};
+    n=row.n;elapsedUs+=us;peak=Math.max(peak,p);maxCorrection=Math.max(maxCorrection,d);
+  }
+  return {validPrefix:rows.length,firstFailure:null,flags:0,elapsedUs,n,peak,maxCorrection};
+}
 export function verifyBatch(rows,budgetUs){
   let used=0;
   for(const [prefix,{us,flags,n,sum}] of rows.entries()){
@@ -69,6 +116,16 @@ export function verifyBatch(rows,budgetUs){
   if(used<1||used>budgetUs)throw RangeError('GPU 시간 예산 오류');
   return used;
 }
+function finiteSum(w){
+  const f=new Float32Array(w.buffer,w.byteOffset,w.length);
+  let sum=f[8]+f[9];
+  for(let j=0;j<w[26]&&j<8;j++){
+    const at=40+4*j;
+    if(w[at+3]>2)return NaN;
+    sum+=f[at]+f[at+1]+f[at+2];
+  }
+  return sum;
+}
 export function decodeBatch(raw,stride,size,s,budgetUs){
   const rows=[];
   for(let k=0;k<size;k++){
@@ -78,11 +135,15 @@ export function decodeBatch(raw,stride,size,s,budgetUs){
     rows.push({w,f,us:w[18],n:w[16],flags:w[10]|| (w[14]>1024?3:0),counts,sum:counts.reduce((a,b)=>a+b,0)});
   }
   const used=verifyBatch(rows,budgetUs);
+  if(s.adaptive!==false&&approvalPrefix(rows,budgetUs).firstFailure!=null)
+    throw RangeError('GPU 승인 잔차 또는 변위 오류');
   let rem=Math.round(s.remainder*1e9),n=s.n,left=budgetUs;
   for(const {w,us} of rows){
     if(s.indirect&&(w[80]!==Math.ceil(w[16]/64)||w[81]!==1||w[82]!==1))
       throw RangeError('GPU 간접 작업 수 불일치');
     left-=us;
+    if(!w[20]||s.unit!=null&&w[20]!==Math.round(s.unit*1e9)||!Number.isFinite(finiteSum(w))||w[26]>8)
+      throw RangeError('GPU 입자 또는 체적 단위 오류');
     checkInlet(rem,w[27],w[26],w[28],w[21],w[20]);
     n+=w[26];rem=w[21];
     if(n!==w[16]||n>s.capacity||w[17]!==left||w[26]>8)throw RangeError('GPU 생성 기록 불일치');

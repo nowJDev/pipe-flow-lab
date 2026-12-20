@@ -94,6 +94,6 @@ const meshes=[32,64,96,0].map(resolution=>{
   const after=sample();
   assert.deepEqual(after.buffer,original);
   assert.equal(after.step,before.step);
-  return {resolution,triangles:mesh.triangles,reason:mesh.reason,level:levelStats(mesh,cup,before.totals.a)};
+  return {resolution,audit:mesh.audit,triangles:mesh.triangles,reason:mesh.reason,level:levelStats(mesh,cup,before.totals.a)};
 });
 console.log(JSON.stringify({arrival,frames:31,rows,results,meshes,poolTime:pool.time,path:'CPU orthographic',finalCanvas:false}));

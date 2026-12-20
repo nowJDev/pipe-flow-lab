@@ -144,7 +144,7 @@ export async function checkGallery(page){
 }
 
 // 브라우저의 정적 784쌍 검사와 독립적으로 동일한 자동 따르기를 CPU에서 실제 적분한다.
-export function transferMatrix({mm=5,fill=10,limit=0,offset=0,simulate=transferTrial}={}){
+export function transferMatrix({mm=5,fill=10,limit=0,offset=0,policy="baseline",simulate=transferTrial}={}){
   if(![4,5].includes(mm)||!Number.isFinite(fill)||fill<=0||fill>400||
      !Number.isInteger(limit)||limit<0||!Number.isInteger(offset)||offset<0)throw RangeError('검사 범위 오류');
   const rows=[],counts={unavailable:0,rejected:0,untested:0,failed:0,passed:0};
@@ -152,7 +152,7 @@ export function transferMatrix({mm=5,fill=10,limit=0,offset=0,simulate=transferT
   let done=0;
   for(const a of keys)for(const b of keys){
     const cups=homes([a,b]),id=rows.length;
-    const row={id,a,b,initialMl:null,receivedMl:null,transferMl:null,netMl:null,remainingMl:null,airMl:null,trayMl:null,returned:null,leaks:null,residual:null,reason:null,eta:null,continuous:null};
+    const row={caseKey:["v1",a,b,mm,fill,policy,17,"cpu"].join("/"),id,a,b,initialMl:null,receivedMl:null,transferMl:null,netMl:null,remainingMl:null,airMl:null,trayMl:null,returned:null,leaks:null,residual:null,reason:null,eta:null,continuous:null};
     const spacing=spacingPlan(cups,mm);
     row.qualitative=spacing.cells<8;
     const closed=cups.some(c=>c.shape&&!model(c.type).ports.some(p=>p.to==='outside'));
@@ -179,7 +179,11 @@ export function transferMatrix({mm=5,fill=10,limit=0,offset=0,simulate=transferT
   const efficiency={n,min:values[0]??null,p05:values[Math.ceil(.05*n)-1]??null,
     median:n?(values[(n-1)>>1]+values[n>>1])/2:null};
   const targetMet=counts.untested||!eligible?null:counts.passed>=Math.ceil(.95*eligible);
-  return {mm,fill,offset,limit,counts,eligible,efficiency,targetMet,rows};
+  const tested=rows.filter(r=>['passed','failed'].includes(r.status));
+  const purposePassed=tested.filter(r=>r.purpose?.status==='pass').length;
+  const complete=eligible>0&&!counts.untested&&tested.every(r=>['pass','fail'].includes(r.purpose?.status));
+  const purposeMet=complete?purposePassed>=Math.ceil(.95*eligible):null;
+  return {mm,fill,offset,limit,policy,counts,eligible,efficiency,targetMet,purposePassed,purposeMet,rows};
 }
 function transferTrial(spec){
   return trial(experiment(spec));
@@ -190,14 +194,15 @@ export function assessAudit(result,stats){
   return {...result,continuous:{...stats,passed},auditPassed:!result.passed?false:passed};
 }
 async function run(spec,mode){
-  const s=experiment({...spec,recordPorts:mode==='ports'});
-  const check=mode==='audit'?sweepAudit():null;
-  const plan=mode==='search'?await search(s):null;
+  const candidate=mode==='candidate';
+  const s=experiment({...spec,recordPorts:mode!=='search'});
+  const check=mode==='audit'||mode==='baseline'||candidate?sweepAudit():null;
+  const plan=mode==='search'||candidate?await search(s,{certify:candidate}):null;
   if(plan?.reason)return {passed:false,reason:plan.reason,initialMl:s.initial*s.unit,remainingMl:s.initial*s.unit,
     receivedMl:0,airMl:0,trayMl:0,transferMl:0,netMl:0,returned:false};
   const result=trial(s,plan?.action,9,check);
-  if(check)return assessAudit(result,check.stats);
   if(plan)result.candidate=plan.selected.id;
+  if(check)return assessAudit(result,check.stats);
   return result;
 }
 if(workerData?.gallery){
@@ -208,8 +213,8 @@ if(workerData?.gallery){
 }else if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const [mm=5,limit=0,offset=0,fill=10]=process.argv.slice(2,6).map(Number);
   const mode=process.argv[6]??'baseline';
-  if(!['baseline','ports','audit','search'].includes(mode))throw Error('검사 모드 오류');
-  const options={mm,limit,offset,fill},queue=[],results=[];
+  if(!['baseline','ports','audit','search','candidate'].includes(mode))throw Error('검사 모드 오류');
+  const options={mm,limit,offset,fill,policy:mode},queue=[],results=[];
   transferMatrix({...options,simulate:spec=>{queue.push(spec);return {};}});
   let cursor=0;
   async function processQueue(){

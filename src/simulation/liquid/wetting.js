@@ -24,7 +24,7 @@ function fit(points){
   const r=Math.sqrt((sum-2*center*sy)/n+center*center);
   const angle=n>=4&&Math.abs(center)<r?Math.acos(-center/r)*180/Math.PI:null;
   const rms=angle==null?null:Math.sqrt(points.reduce((s,[x,y])=>s+(Math.hypot(x,y-center)-r)**2,0)/n);
-  return {angle,rms};
+  return {angle,rms,contactRadius:angle==null?null:Math.sqrt(r*r-center*center)};
 }
 
 // 50 ms마다 읽은 최근 5회가 2° 이내에서 정착해야 한다.
@@ -83,4 +83,23 @@ export function contactResult(rows,d,theta){
 export function equilibrium(rows,d){
   const last=rows.slice(-5);
   return stableContact(last.map((p,i)=>reliable(p,d)&&p.speed<=.01&&(!i||Math.abs(p.time-last[i-1].time-.05)<1e-8)?p.angle:null));
+}
+
+export function classifyContact(rows,d,targetDeg){
+  const initial=rows.find(p=>Math.abs(p.time-.1)<1e-8);
+  const first=initial&&reliable(initial,d)?initial.angle:null;
+  const settled=equilibrium(rows,d),valid=rows.filter(p=>reliable(p,d));
+  let lineSpeed=null;
+  const advancing=[],receding=[];
+  for(let i=1;i<rows.length;i++){
+    const a=rows[i-1],b=rows[i];
+    lineSpeed=null;
+    if(!reliable(a,d)||!reliable(b,d)||![a.contactRadius,b.contactRadius].every(Number.isFinite)||!(b.time>a.time))continue;
+    lineSpeed=(b.contactRadius-a.contactRadius)/(b.time-a.time);
+    if(lineSpeed>0)advancing.push(b.angle);
+    if(lineSpeed<0)receding.push(b.angle);
+  }
+  const error=first==null||settled==null?null:Math.max(Math.abs(first-targetDeg),Math.abs(settled-targetDeg));
+  return {first,equilibrium:settled,lineSpeed,validCount:valid.length,advancing,receding,dynamicValidated:null,
+    passed:error===null?null:error<=10,longTerm:error===null?null:error<=5};
 }

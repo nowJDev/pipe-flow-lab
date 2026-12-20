@@ -41,16 +41,24 @@ export function blocked(cache,i,j,d){
 }
 
 // 반경 2d의 poly6을 중점 적분한다. 기울기는 PBF에서 쓰는 무차원 좌표 기준이다.
-const quadrature=[];
-let sum=0;
-for(let i=-8;i<8;i++)for(let j=-8;j<8;j++)for(let k=-8;k<8;k++){
-  const x=(i+.5)/4,y=(j+.5)/4,z=(k+.5)/4,q=1-(x*x+y*y+z*z)/4;
-  if(q<=0)continue;
-  sum+=q**3;
-  quadrature.push([x,y,z,q**3,1.5*q*q]);
+const quadratures=new Map();
+function stencil(resolution){
+  if(![4,8,16].includes(resolution))throw RangeError('벽 지도 해상도 오류');
+  if(quadratures.has(resolution))return quadratures.get(resolution);
+  const quadrature=[],n=2*resolution;
+  let sum=0;
+  for(let i=-n;i<n;i++)for(let j=-n;j<n;j++)for(let k=-n;k<n;k++){
+    const x=(i+.5)/resolution,y=(j+.5)/resolution,z=(k+.5)/resolution,q=1-(x*x+y*y+z*z)/4;
+    if(q<=0)continue;
+    sum+=q**3;
+    quadrature.push([x,y,z,q**3,1.5*q*q]);
+  }
+  quadratures.set(resolution,{quadrature,sum});
+  return quadratures.get(resolution);
 }
-export function volumeField(d,distance,axial){
-  const nodes=new Map(),step=d/4;
+export function volumeField(d,distance,axial,resolution=4,locate,errorBound=null){
+  const {quadrature,sum}=stencil(resolution);
+  const nodes=new Map(),step=d/resolution;
   function sample(i,j,k){
     const key=(i*4096+j)*4096+k;
     if(nodes.has(key))return nodes.get(key);
@@ -63,7 +71,7 @@ export function volumeField(d,distance,axial){
     nodes.set(key,row);
     return row;
   }
-  return (X,Y,Z)=>{
+  const evaluate=(X,Y,Z)=>{
     const radius=Math.hypot(X,Z);
     const x=(axial?radius:X)/step,y=Y/step,z=axial?0:Z/step;
     const a=Math.floor(x),b=Math.floor(y),c=Math.floor(z),out=[0,0,0,0];
@@ -76,4 +84,20 @@ export function volumeField(d,distance,axial){
     if(axial){out[3]=out[1]*Z/(radius||1);out[1]*=X/(radius||1);}
     return out;
   };
+  return Object.assign(evaluate,{distance,step,d,locate,errorBound});
+}
+
+// 거리는 보간하지 않는다. 해석식의 거리 오차를 모르면 하한에 쓰지 않는다.
+export function sampleWall(point,map){
+  const distance=map.distance(...point),eps=map.step*.01;
+  const gradient=point.map((_,k)=>{
+    const p=point.slice(),q=point.slice();
+    p[k]+=eps;q[k]-=eps;
+    return map.distance(...p)-map.distance(...q);
+  });
+  const magnitude=Math.hypot(...gradient);
+  const [B,...g]=map(...point);
+  const region=distance<0?'solid':distance===0?'boundary':map.locate?.(...point)??'fluid';
+  return {distance,normal:magnitude?gradient.map(x=>x/magnitude):null,B:Math.max(0,Math.min(1,B)),
+    gradB:g.map(v=>v/map.d),errorBound:map.errorBound,region};
 }

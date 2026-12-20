@@ -6,7 +6,7 @@ import {materials} from './materials.js';
 import {bounds} from './pose.js';
 import {particles,timeStep,timedPBF,stepMicros,fields} from './particles.js';
 import {fill,emit} from './emitter.js';
-import {project} from './boundaries.js';
+import {project,rimConflict} from './boundaries.js';
 import {advance,path} from './motion.js';
 import {tryInterval} from './gpu/multirate.js';
 import {stepPBF} from './pbf.js';
@@ -27,15 +27,24 @@ export function control(s,m){
   if(s.box||m.seq<=s.lastSeq)return;
   s.lastSeq=m.seq;
   if(m.drain)drain(s);
-  if(m.inlet){
+  if(m.inlet&&!(s.action&&m.inlet.pour)){
     const {nozzle=s.nozzle,height=s.height,pour=s.pour}=m.inlet;
-    if(nozzle!==s.nozzle||height!==s.height||pour!==s.pour)s.streamId++;
+    if((m.inlet.nozzleZ??s.nozzleZ)!==s.nozzleZ||nozzle!==s.nozzle||height!==s.height||pour!==s.pour)s.streamId++;
     Object.assign(s,m.inlet,{block:''});
   }
-  if(m.pose){s.action=null;s.targets[m.id]=m.pose;}
+  if(m.pose){if(s.action)s.targets=structuredClone(s.cups);s.action=null;s.targets[m.id]=m.pose;}
   if(m.action){
     if(m.action==='stop'){s.action=null;s.targets=structuredClone(s.cups);}
-    else path(s,m.id,m.action==='transfer');
+    else if(!s.action){
+      if(m.requireContent&&!s.inv.counts[m.id+1]){s.block=(m.id?'B':'A')+' 용기가 비어 있습니다.';return;}
+      s.block='';
+      path(s,m.id,m.action==='transfer');
+      if(s.action){
+        Object.assign(s.action,{planId:m.seq,review:!!m.review,eventStart:s.inv.portEvents?.length??0});
+        s.reviewNote=m.review?'이송 경로 관측 중':'';
+        if(m.review){s.recordPorts=true;measure(s);}
+      }
+    }
   }
 }
 export function prepare(s,factor=1,budget=Infinity,resident=false){
@@ -102,16 +111,19 @@ export function cpuAdvance(s,budget=Infinity){
     if(span)return span;
   }
   const restore=rollbackPoint(s);
-  for(let attempt=0;attempt<3;attempt++){
+  const before=s.action?s.cups.map(c=>({...c})):null;
+  const attempts=before?7:3;
+  for(let attempt=0;attempt<attempts;attempt++){
     try{
       const dt=prepare(s,2**-attempt,budget);
       if(!dt)throw RangeError('재시도 시간 간격이 1 µs 미만입니다.');
       cpuStep(s,dt);
+      if(before&&rimConflict(before,s))throw Object.assign(Error('입술 접촉 구간 재계산 필요'),{retryPBF:true});
       if(s.correction)s.correction.retries=attempt;
       return dt;
     }catch(e){
       restore();
-      if(!e.retryPBF||attempt===2)throw e;
+      if(!e.retryPBF||attempt===attempts-1)throw e;
     }
   }
 }
@@ -132,6 +144,6 @@ export function snapshot(s,buffer){
   }
   const {n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
     block,obstacle,shortfall,lastSeq,unsent,action,backend,reason,model}=s;
-  return {layout:2,strideBytes:48,multi:s.box?summary(s):null,gas:s.gas,cap:s.cap,df:s.df,totals:s.box?{}:totals(s),material:s.material,buffer,n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
+  return {reviewNote:s.reviewNote,nozzleZ:s.nozzleZ??0,streamId:s.streamId,planId:action?.planId,layout:2,strideBytes:48,multi:s.box?summary(s):null,gas:s.gas,cap:s.cap,df:s.df,totals:s.box?{}:totals(s),material:s.material,buffer,n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
     supply:{createdMl:created*unit,remainderMl:s.remainder,unsentMl:unsent||0,requestedMl:s.requestedMl??0,block},block,obstacle,shortfall,lastSeq,unsent,active:action?.from,backend,reason,model};
 }

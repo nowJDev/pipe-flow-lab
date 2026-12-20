@@ -86,6 +86,9 @@ export function validateSupply(trace){
 
 export function qualifySeries(real,sim,audit){
   const passed=real.filter(s=>s.pass).length;
-  const safe=real.length===5&&sim.length===5&&real.every(s=>s.safe)&&sim.every(s=>s.safe&&s.pass)&&audit?.pass===true;
+  const cases=[...real,...sim];
+  const sameWorker=!cases.some(r=>r.worker!=null||r.backend!=null)||
+    cases.every(r=>r.worker&&r.worker===cases[0].worker&&r.backend==='WebGPU 상주');
+  const safe=sameWorker&&real.length===5&&sim.length===5&&real.every(s=>s.safe)&&sim.every(s=>s.safe&&s.pass)&&audit?.pass===true;
   return {passed,safe,pass:safe&&passed>=3};
 }

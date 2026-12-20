@@ -50,11 +50,18 @@ export function correct(s,p,dt,volume){
       dx[i]+=a;dy[i]+=b;dz[i]+=c;
       dx[j]-=a;dy[j]-=b;dz[j]-=c;
     }
+    // Δv = −dt·p/(ρ₀ d)·∇*W. 실제 속도에 적용한 두 보정만 누적한다.
+    if(s.recordPressure)for(let i=0;i<n;i++)s.pressure.values[i]-=lambda[i]*s.material.density*d/dt;
     for(let i=0;i<n;i++){u[i]+=dx[i];v[i]+=dy[i];w[i]+=dz[i];}
     contactVelocity(s);
   }
 }
 export function stepDF(s,dt,project){
+  if(s.recordPressure){
+    const values=s.pressure?.values??new Float64Array(s.capacity);
+    values.fill(0,0,s.n);
+    s.pressure={unit:'Pa',step:s.step+1,dt,values};
+  }
   save(s);
   project(s);
   let list=pairs(s);density(s,list);

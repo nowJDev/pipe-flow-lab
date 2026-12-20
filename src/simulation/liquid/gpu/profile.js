@@ -18,7 +18,27 @@ export function summarizeProfile(samples){
 export function profiler(enabled,device){
   // 구간별 빈도표로 오래된 측정도 보존한다. 장시간 계측은 양자화 폭을 기록한다.
   const groups=new Map(),slots=[];
-  let generation=0;
+  let generation=0,epoch=-1,lastId=-1;
+  const batches=new Map();
+  function statsFor(bucket){
+    if(!batches.has(bucket))batches.set(bucket,{requested:0,accepted:0,measured:0,quantized:0,retryMs:0});
+    return batches.get(bucket);
+  }
+  function measured(bucket,ns){
+    if(!(ns>=0&&Number.isFinite(ns)))return;
+    const a=statsFor(bucket);
+    a.measured++;if(!ns)a.quantized++;
+  }
+  function recordBatch(key,t){
+    if(!enabled||key.epoch<epoch||key.epoch===epoch&&key.batchId<=lastId)return;
+    epoch=key.epoch;lastId=key.batchId;
+    const bucket=Math.floor(t.n/1024)*1024;
+    const a=statsFor(bucket);
+    a.requested+=t.requestedSteps;a.accepted+=t.acceptedSteps;a.effective=a.accepted/a.requested;
+    a.retryMs+=t.retryMs??0;
+    measured(bucket,t.gpuNs);
+    add({effective:t.acceptedSteps/t.requestedSteps,simulatedUs:t.simulatedUs,cap:t.cap},t.n);
+  }
   function collect(bucket,row){
     if(!groups.has(bucket))groups.set(bucket,new Map());
     const metrics=groups.get(bucket);
@@ -63,11 +83,13 @@ export function profiler(enabled,device){
     collect('all',row);
     if(population!=null)collect(Math.floor(population/1024)*1024,row);
   }
-  function trace(population){
+  function trace(population,trackBatch=false){
     const token=generation,slot=slots.find(s=>!s.busy),names=[];
+    let reading=false;
     if(slot)slot.busy=true;
     else if(supported)dropped++;
     return {
+      cancel(){if(slot&&!reading)slot.busy=false;},
       pass(enc,name){
         if(!slot)return enc.beginComputePass();
         if(names.length>=1024){dropped++;return enc.beginComputePass();}
@@ -82,11 +104,18 @@ export function profiler(enabled,device){
       },
       read(){
         if(!slot)return;
-        slot.cpu.mapAsync(GPUMapMode.READ).then(()=>{
+        const ready=slot.cpu.mapAsync(GPUMapMode.READ);
+        reading=true;
+        ready.then(()=>{
           if(generation!==token)return;
           const ticks=new BigUint64Array(slot.cpu.getMappedRange());
+          if(names.length){
+            const ns=Number(ticks[2*names.length-1]-ticks[0]);
+            if(trackBatch)measured(Math.floor(population/1024)*1024,ns);
+            add({gpuSpan:ns/1e6,quantized:Number(ns===0)},population);
+          }
           names.forEach((name,i)=>add({[name]:Number(ticks[i*2+1]-ticks[i*2])/1e6},population));
-        }).catch(()=>dropped++).finally(()=>{slot.cpu.unmap();slot.busy=false;});
+        }).catch(()=>{if(generation===token)dropped++;}).finally(()=>{slot.cpu.unmap();slot.busy=false;});
       }
     };
   }
@@ -94,7 +123,7 @@ export function profiler(enabled,device){
     if(!enabled)return null;
     const byPopulation={};
     for(const [k,metrics] of groups)if(k!=='all')byPopulation[k]=stats(metrics);
-    return {timestamp:!!supported,dropped,...stats(groups.get('all')),byPopulation};
+    return {batches:Object.fromEntries(batches),timestamp:!!supported,dropped,...stats(groups.get('all')),byPopulation};
   }
-  return {add,trace,reset(){groups.clear();generation++;dropped=0;},report};
+  return {add,trace,recordBatch,reset(){groups.clear();batches.clear();epoch=lastId=-1;generation++;dropped=0;},report};
 }

@@ -51,3 +51,56 @@ export async function scoreFlights(device,target,origins,velocity,g,signal,batch
   }
   return hits;
 }
+// 후보 간에는 두 거리장만 공유한다. 실제 채택은 동일 초기량의 독립 CPU 재적분 이후에만 허용한다.
+export async function simulatePlans(device,snapshot,plans,signal){
+  const {integrate}=await import('./integrate.js');
+  const {copyState,trial}=await import('../transfer.js');
+  const {prepare}=await import('../engine.js');
+  const {totals}=await import('../inventory.js');
+  const {particleBuffers}=await import('../backend.js');
+  const study={device},rows=[],n=snapshot.capacity;
+  const bytes=particleBuffers(n).total+2*32*37184+131072;
+  const width=device?Math.min(4,Math.floor((snapshot.candidateBudget??67108864)/bytes),
+    Math.floor(device.limits.maxStorageBufferBindingSize/(64*n)),
+    Math.floor(64*device.limits.maxComputeWorkgroupsPerDimension/n)):0;
+  const eligible=width>0&&snapshot.model==='pbf'&&!snapshot.pour&&snapshot.cups.length===2;
+  async function run(plan,id){
+    const start=performance.now();
+    const s=copyState(snapshot);
+    s.action=structuredClone(plan);s.profile=false;
+    let gpu;
+    try{
+      if(!eligible)throw Error('후보 장치 또는 메모리 한도');
+      gpu=await integrate(s,null,null,null,study);
+      while(s.action&&s.time-snapshot.time<9-1e-6){
+        signal?.throwIfAborted();
+        const dt=prepare(s,1,9-(s.time-snapshot.time),true);
+        if(!dt)break;
+        await gpu.step(dt,s.n);
+      }
+      const t=totals(s);
+      const reason=s.action?'시간 초과':s.obstacle?'충돌':t.residual?'수지 불일치':null;
+      return {id,backend:'gpu',status:reason?'fail':'candidate',reason,steps:s.step-snapshot.step,
+        usefulMl:t.b,trayMl:t.tray,time:s.time-snapshot.time,elapsedMs:performance.now()-start};
+    }catch(e){
+      signal?.throwIfAborted();
+      const r=trial(copyState(snapshot),plan);
+      return {id,backend:'cpu',status:r.passed?'candidate':'fail',reason:r.reason,fallback:e.message,
+        usefulMl:r.receivedMl,trayMl:r.trayMl,time:r.time,steps:r.steps,elapsedMs:performance.now()-start};
+    }finally{gpu?.dispose();}
+  }
+  try{
+    for(let i=0;i<plans.length;i+=Math.max(1,width)){
+      signal?.throwIfAborted();
+      const batch=plans.slice(i,i+Math.max(1,width));
+      const settled=await Promise.allSettled(batch.map((p,k)=>run(p,i+k)));
+      for(const r of settled){
+        if(r.status==='rejected')throw r.reason;
+        rows.push({...r.value,bufferBudget:bytes*batch.length});
+      }
+    }
+    return rows;
+  }finally{
+    for(const field of new Set(study.maps))field.texture.destroy();
+  }
+}

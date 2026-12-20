@@ -77,7 +77,7 @@ fn predict(@builtin(global_invocation_id) tid:vec3u,@builtin(num_workgroups) gro
   dst[i]=next;
   // 묶음 경계에서는 항상 새 목록을 만든다. 예측이 끝나기 전에 한 레인이라도
   // 기준 위치에서 멀어지면 모든 행을 새 위치로 재구축한다.
-  if(cfg.tap.w>0.&&word(79u)!=0u&&word(38u)==0u){
+  if(cfg.tap.w>0.&&word(79u)!=0u&&word(38u)==0u&&i<word(84u)){
     let idx=2u*arrayLength(&src)+4u*i;
     let base=vec3f(bitcast<f32>(order[idx]),bitcast<f32>(order[idx+1u]),bitcast<f32>(order[idx+2u]));
     if(!(distance(next.p.xyz,base)<.199*cfg.fluid.y)){put(38u,1u);}
@@ -160,7 +160,36 @@ fn location(i:u32,k:u32)->u32{
 }
 @compute @workgroup_size(64)
 fn candidates(@builtin(global_invocation_id) tid:vec3u){
-  if(!refresh()){return;}
+  if(!refresh()){
+    // 새 입자만 생긴 경우 기존 행의 기준점을 움직이지 않는다.
+    let i=tid.x;
+    if(word(92u)==0u||word(26u)==0u||i>=particleCount()||settled()||word(37u)!=0u){return;}
+    let n=arrayLength(&src);
+    let before=word(84u);
+    var p=src[i].p.xyz;
+    var count=0u;
+    var first=0u;
+    if(i<before){
+      let k=2u*n+4u*i;
+      p=vec3f(bitcast<f32>(order[k]),bitcast<f32>(order[k+1u]),bitcast<f32>(order[k+2u]));
+      count=order[n+i];first=before;
+    }else{
+      for(var axis=0u;axis<3u;axis++){order[2u*n+4u*i+axis]=bitcast<u32>(p[axis]);}
+    }
+    for(var j=first;j<particleCount();j++){
+      if(j==i){continue;}
+      var q=src[j].p.xyz;
+      if(j<before){
+        let k=2u*n+4u*j;
+        q=vec3f(bitcast<f32>(order[k]),bitcast<f32>(order[k+1u]),bitcast<f32>(order[k+2u]));
+      }
+      if(distance(p,q)>2.4001*cfg.fluid.y){continue;}
+      if(count>=96u){put(10u,6u);return;}
+      order[location(i,count)]=j;count++;
+    }
+    order[n+i]=count;
+    return;
+  }
   let i=tid.x;
   if(i>=particleCount()){return;}
   let n=arrayLength(&src);
@@ -265,7 +294,15 @@ fn density(@builtin(global_invocation_id) tid:vec3u){
   if(i<particleCount()&&!settled()){
     let data=visit(i,0u).xy;
     info[i]=data;
-    if(cfg.tap.w>0.){atomicMax(&stats[36],bitcast<u32>(max(0.,data.y-1.)));}
+    if(cfg.tap.w>0.){
+      let excess=bitcast<u32>(max(0.,data.y-1.));
+      atomicMax(&stats[36],excess);
+      if(word(93u)!=0u){
+        let group=select(select(0u,1u,src[i].normal.w>0.),2u,i>=word(84u));
+        let packed=(min(65535u,u32(max(0.,data.y-1.)*1e6))<<16u)|(65535u-i);
+        atomicMax(&stats[94u+group],packed);
+      }
+    }
   }
 }
 @compute @workgroup_size(64)
@@ -362,7 +399,7 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
       a.v.w=0.;
     }
   }
-  let jet=v.y< -.12&&((abs(p.x-cfg.tap.x)<.012&&abs(p.z)<.012)||a.v.w>0.);
+  let jet=v.y< -.12&&((abs(p.x-cfg.tap.x)<.012&&abs(p.z-cfg.cups[0].speed.w)<.012)||a.v.w>0.);
   let kind=select(select(3.,1.,jet&&near.w>0.),2.,near.w>=8.||(near.w>2.&&!jet));
   let prior=oldPosition[i].w;
   let prev=floor(prior);
@@ -378,7 +415,7 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
   a.v=vec4f(v,a.v.w);
   dst[i]=a;
   // 급수구 충돌 검사용 국소 표본만 호스트로 보낸다.
-  if(distance(p,vec3f(cfg.tap.x,cfg.tap.y-.006,0.))<.009+cfg.fluid.y){
+  if(distance(p,vec3f(cfg.tap.x,cfg.tap.y-.006,cfg.cups[0].speed.w))<.009+cfg.fluid.y){
     let slot=atomicAdd(&stats[13],1u);
     if(cfg.tap.w>0.){
       if(slot<256u){put(256u+slot,i);}

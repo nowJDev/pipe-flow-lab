@@ -20,9 +20,9 @@ export function instrument(first=false){
     }
     postMessage(m,...rest){
       if(window.plan&&m.type==='init'&&m.spec?.device===(window.plan.first?'auto':window.plan.device??'resident')){
-        const {kind,profile,adaptive,first,device,stableCells,reuseSteps,indirect}=window.plan;
+        const {kind,profile,adaptive,first,device,stableCells,reuseSteps,indirect,maxBatchSteps,partialRows}=window.plan;
         window.plan=null;
-        m={...m,spec:{...m.spec,validation:kind,...(first?{}:{profile,adaptive,stableCells,reuseSteps,indirect,seed:17})}};
+        m={...m,spec:{...m.spec,validation:kind,...(first?{}:{profile,adaptive,stableCells,reuseSteps,indirect,maxBatchSteps,partialRows,seed:17})}};
         const {mode,mm,capacity,fill,height,rate,nozzle}=m.spec;
         const trace=this.trace=window.trace={mode,mm,capacity,fill,height,rate,nozzle,jobId:m.jobId,kind,worker:this.build,
           approvals:[],frames:[],samples:[],rejections:[]};
@@ -43,7 +43,7 @@ export function instrument(first=false){
             case 'sample':
               if(trace.backend&&trace.backend!==s.backend)trace.invalid='계산 장치 변경';
               trace.reason=s.reason;
-              if(trace.sentAtMs)trace.samples.push({receivedAtMs,step:s.step,time:s.time,ms:s.ms,a:s.totals.a,
+              if(trace.sentAtMs)trace.samples.push({receivedAtMs,step:s.step,batchCap:s.batchCap,time:s.time,ms:s.ms,a:s.totals.a,
                 created:s.created,residual:s.totals.residual,backend:s.backend});
               break;
             case 'error':trace.invalid=s.reason;break;
@@ -85,7 +85,8 @@ export async function checkFirst(page){
   return click.pass&&applied.pass;
 }
 export async function collectSupply(page,kind,profile=false,adaptive=true,device){
-  await page.evaluate(plan=>{window.trace=null;window.plan=plan;},{kind,profile,adaptive,device,stableCells:process.argv.includes('--stable-cells'),
+  await page.evaluate(plan=>{window.trace=null;window.plan=plan;},{kind,profile:profile&&process.argv.includes("--profile-batch")?"batch":profile,adaptive,device,
+    partialRows:process.argv.includes("--partial-rows"),maxBatchSteps:Number(process.argv.find(x=>x.startsWith("--batch="))?.split("=")[1])||undefined,stableCells:process.argv.includes('--stable-cells'),
     indirect:process.argv.includes('--indirect'),reuseSteps:!process.argv.includes('--single-list')});
   await page.click('#l-apply');
   await page.waitForFunction(()=>window.trace?.invalid||window.trace?.reason!=null);
@@ -139,12 +140,13 @@ export async function checkSupply(page,{mode,runs,kind,device}){
     if(trace.mode!==mode||fill!==0||height!==.17||rate!==50||nozzle!==-.08)trace.invalid='실험 조건 불일치';
     if(!backend?.startsWith('WebGPU'))trace.invalid=reason||'WebGPU 미지원';
     const row=validateSupply(trace);
+    row.batchCaps=[...new Set(samples.map(r=>r.batchCap).filter(Number.isInteger))];
     const sample=samples.findLast(s=>s.step<=trace.start?.step+row.steps);
     const request={device,worker:trace.worker,fill,height,rate,nozzle,seed:17,capacity:trace.capacity,
       stableCells:process.argv.includes('--stable-cells'),reuseSteps:!process.argv.includes('--single-list'),
       indirect:process.argv.includes('--indirect')};
     console.log(JSON.stringify({mode,mm,backend,reason,index,adaptive,kind:k,request,rejections:trace.rejections,...row,lastSampleA:sample?.a,lastSampleStep:sample?.step}));
-    return row;
+    return {...row,backend,worker:trace.worker};
   }
   if(kind==='audit6')return run('audit6',1);
   const real=[],sim=[],warmups=[];
@@ -162,7 +164,7 @@ export async function checkSupply(page,{mode,runs,kind,device}){
   if(!kind||kind==='audit'){
     const a=await run('audit',1),reference=await run('audit',1,false);
     const levelError=Math.abs(a.level-reference.level),peakIncrease=a.peak-reference.peak;
-    const pass=a.pass&&reference.pass&&Number.isFinite(a.level)&&Number.isFinite(reference.level)&&
+    const pass=a.worker===reference.worker&&(!real.length||a.worker===real[0].worker)&&a.pass&&reference.pass&&Number.isFinite(a.level)&&Number.isFinite(reference.level)&&
       levelError<=(mode==='realtime'?.0025:.002)&&peakIncrease<=.005;
     audit={pass,levelError,peakIncrease};
   }

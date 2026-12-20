@@ -1,4 +1,5 @@
 // 구와 광선이 만나는 길이와 반해상도 표본 수를 구한다.
+import {local} from './vessels.js';
 export function thickness(z,r,offset,opaque){
   const span=Math.sqrt(Math.max(0,r*r-offset*offset));
   return Math.max(0,Math.min(z+span,opaque)-z+span);
@@ -32,6 +33,36 @@ export function waterLight(cosine,h,absorption=[3,1,.5]){
 export function freeJet({cups,nozzle,height,d}){
   const top=Math.max(...cups.map(c=>c.shape||c.a||c.rx||c.ry?Infinity:c.y+c.H));
   return [nozzle,height-.006,top+2*d];
+}
+
+// 노즐에서 아직 벽을 만나지 않은 동일 급수의 인접 표본끼리만 단면 속력을 추정한다.
+// 분사 중에는 순차 ID 차이와 입자당 방출 간격으로 시간 간격의 상한을 검사한다.
+export function jetSections(s){
+  const sections=new Map();
+  if(!s.pour||!(s.rate>0)||s.layout!==2||s.multi||!s.streamId)return sections;
+  const [tap,top,bottom]=freeJet(s),d=s.d,flow=s.rate*1e-6;
+  const words=new Uint32Array(s.buffer),raw=new Float32Array(s.buffer),points=[];
+  for(let k=0;k<s.n*12;k+=12){
+    if(words[k+11]!==s.streamId||(words[k+10]&3)===3||raw[k+7]>=-.12||
+      raw[k+1]<=bottom||raw[k+1]>top+d||Math.hypot(raw[k]-tap,raw[k+2]-(s.nozzleZ??0))>=.012)continue;
+    points.push(k);
+  }
+  for(const k of points){
+    const offsets=[];
+    let speed=-raw[k+7];
+    for(const j of points){
+      if(k===j||(words[k+10]>>>2)!==(words[j+10]>>>2)||Math.abs(words[k+9]-words[j+9])*d**3/flow>.025)continue;
+      const dx=raw[j]-raw[k],dy=raw[j+1]-raw[k+1],dz=raw[j+2]-raw[k+2];
+      if(dx*dx+dy*dy+dz*dz>4*d*d)continue;
+      offsets.push([dx,dy,dz]);speed-=raw[j+7];
+    }
+    if(!offsets.length)continue;
+    speed/=offsets.length+1;
+    const radius=Math.sqrt(flow/(Math.PI*speed));
+    const contraction=Math.max(.08,Math.min(1,(radius-.84*d)/Math.max(.001,.008-.5*d)));
+    sections.set(k,{radius,contraction,offsets});
+  }
+  return sections;
 }
 
 // 이웃의 공분산에서 최대 고유벡터를 구한다. 거의 등방성이면 축을 정하지 않는다.
@@ -96,4 +127,58 @@ export function levelStats({positions:p,normals:n},cup,actualMl){
   const rms=Math.sqrt(heights.reduce((sum,h)=>sum+(h-height)**2,0)/heights.length);
   const volumeMl=Math.PI*cup.R**2*height*1e6;
   return {count:heights.length,height,rms,volumeMl,relativeError:Math.abs(volumeMl/actualMl-1)};
+}
+
+// 같은 실험의 승인 표본 사이 속도 변화에서 수직 원통 벽의 법선 충격을 추정한다.
+export function impactHistory(){
+  let key,step,time,events=[],previous=new Map();
+  function approve(s,impacts){
+    const id=[s.jobId,s.epoch,...s.cups.map(c=>c.type)].join('/');
+    if(id!==key||s.step<step||s.time<time){
+      previous.clear();events=[];step=null;key=id;
+    }
+    if(step!==s.step){
+      if(!impacts){
+        impacts=[];
+        const raw=new Float32Array(s.buffer),ids=new Uint32Array(s.buffer),next=new Map();
+        const mass=s.d**3*(s.material?.density??1000);
+        for(let k=0;k<12*s.n;k+=12){
+          const particleId=ids[k+9],old=previous.get(particleId);
+          for(const [cupId,c] of s.cups.entries()){
+            if(!['glass','tall'].includes(c.type)||c.a||c.rx||c.ry)continue;
+            const point=local(c,raw[k],raw[k+1],raw[k+2]);
+            const [x,y,z]=point,r=Math.hypot(x,z);
+            if(y<0||y>c.H||r>c.R)continue;
+            const speed=(raw[k+6]*x+raw[k+8]*z)/(r||1);
+            next.set(particleId,{cupId,speed});
+            if(!old||old.cupId!==cupId||r<c.R-.8*s.d||old.speed<.12||old.speed-speed<.08)continue;
+            impacts.push({cupId,particleId,point,region:ids[k+10]>>>2,impulse:mass*(old.speed-speed)});
+          }
+        }
+        previous=next;
+      }
+      step=s.step;time=s.time;
+      const seen=new Set();
+      for(const hit of impacts){
+        const tag=hit.cupId+'/'+hit.particleId;
+        if(seen.has(tag)||!(hit.impulse>0))continue;
+        seen.add(tag);
+        events.push({...hit,step,time,jobId:s.jobId,epoch:s.epoch});
+      }
+      events=events.filter(e=>time-e.time<.6).slice(-8);
+    }
+    return events.map(e=>({...e,age:time-e.time,strength:Math.min(1,e.impulse/.00008)*Math.exp(-6*(time-e.time))}));
+  }
+  return {approve};
+}
+
+export function waveHeight(events,cupId,region,point){
+  let wave=0;
+  for(const e of events){
+    if(e.cupId!==cupId||e.region!==region)continue;
+    const distance=Math.hypot(...point.map((v,i)=>v-e.point[i]));
+    const offset=distance-.18*e.age;
+    wave+=e.strength*Math.cos(offset*550)*Math.exp(-((offset/.008)**2));
+  }
+  return Math.min(1,Math.max(-1,wave));
 }

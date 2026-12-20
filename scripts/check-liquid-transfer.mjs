@@ -44,9 +44,16 @@ try{
       const cancelled=search(s,{device,signal:controller.signal});
       controller.abort();
       const aborted=(await cancelled).reason;
+      const {simulatePlans}=await import('/src/simulation/liquid/gpu/transfer.js');
+      const trial=experiment({cups:[vessel('glass',-.1),vessel('glass',.1)],model:'pbf',mode:'realtime',
+        capacity:16,d:.005,fill:1,rate:50,height:.17,nozzle:-.1});
+      const action={from:0,start:0,home:null,points:[{...trial.cups[0],y:.006}],duration:0};
+      const candidates=await simulatePlans(device,trial,[action,structuredClone(action)]);
+      if(candidates.some(r=>r.backend!=='gpu'||r.steps<1||r.reason)||trial.step!==0||trial.n!==8)
+        throw Error(JSON.stringify(candidates));
       const error=await device.popErrorScope();
       if(error)throw Error(error.message);
-      return {rows,manual,replaced,aborted,time:s.time,angle:s.targets[0].a};
+      return {rows,candidates,manual,replaced,aborted,time:s.time,angle:s.targets[0].a};
     }finally{device.destroy();}
   });
   console.log(JSON.stringify({chrome:browser.version(),...results}));
