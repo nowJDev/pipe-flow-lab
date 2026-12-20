@@ -2,6 +2,18 @@
 
 [한국어 소개](../README.md) · [English](../README.en.md) · [실행과 조작](usage.md) · [후속 개발 1~12순위](roadmap/README.md) · [구현 및 검증 결과](roadmap/results.md)
 
+## 41~80순위 알고리즘과 개발 계획
+
+[전체 순서와 인수 시험](roadmap/plan-41-80.md) · [계산 원칙](simulation-algorithms.md#후속-4180순위의-계산-원칙) · [개발 상세 설계](simulation-design.md#후속-4180순위의-구현-계약)
+
+이번 계획은 아래 다섯 분야를 다룬다. 기존 실측과 탐색 결과는 비교의 출발점이며, 새 알고리즘의 적용 여부는 구현 후 시험으로 결정한다.
+
+- [41~48 실시간 급수와 WebGPU 승인](roadmap/supply-41-48.md)
+- [49~56 벽면·젖음·충돌·기체](roadmap/physics-49-56.md)
+- [57~64 특수 용기 이송과 수면](roadmap/vessels-57-64.md)
+- [65~72 원통·설비 벽면과 격자](roadmap/walls-65-72.md)
+- [73~80 난류·배관 연구와 실행 환경](roadmap/engineering-73-80.md)
+
 ## 13~40순위 개발과 검증
 
 [실행 결과와 남은 항목](roadmap/results-13-40.md) · [우선순위와 인수 조건](roadmap/plan-13-40.md).

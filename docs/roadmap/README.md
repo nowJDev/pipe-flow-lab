@@ -1,4 +1,8 @@
-# 감사 후 개발 계획 1~12순위
+# 후속 개발 계획 1~80순위
+
+[41~80순위 신규 설계](plan-41-80.md) · [13~40순위 계획](plan-13-40.md) · [13~40순위 결과](results-13-40.md) · [1~12순위 결과](results.md)
+
+## 감사 후 개발 계획 1~12순위
 
 [문서 안내](../README.md) · [알고리즘](../simulation-algorithms.md) · [개발 상세 설계](../simulation-design.md) · [이전 통합 개선 결과](../improvements/results.md)
 
