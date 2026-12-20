@@ -2,6 +2,16 @@
 
 [한국어 소개](../README.md) · [English](../README.en.md) · [실행과 조작](usage.md) · [후속 개발 1~12순위](roadmap/README.md) · [구현 및 검증 결과](roadmap/results.md)
 
+## 컵 교체 후 급수·따르기 성능 개선 1~7순위
+
+오른쪽 비커를 벌집 컵으로 바꿨을 때 왼쪽 유리컵의 급수와 이동이 함께 느려지는 현상을 다룬다. `b682f90`에서 [확인한 증상](roadmap/cup-speed-tests.md#확인한-증상)과 이후의 **개발 설계**를 구분한다. 아래 순위는 기존 후속 1~80순위와 별개다.
+
+[계산 원칙](simulation-algorithms.md#컵-교체-후-급수와-따르기-속도) · [개발 상세 설계](simulation-design.md#컵-교체-후-급수와-따르기-속도)
+
+- [1~3순위 · 설정 자동 복원, 부하별 장치 선택과 특수 용기 WebGPU 계산](roadmap/cup-switch.md)
+- [4~6순위 · 입자 분할·병합, 좁은 통로와 시간 간격 제어](roadmap/cup-resolution.md)
+- [7순위 · 28종 784쌍의 브라우저 성능 시험 설계](roadmap/cup-speed-tests.md) · [기존 1 mL 이송 시험 결과](roadmap/pour-pairs.md)
+
 ## 41~80순위 알고리즘과 개발 계획
 
 [전체 순서와 인수 시험](roadmap/plan-41-80.md) · [계산 원칙](simulation-algorithms.md#후속-4180순위의-계산-원칙) · [개발 상세 설계](simulation-design.md#후속-4180순위의-구현-계약)
