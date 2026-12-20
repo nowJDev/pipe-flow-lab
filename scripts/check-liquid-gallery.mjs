@@ -100,9 +100,11 @@ export async function checkGallery(page){
       const expected=spacingPlan(homes([id,'beaker']),0).mm;
       assert.deepEqual([accepted.type,accepted.d,accepted.initial],[id,expected/1000,0]);
       assert.equal(await page.evaluate(()=>window.liquidStarts),count+1);
-      assert.equal(await page.inputValue('#l-mode'),'legacy');
-      assert.equal(await page.inputValue('#l-spacing'),'0');
-      await select('type','glass');await sample();
+      assert.equal(await page.inputValue('#l-mode'),mode);
+      assert.match(await page.textContent('#l-supply'),/기존 설정/);
+      await select('type','glass');
+      const restored=await sample();
+      assert.deepEqual([restored.type,restored.d,restored.capacity],['glass',d,capacity]);
       await select('mode',mode);
       await page.evaluate(()=>{window.liquidCase=null;document.querySelector('#l-apply').click();});
       assert.equal((await sample()).capacity,capacity);

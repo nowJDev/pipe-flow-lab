@@ -63,6 +63,18 @@ export function track(item,ports,b,tolerance,time,cup){
 export function observe(inv,cup,id,spec,q,d,time,unit,pose){
   const items=inv.tracks[cup],item=items.get(id)||{};
   if(!items.has(id))items.set(id,item);
+  // 두 끝이 확장한 용기 경계 상자의 같은 면 밖이면 선분도 내부 단면에 닿지 않는다.
+  // 확정 대기 중인 사건과 출구 이력은 반드시 원래 경로에서 처리한다.
+  const b=spec.bounds,p=item.point??q;
+  if(b&&!item.zone&&!item.pending?.size&&!item.exitPending){
+    for(let k=0;k<3;k++){
+      if(Math.max(p[k],q[k])<b[k]-10||Math.min(p[k],q[k])>b[k+3]+10){
+        if(pose)item.position=world(pose,...q.map(v=>v/1000));
+        item.point=q;item.time=time;item.zone='';item.exitPending=false;
+        return {zone:'',exited:false};
+      }
+    }
+  }
   const zone=spec.region(...q);
   let exited=false;
   for(const hit of track(item,spec.ports,q,d*250,time,pose)){

@@ -91,7 +91,8 @@ export async function integrate(s,canvas,onLost,onMesh,study){
       return [a,s.cups[1].type===s.cups[0].type?a:field(device,s.cups[1],s.d)];
     }
     const maps=study?(study.maps??=makeMaps()):makeMaps();
-    const items=[];
+    // 0번 레코드는 탈착식 보조 깔때기의 중심·반경·높이다. 실제 단면은 1번부터다.
+    const items=new Array(8).fill(0);
     const portBounds=s.cups.map(c=>{
       const start=items.length/8;
       for(const p of model(c.type)?.ports||[]){
@@ -112,7 +113,8 @@ export async function integrate(s,canvas,onLost,onMesh,study){
     if(error)throw Error(error.message);
     let read=0;
     const q=device.queue;
-    function upload(start=0){
+    function upload(start=0,resetPose=false){
+      if(resetPose)previous=poses();
       if(start===s.n)return;
       const input=new Float32Array((s.n-start)*16);
       for(let i=start;i<s.n;i++){
@@ -151,14 +153,21 @@ export async function integrate(s,canvas,onLost,onMesh,study){
       }finally{recovery.unmap();}
     }
 
-    const poses=()=>s.cups.map(c=>[c.x,c.y,c.z,0,...rotation(c).toArray()]);
+    const pose=c=>[c.x,c.y,c.z,0,...rotation(c).toArray()];
+    const poses=()=>s.cups.map(pose);
+    let guide;
     let previous=poses();
-    function uniforms(dt,batch,cups=s.cups){
+    function uniforms(dt,batch,cups=s.cups,before){
+      const g=s.action?.guide;
+      if(g&&(!guide||['x','y','z','top','neck','height','stem'].some(k=>g[k]!==guide[k]))){
+        guide=g;
+        q.writeBuffer(ports,0,new Float32Array([g.x,g.y,g.z,g.top,g.neck,g.height,g.stem,0]));
+      }
       const args=[s.n,s.d,dt,s.smooth,s.nozzle,s.height,s.g,batch?(s.useList===false?2:s.rowLayout?3:1):0];
       cups.forEach((c,k)=>{
         const {low,step,size}=maps[k];
         args.push(c.x,c.y,c.z,portBounds[k][0],...rotation(c).toArray(),...low,step,...size,portBounds[k][1],
-          c.u||0,c.v||0,c.w||0,s.nozzleZ??0,...(c.spin||[0,0,0]),0,...previous[k]);
+          c.u||0,c.v||0,c.w||0,s.nozzleZ??0,...(c.spin||[0,0,0]),g?1:0,...(before?pose(before[k]):previous[k]));
       });
       return new Float32Array(args);
     }

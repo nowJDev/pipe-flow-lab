@@ -76,7 +76,9 @@ fn selectDt(){
   let v=max(number(31u),select(0.,number(24u),word(19u)>0u));
   let dx=.25*cfg.fluid.y;
   let bound=min(dx/max(v,1e-8),sqrt(dx/max(abs(cfg.tap.z),1e-8)));
-  let cap=min(word(29u),u32(floor(min(bound,.004166666)*1e6)));
+  var cap=min(word(29u),u32(floor(min(bound,.004166666)*1e6)));
+  // 2.5 mm 급수도 생성 기록이 넘치지 않게 한 스텝의 최대 생성 수를 제한한다.
+  if(word(19u)>0u){cap=min(cap,8u*word(20u)/(word(19u)*1000u));}
   let left=word(17u);
   // 마지막에 수 µs만 남으면 위치 차분 속도가 불안정해진다. 남은 두 스텝에 나눈다.
   let us=select(min(cap,left),left/2u,left>cap&&left<2u*cap);
@@ -129,7 +131,7 @@ fn decide(){
   let iteration=word(37u);
   let e=number(36u);
   let d=number(35u);
-  let minimum=select(1u,2u,word(19u)>0u);
+  let minimum=select(1u,2u,word(19u)>0u||word(97u)!=0u);
   if(particleCount()==0u||(iteration>=minimum&&e<.0005&&d<=.01)||(iteration>=4u&&e<=.02&&d<=.05)){
     put(72u,1u);
   }else{

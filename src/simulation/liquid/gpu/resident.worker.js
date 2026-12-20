@@ -8,6 +8,7 @@ import {advance,motionWindow} from '../motion.js';
 import {add,timedPBF} from '../particles.js';
 import {measure} from '../inventory.js';
 import {resolveMode} from '../backend.js';
+import {stageBudget,stepLimit} from '../cup-pace.js';
 
 import {updateClasses} from '../classification.js';
 import {clock} from '../clock.js';
@@ -67,7 +68,7 @@ function publish(){
   const sample=snapshot(gpu?{...s,n:0}:s,buffer);
   if(gpu&&recent)sample.reason+=' · 최근 '+recent.sampleCount+'묶음 P95 '+recent.p95.toFixed(2)+' ms · '+recent.ratio.toFixed(2)+'×';
   const ratio=!paused&&lastSample?(s.time-lastTime)*1000/Math.max(1,now-lastSample):0;
-  send('sample',{...sample,n:s.n,batchCap:cap,resident:!!gpu,mode:s.mode,capacity:s.capacity,profile:gpu?.profile.report(),approvedAtMs,appliedAtMs,ms,ratio,dt:previousBatch?physicalDt:dt,clock:timerState.stats()},buffer?[buffer]:[]);
+  send('sample',{...sample,n:s.n,batchCap:cap,specialBatch:s.specialBatch,resident:!!gpu,mode:s.mode,capacity:s.capacity,profile:gpu?.profile.report(),approvedAtMs,appliedAtMs,ms,ratio,dt:previousBatch?physicalDt:dt,clock:timerState.stats()},buffer?[buffer]:[]);
   lastSample=now;lastTime=s.time;
 }
 function fail(e){
@@ -161,12 +162,13 @@ async function checkpoint(){
 }
 async function submit(budgetUs,probing=false){
   const start=performance.now();
-  let limit=4166,retries=0,rebuild=false,extend=false,refine=false;
+  let limit=s.specialBatch?stepLimit(s):4166,retries=0,rebuild=false,extend=false,refine=false;
   const current=()=>({epoch:lose?epoch+1:epoch,jobId,batchId,baseStep:s.step,throughSeq:s.lastSeq,configRevision:s.lastSeq});
   const adaptive=!probing&&sizer;
   // 짧은 실제 시간 예산에서 빈 하위 스텝을 제출하지 않도록 작업 수만 제한한다.
   // 실제 스텝 길이는 기존 CFL 조건과 남은 시간으로 GPU가 결정한다.
   cap=adaptive?tuner.next(s.n):size;
+  if(s.specialBatch)cap=Math.min(cap,16);
   const ceiling=adaptive?Math.min(cap,sizer.next()):size;
   let count=requested=adaptive?dispatchCount(ceiling,budgetUs,physicalDt*1e6):size;
   for(;;){
@@ -235,19 +237,26 @@ async function submit(budgetUs,probing=false){
   }
 }
 // 이동 벽은 개별 시간 간격과 자세를 유지하고 읽기만 합친다. 하나라도 거절되면 단일 스텝으로 재검사한다.
-async function moveBatch(budget){
+async function moveBatch(budget,probing=false,retry=0,limit=4166){
   if(!gpu?.runBatch||s.validation||s.profile||s.singleMotion||s.useList===false)return 0;
-  const motion=motionWindow(s,budget);
+  const motion=motionWindow(s,budget,limit,retry?1:16);
   if(!motion)return 0;
   const size=motion.frames.length;
   batchId++;
   const current=()=>({epoch:lose?epoch+1:epoch,jobId,batchId,baseStep:s.step,throughSeq:s.lastSeq,configRevision:s.lastSeq});
   try{
-    const result=await gpu.runBatch({...current(),size,budgetUs:size*motion.us,motion},current,motion.us);
+    const result=await gpu.runBatch({...current(),size,budgetUs:size*motion.us,motion,probing,
+      rebuild:retry>0,extend:retry?16:0},current,motion.us);
+    if(probing)return result;
     log.entries.push(...result.journal);previousBatch=true;physicalDt=motion.us/1e6;
     return result.dt;
   }catch(e){
-    if(e.single||e.rebuild||e.extend||e.overflow||e.retryUs)return 0;
+    // 형상 입술에서 잔차가 커진 경우 미승인 묶음을 버리고 같은 자세부터 짧게 재계산한다.
+    if(e.single||e.rebuild||e.extend||e.overflow||e.retryUs){
+      if(s.specialBatch&&retry<3&&motion.us>=2)
+        return moveBatch(budget,probing,retry+1,retry||e.retryUs?Math.floor(motion.us/2):motion.us);
+      return 0;
+    }
     throw e;
   }
 }
@@ -261,7 +270,8 @@ async function tick(){
     const fast=started&&['sim','audit','audit6'].includes(s.validation);
     while(!paused&&!commands.length&&performance.now()-start<16){
       const pending=fast?.05:timerState.pendingS;
-      const budget=timedPBF(s)?batchBudget(s.time,pending,deadline):0;
+      let budget=timedPBF(s)?batchBudget(s.time,pending,deadline):0;
+      if(gpu&&s.specialBatch)budget=stageBudget(s,budget,stationary()?0:.68);
       if(timedPBF(s)?!budget:pending<=.0005)break;
       if(gpu?.runBatch&&stationary()){
         if(!fast&&pending<.005&&budget<Math.round((deadline-s.time)*1e6))break;
@@ -319,6 +329,8 @@ async function init(m){
   jobId=m.jobId;
   const spec=m.spec,mm=spec.mm||5;
   const seed={...spec,...resolveMode(spec.mode,mm)};
+  seed.specialBatch=spec.specialBatch!==false&&spec.mode==='legacy'&&spec.model==='pbf'&&mm===2.5&&
+    spec.cups.length===2&&spec.cups.some(c=>c.type==='glass')&&spec.cups.some(c=>c.type==='honeycomb');
   size=[1,4,...batchCaps].includes(spec.maxBatchSteps)?spec.maxBatchSteps:spec.mode==='realtime'?24:16;
   if(spec.maxBatchSteps!=null&&spec.maxBatchSteps!==size)throw RangeError('지원하지 않는 묶음 크기');
   tuner=batchTuner(size);
@@ -334,14 +346,15 @@ async function init(m){
     if(frame)gpu.camera(frame);
     if(spec.device==='auto'||spec.full){
       if(!record||spec.full){
-        record=await probe(s,gpu,seed,spec.full,budget=>submit(budget,true));
+        record=await probe(s,gpu,seed,spec.full,budget=>submit(budget,true),
+          async budget=>(await moveBatch(budget,true))||null);
         gpu.profile.reset();
         // 계산기가 참조하는 객체는 유지하고 시험 중 생긴 모든 누계를 비운다.
         const fresh=experiment(structuredClone(seed));
         for(const key of Object.keys(s))if(!(key in fresh))delete s[key];
         Object.assign(s,fresh);
         delete s.separated;
-        gpu.upload();
+        gpu.upload(0,true);
       }
       if(!(spec.device==='auto'&&timedPBF(s)?probeDecision(record).useGpu:preferGpu(record,spec.device))){gpu.dispose();gpu=null;}
     }
@@ -363,6 +376,7 @@ async function init(m){
     record=null;s=experiment(seed);
     s.backend='CPU';s.reason='WebGPU 상주 초기화 실패 · '+e.message;
   }
+  if(!gpu)s.specialBatch=false;
   send('ready',{backend:s.backend,record});publish();
   initialized=true;busy=false;timerState.accrue(performance.now(),!paused,speed);schedule();
 }

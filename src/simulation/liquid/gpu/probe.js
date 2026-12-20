@@ -4,12 +4,15 @@ import {measure} from '../inventory.js';
 
 export const eligible=r=>r.delta<=1&&r.cost>0&&r.cost<r.cpu&&r.p95<=33.3&&r.ratio>=.9;
 export function probeDecision(r){
-  const reason=!r?.valid?'수지 또는 시간 불일치':!(r.births>0)?'급수 미확인':
+  const motion=r?.move;
+  const usable=!r?.timeout&&(!r?.empty||r.empty.valid)&&(!motion||motion.valid&&motion.cost>0&&motion.cost<.9*motion.cpu)&&
+    (!motion||r.cost<.9*r.cpu);
+  const reason=r?.timeout?'측정 시간 초과':!usable?'급수·이동 비교 미달':!r?.valid?'수지 또는 시간 불일치':!(r.births>0)?'급수 미확인':
     !(r.delta>=0&&r.delta<=1)?'분류 재고 불일치':
     !(Number.isFinite(r.cpu+r.cost+r.ratio+r.p95)&&r.cost>0&&r.cost<r.cpu)?'계산 비용':
     !(r.p95>=0&&r.p95<=33.3)?'묶음 지연':r.ratio<.9?'모의 시간 지연':'';
   const safe=!!r?.valid&&r.births>0&&r.delta>=0&&r.delta<=1;
-  const faster=!!r&&Number.isFinite(r.cpu+r.cost+r.ratio+r.p95)&&r.p95>=0&&r.ratio>0&&r.cost>0&&r.cost<r.cpu;
+  const faster=usable&&!!r&&Number.isFinite(r.cpu+r.cost+r.ratio+r.p95)&&r.p95>=0&&r.ratio>0&&r.cost>0&&r.cost<r.cpu;
   return {ok:!reason&&faster,reason,safe,faster,useGpu:safe&&faster,
     realtimeCandidate:!reason&&faster,sampleCount:r?.sampleCount??0};
 }
@@ -65,13 +68,23 @@ export function probeSeed(seed){
   const load=structuredClone(seed);
   if(['realtime','precision'].includes(seed.mode)&&seed.fill===0&&
       seed.cups[0]?.type==='glass'&&seed.cups[1]?.type==='beaker')load.fill=100;
+  else if(!seed.fill&&seed.cups.length===2&&seed.cups.some(c=>c.shape)&&
+      !seed.cups.some(c=>c.type==='hourglass')&&seed.cups[0].type!=='funnel'&&seed.d>0){
+    for(const fill of [20,10,1]){
+      const wanted=Math.round(fill/(seed.d**3*1e6));
+      if(wanted<=seed.capacity&&experiment({...structuredClone(load),fill}).initial===wanted){
+        load.fill=fill;break;
+      }
+    }
+  }
   return load;
 }
 // 빈 장면에서 한 스텝씩 매핑한 비용으로 실제 급수 장치를 고르면 GPU 묶음 실행의 이점이 사라진다.
-async function probeBatches(s,gpu,seed,full,batch){
-  const load=probeSeed(seed),trial=experiment(structuredClone(load));
-  Object.assign(s,experiment(load));
-  gpu.upload();
+async function probeBatches(s,gpu,seed,full,batch,load){
+  const trial=experiment(structuredClone(load));
+  for(const key of Object.keys(s))if(!(key in trial))delete s[key];
+  Object.assign(s,experiment(structuredClone(load)));
+  gpu.upload(0,true);
   const checks=[],diagnostic=!!seed.probeTrace;
   const replay=diagnostic?experiment(structuredClone(load)):null;
   let stopped=null,first=null;
@@ -142,9 +155,72 @@ async function probeBatches(s,gpu,seed,full,batch){
   return {cpu:rank(cpu,.5),cost:median,ratio:1000/Math.max(.001,median),valid:valid&&s.checkedLeaks===0&&s.auditedSteps===s.step,births:s.created,delta,
     checks,first,auditedSteps:s.auditedSteps,leaks:s.checkedLeaks,sampleCount:frames.length,selectedFill:seed.fill,mode:seed.mode,capacity:s.capacity,fill:load.fill,p95:rank(frames,.95),frames:steps,date:Date.now()};
 }
-export function probe(s,gpu,seed,full,batch){
-  if(gpu.runBatch&&batch)return probeBatches(s,gpu,seed,full,batch);
-  return profile(seed,s,gpu.step,()=>{gpu.draw();return gpu.complete();},full);
+// 같은 물량으로 작은 회전을 예행한다. 급수 구간의 물과 궤적은 재사용하지 않는다.
+async function probeMotion(s,gpu,seed,move,deadline){
+  const cpu=[],cost=[];
+  const load=probeSeed(seed);
+  const trial=experiment(structuredClone(load));
+  for(const key of Object.keys(s))if(!(key in trial))delete s[key];
+  Object.assign(s,experiment(load));
+  for(const state of [trial,s]){
+    state.action={from:0,start:0,points:[{...state.cups[0],a:.15}]};
+  }
+  gpu.upload(0,true);
+  let delta=0;
+  for(let i=0;i<4;i++){
+    const start=performance.now(),before=s.time;
+    if(start>=deadline)return {valid:false,timeout:true};
+    while(s.time-before<.016-1e-9){
+      const remaining=16000-Math.round((s.time-before)*1e6);
+      const part=await move(remaining);
+      if(!part){
+        if(s.time===before)return {valid:false,reason:'이동 묶음 미지원'};
+        break;
+      }
+      if(!(part.dt>0))throw Error('이동 시간 정지');
+    }
+    const dt=s.time-before,ms=performance.now()-start;
+    const t=performance.now();
+    while(Math.round((s.time-trial.time)*1e6)>0){
+      const budget=Math.round((s.time-trial.time)*1e6)/1e6;
+      if(!(cpuAdvance(trial,budget)>0))throw Error('이동 대조 시간 정지');
+      measure(trial);
+    }
+    const cpuMs=performance.now()-t;
+    if(i){cpu.push(cpuMs/dt);cost.push(ms/dt);}
+    const left=checkpoint(trial),right=checkpoint(s);
+    delta=Math.max(delta,...left.counts.map((n,j)=>Math.abs(n-right.counts[j])));
+    if(!left.balanced||!right.balanced||left.timeUs!==right.timeUs||trial.inv.leaks||
+        s.checkedLeaks||s.auditedSteps!==s.step||s.inv.leaks||delta>1||trial.obstacle||s.obstacle)
+      return {valid:false,delta,reason:'이동 수지 또는 충돌'};
+  }
+  return {valid:true,cpu:rank(cpu,.5),cost:rank(cost,.5),delta};
+}
+
+export async function probe(s,gpu,seed,full,batch,move){
+  const load=probeSeed(seed);
+  if(gpu.runBatch&&batch){
+    // 역방향에서는 벌집 내부의 1,280입자 CPU 대조만으로 2초가 소요될 수 있다.
+    const deadline=performance.now()+(seed.specialBatch?4000:2000);
+    let empty;
+    if(seed.specialBatch&&!seed.fill&&load.fill){
+      const r=await probeBatches(s,gpu,seed,false,batch,seed);
+      empty={valid:r.valid&&r.births>0&&r.delta<=1,cpu:r.cpu,cost:r.cost,delta:r.delta};
+    }
+    const record=await probeBatches(s,gpu,seed,full,batch,load);
+    if(empty)record.empty=empty;
+    if(seed.specialBatch&&record.valid&&move&&load.fill>0){
+      record.move=await probeMotion(s,gpu,seed,move,deadline);
+      record.timeout=!!record.move.timeout||performance.now()>deadline;
+    }
+    return record;
+  }
+  if(load.fill!==seed.fill){
+    Object.assign(s,experiment(structuredClone(load)));
+    gpu.upload();
+  }
+  const record=await profile(load,s,gpu.step,()=>{gpu.draw();return gpu.complete();},full);
+  return {...record,fill:load.fill,selectedFill:seed.fill};
 }
 
 // 초기 장치 대조와 실제 급수 중의 지연을 섞지 않는다.

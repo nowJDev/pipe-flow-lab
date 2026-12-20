@@ -1,5 +1,6 @@
 // 묶음의 입력과 GPU 승인 기록을 정수 시간·체적 단위로 교환한다.
 import {add} from '../particles.js';
+import {local} from '../vessels.js';
 import {sweep} from '../boundaries.js';
 export function inletState(s,budgetUs,spots,limit=4166,words=new Uint32Array(128+2*spots.length)){
   const f=new Float32Array(words.buffer,words.byteOffset,words.length);
@@ -168,11 +169,18 @@ export function auditSegments(rows,raw,stride,s){
   const a=[0,0,0],b=[0,0,0];
   for(const [k,{n}] of rows.entries()){
     const frame=new Float32Array(raw,k*stride,stride/4);
+    const before=s.frames?.[k-1]??s.cups;
+    const after=s.frames?.[k];
+    const aligned=after?.map(c=>({...c,x:0,y:0,z:0,a:0,rx:0,ry:0}));
     level=0;
     for(let i=0;i<n;i++){
       const j=s.capacity*4+i*16;
       for(let k=0;k<3;k++){a[k]=frame[4*i+k];b[k]=frame[j+k];}
-      for(const c of s.cups)if(crossesWall(c,a,b)){leaks++;break;}
+      for(let j=0;j<s.cups.length;j++){
+        const hit=after?crossesWall(aligned[j],local(before[j],...a),local(after[j],...b)):
+          crossesWall(s.cups[j],a,b);
+        if(hit){leaks++;break;}
+      }
       if(frame[j+15]===1)level=Math.max(level,b[1]);
     }
   }

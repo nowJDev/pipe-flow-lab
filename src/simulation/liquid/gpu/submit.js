@@ -69,29 +69,38 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     }
     return plans.get(key);
   }
-  const auditStride=bytes+s.capacity*16;
+  // 측정 구간에는 스텝당 최대 8개만 태어난다. 검증 실행은 원래의 전 용량을 유지한다.
   let trajectory,motionUniform;
   const certification=['audit','audit6'].includes(s.validation);
   let lastId=0;
   return async function runBatch(key,current,limit=4166){
     valid();
     const {size,budgetUs}=key;
-    const audit=certification||key.probing?(trajectory??=staging(auditStride*32)):null;
+    const audit=certification||key.probing;
     if(!Number.isInteger(size)||size<1||size>32||budgetUs<1||lastId>=key.batchId||!sameBatch(key,current()))
       throw RangeError('GPU 묶음 요청 불일치');
     lastId=key.batchId;
+    const auditedCount=s.specialBatch&&key.probing&&!certification?
+      Math.min(s.capacity,Math.max(1,s.n+size*8)):s.capacity;
+    const auditStride=auditedCount*80;
+    if(audit&&(!trajectory||trajectory.size<size*auditStride)){
+      const bytes=Math.min(s.capacity,2**Math.ceil(Math.log2(auditedCount)))*80*32;
+      if(bytes>device.limits.maxBufferSize)throw Error('GPU 검증 버퍼 한도 초과');
+      trajectory?.destroy();
+      trajectory=staging(bytes);
+    }
     const slot=summaries.take();
     if(!slot)throw Error('승인 슬롯 포화');
     const trace=profile.trace(s.n,true);
     try{
-      return await execute(key,current,limit,slot,audit,trace);
+      return await execute(key,current,limit,slot,audit?trajectory:null,trace,auditedCount,auditStride);
     }finally{
       trace.cancel();
       slot.cancel();
-      audit?.unmap();
+      if(audit)trajectory.unmap();
     }
   };
-  async function execute(key,current,limit,slot,audit,trace){
+  async function execute(key,current,limit,slot,audit,trace,auditedCount,auditStride){
     const {size,budgetUs,motion}=key;
     const summary=slot.buffer;
     if(summary.mapState!=='unmapped'||audit&&audit.mapState!=='unmapped')throw Error('GPU 승인 버퍼 사용 중');
@@ -107,6 +116,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     const max=key.extend||4;
     const rowsPerPass=rowDispatch(s,size,linked&&!motion,pipelines);
     control[92]=Number(linked&&s.partialRows===true);
+    control[97]=Number(!!motion);
     control[93]=Number(!!s.profile&&s.capacity<65536);
     control[73]=Number(reuse);control[74]=max;
     control[76]=Number(linked);
@@ -116,7 +126,7 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
     if(motion){
       motionUniform??=buffer(16*288);
       const data=new Float32Array(size*72);
-      motion.frames.forEach((cups,i)=>data.set(uniforms(0,true,cups),i*72));
+      motion.frames.forEach((cups,i)=>data.set(uniforms(0,true,cups,i?motion.frames[i-1]:s.cups),i*72));
       q.writeBuffer(motionUniform,0,data);
     }else q.writeBuffer(uniform,0,uniforms(0,true));
     if(activeBytes)enc.copyBufferToBuffer(points[initial],0,shadow,0,activeBytes);
@@ -143,8 +153,8 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
       pass?.end();
       enc.copyBufferToBuffer(stats,0,summary,k*stride,stride);
       if(audit){
-        enc.copyBufferToBuffer(oldPosition,0,audit,k*auditStride,s.capacity*16);
-        enc.copyBufferToBuffer(points[read],0,audit,k*auditStride+s.capacity*16,bytes);
+        enc.copyBufferToBuffer(oldPosition,0,audit,k*auditStride,auditedCount*16);
+        enc.copyBufferToBuffer(points[read],0,audit,k*auditStride+auditedCount*16,auditedCount*64);
       }
     }
     trace.resolve(enc);
@@ -165,7 +175,8 @@ export function createSubmit({s,device,points,buffer,staging,stats,uniform,group
       if(summaryRow[86]!==rows.length||summaryRow[87]||summaryRow[88]!==used)
         throw RangeError('GPU 승인 접두부 대조 실패');
       if(audit){
-        const check=auditSegments(rows,audit.getMappedRange(0,size*auditStride),auditStride,s);
+        if(rows.some(row=>row.n>auditedCount))throw RangeError('검증할 입자 수가 기록 길이를 초과합니다.');
+        const check=auditSegments(rows,audit.getMappedRange(0,size*auditStride),auditStride,{cups:s.cups,capacity:auditedCount,frames:motion?.frames});
         s.checkedLeaks=(s.checkedLeaks||0)+check.leaks;s.level=check.level;
         s.auditedSteps=(s.auditedSteps||0)+rows.length;
       }

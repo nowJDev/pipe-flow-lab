@@ -220,24 +220,27 @@ export function landing(target,point,velocity,g,r){
   return first;
 }
 // 자동 동작 중에만 다음 강체 자세를 복사본에서 예측한다. 입력·수량은 수정하지 않는다.
-export function motionWindow(s,budgetUs){
-  if(!s.action||s.pour||!s.n||s.cups.some(c=>c.shape))return null;
+export function motionWindow(s,budgetUs,limit=4166,count=16){
+  if(!s.action||s.pour||!s.n||(!s.specialBatch&&s.cups.some(c=>c.shape)))return null;
   const wall=Math.max(.68,...s.cups.map(c=>{
     const b=bounds(c);
     return .24+4.8*Math.hypot(...b.slice(0,3).map((x,i)=>Math.max(Math.abs(x),Math.abs(b[i+3]))));
   }));
-  const us=Math.floor(Math.min(4166,1e6*.25*s.d/(wall+s.maxSpeed+.35),budgetUs));
-  if(us<1||budgetUs<us*2)return null;
+  const us=Math.floor(Math.min(limit,4166,1e6*.25*s.d/(wall+s.maxSpeed+.35),budgetUs));
+  const min=count===1?1:2;
+  if(us<1||budgetUs<us*min)return null;
   const {cups,targets,action,time}=s;
   const next=structuredClone({cups,targets,action,time,blockedUntil:s.blockedUntil,obstacle:s.obstacle});
   const frames=[];
-  for(let i=0;i<Math.min(16,Math.floor(budgetUs/us))&&next.action;i++){
+  for(let i=0;i<Math.min(16,count,Math.floor(budgetUs/us))&&next.action;i++){
     advance(next,us/1e6);
-    if(next.obstacle)return null;
+    // 탈착·경로 변경 경계는 단일 스텝으로 처리해야 자세와 접촉 순서가 일치한다.
+    if(next.obstacle||s.specialBatch&&(!next.action||!!next.action.guide!==!!action.guide||
+      next.action.points.length!==action.points.length||!!next.action.home!==!!action.home))return null;
     frames.push(next.cups.map(c=>({...c})));
     next.time=(Math.round(next.time*1e6)+us)/1e6;
   }
-  return frames.length>=2?{frames,us,wall,next}:null;
+  return frames.length>=min?{frames,us,wall,next}:null;
 }
 export function adjustRoute(current,proposal){
   if(['jobId','epoch','planId','step','throughSeq'].some(k=>current[k]!==proposal[k])||

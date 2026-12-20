@@ -8,6 +8,8 @@ const vs=`
 uniform float radius, factor;
 attribute vec3 dye;
 attribute float ripple;
+attribute float sizeRatio;
+varying float pointRadius;
 varying float amplitude;
 attribute float replaced;
 uniform int pass;
@@ -20,9 +22,11 @@ void main(){
   z=-p.z;tint=dye;amplitude=ripple;
   gl_Position=(pass==2&&replaced>.5)?vec4(2.,2.,1.,1.):projectionMatrix*p;
   axis=vec4(mat3(viewMatrix)*shape.xyz,shape.w);
-  gl_PointSize=radius*abs(axis.w)*factor/max(z,.001);
+  pointRadius=radius*sizeRatio;
+  gl_PointSize=pointRadius*abs(axis.w)*factor/max(z,.001);
 }`;
 const fs=`
+varying float pointRadius;
 varying vec4 axis;
 varying float amplitude;
 uniform float nearClip,farClip,radius,transmission,sceneScale;
@@ -42,8 +46,8 @@ void main(){
   float q=B*B-A*C;
   if(axis.w<0.&&dot(p,p)>.54)discard;
   if(q<0.&&pass!=3)discard;
-  float span=radius*sqrt(max(q,0.))/A;
-  float center=z+radius*B/A;
+  float span=pointRadius*sqrt(max(q,0.))/A;
+  float center=z+pointRadius*B/A;
   float f=max(nearClip,center-span);
   gl_FragDepth=(farClip-nearClip*farClip/f)/(farClip-nearClip);
   if(pass==2){gl_FragColor=vec4(tint.rgb,.5+.5*amplitude);return;}
@@ -91,8 +95,9 @@ export function createSurface(renderer,fail){
   function update(s,mode,principal,events=[]){
     if(!geo.attributes.position||geo.attributes.position.count<s.n){
       geo.dispose();
-      for(const k of ['position','dye'])geo.setAttribute(k,new T.BufferAttribute(new Float32Array(s.buffer.byteLength/(s.layout===2?16:8)),3));
+      for(const k of ['position','dye'])geo.setAttribute(k,new T.BufferAttribute(new Float32Array(3*Math.floor(s.buffer.byteLength/(s.strideBytes||24))),3));
       geo.setAttribute('replaced',new T.BufferAttribute(new Float32Array(geo.attributes.position.count),1));
+      geo.setAttribute('sizeRatio',new T.BufferAttribute(new Float32Array(geo.attributes.position.count),1));
       geo.setAttribute('ripple',new T.BufferAttribute(new Float32Array(geo.attributes.position.count),1));
       geo.setAttribute('shape',new T.BufferAttribute(new Float32Array(4*geo.attributes.position.count),4));
     }
@@ -106,7 +111,7 @@ export function createSurface(renderer,fail){
     let count=0;
     for(let i=0;i<s.n;i++){
       geo.attributes.replaced.setX(count,skip?.has(i)?1:0);
-      const k=i*(s.layout===2?12:6),x=raw[k],y=raw[k+1],z=raw[k+2];
+      const k=i*(s.layout===3?16:s.layout===2?12:6),x=raw[k],y=raw[k+1],z=raw[k+2];
       if(s.multi&&mode==='surface'){
         if((s.model==='neck'||s.model==='pockets')&&raw[k+5]&&z>0)continue;
         if(s.model!=='neck'&&s.model!=='pockets'&&z>0&&(!s.gas||!raw[k+5]))continue;
@@ -116,6 +121,7 @@ export function createSurface(renderer,fail){
         const a=Math.floor(x/d),b=Math.floor(y/d),key=a*4096+b;
         const c=cells.get(key)||{a,b,n:0};c.n++;cells.set(key,c);continue;
       }
+      geo.attributes.sizeRatio.setX(count,s.layout===3?raw[k+12]/s.d:1);
       let contraction=1;
       if(s.layout===2&&mode==='surface'&&!s.multi){
         const type=ids[k+10]&3;
@@ -144,13 +150,14 @@ export function createSurface(renderer,fail){
       }else dye.setXYZ(count++,color.r,color.g,color.b);
     }
     for(const {a,b,n} of cells.values()){
+      geo.attributes.sizeRatio.setX(count,1);
       shape.setXYZW(count,0,1,0,1);
       position.setXYZ(count,(a+.5)*d,(b+.5)*d,0);
       color.setHSL(.62*(1-Math.min(1,n/10)),.9,.5);
       dye.setXYZ(count++,color.r,color.g,color.b);
     }
     geo.setDrawRange(0,count);
-    geo.attributes.replaced.needsUpdate=true;
+    geo.attributes.sizeRatio.needsUpdate=geo.attributes.replaced.needsUpdate=true;
     shape.needsUpdate=position.needsUpdate=dye.needsUpdate=true;
   }
   function draw(scene,camera,s,mode,scale){
