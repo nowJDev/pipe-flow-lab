@@ -136,7 +136,7 @@ These are **previously recorded** results on Windows with Chrome 159 and an RTX 
 
 ### Recent checks
 
-In Chrome 159, we supplied an empty glass at 50 mL/s. With **automatic device selection**, the median volume generated in six real seconds was **298.125 mL** at 5 mm (5/5) and **237.632 mL** at 4 mm (0/5). Counts include only runs that met the volume, progress and display targets together. The [verification report for priorities 13–40](docs/roadmap/results-13-40.md) also covers fixed-device trials and interrupted runs.
+In Chrome 159, we supplied an empty glass at 50 mL/s. With **automatic device selection**, the median volume generated in six real seconds was **298.125 mL** at 5 mm (5/5) and **237.632 mL** at 4 mm (0/5). Counts include only runs that met the volume, progress and display targets together. After the paused mesh fix, the first click at 5 mm produced 248 mL. Five separate runs after warm-up had a median of **297.75 mL** (3/5) with automatic device selection. The [verification report for priorities 13–40](docs/roadmap/results-13-40.md) also covers fixed-device trials and interrupted runs.
 
 Open the verdict summary to export a JSON record of the build, requested and applied devices, and reasons for each verdict. The [vessel transfer trials](docs/roadmap/vessels-results.md) and [finite-volume turbulence solver](docs/roadmap/fvm-results.md) have limited validation.
 

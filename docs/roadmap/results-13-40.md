@@ -13,6 +13,8 @@
 | 4 mm · 상주 고정 | 214.016 mL | 71.34% | 62.17 | 23.41 ms | 0/5 | 5/5 | 0건 |
 | 4 mm · 자동 | 237.632 mL | 79.23% | 63.67 | 23.68 ms | 0/5 | 5/5 | 0건 |
 
+**표시 수정 후 추가 측정.** [`24a29f6`의 5 mm 자동 결과](paused-19.json)에서 첫 클릭 시 첫 화면은 17.84 ms 후 표시됐고 실제 6초 생성량은 248 mL였다. 별도 예열 후 5회는 298.25, 297.75, 298.125, 279.75, 292 mL였다. 중앙값 297.75 mL, 진행률 중앙값 99.26%, 수량·진행률·표시 동시 통과 3/5회다. 마지막 두 회차는 수량과 진행률이 모두 미달이다. 이번에는 실제 시간만 재검사해 모의 6초와 전 구간 감사가 필요한 종합 판정은 보류했다. 두 시험의 실행 파일이 달라 표의 횟수에 합치지 않았다. 이 결과만으로 편차의 원인이 표시 수정인지 구별할 수 없다.
+
 [회차별 기록](supply-19.json)은 각 조건의 예열 0회차를 포함한다. 표의 앞 네 수치는 실제 5회 중앙값이다. 빈 유리컵과 비커, 노즐 x = −80 mm, 높이 170 mm, 50 mL/s, 1배속, 1440×980, 일반 수면, 시드 17이다. 예열은 각 시험 종류마다 한 번씩 수행했다. 5 mm 고정, 5 mm 자동, 4 mm 고정, 4 mm 자동 순서로 같은 장치에서 실행했다. 다른 GPU 해석을 중지했으며 프로파일 계측을 껐다. 앞선 병행 개발 중의 진단 수치는 합치지 않았다.
 
 실제 6초는 급수 명령 적용 후 승인된 정수 입자 수로 계산한다. 같은 회차에서 294~306 mL, 진행률 ≥98%, ≥30 FPS, P95 ≤33⅓ ms를 요구한다. 5회 중 3회 이상이면서 전 회차의 수지·모의 종료·단기 수위와 압축·별도 전 구간 검사를 통과해야 한다. 생성량은 컵 A에 남은 물의 양과 다르다. `lastSampleA`는 해당 시점에 가장 가까운 이전 표본이다. 시간 제어 모드의 자동 요청도 CPU로 바뀌면 GPU 판정을 받지 못한다.
@@ -80,6 +82,8 @@ npm run build
 node scripts/check-runtime-browser.mjs
 node scripts/check-improvements.mjs
 node scripts/check-liquid-browser.mjs --gallery
+node scripts/check-liquid-browser.mjs --first
+node scripts/check-liquid-browser.mjs --supply --mode realtime --kind real --auto --runs 5
 node scripts/check-liquid-browser.mjs --mode precision --recovery
 node scripts/check-liquid-browser.mjs --supply --mode realtime --strict
 node scripts/check-liquid-browser.mjs --supply --mode realtime --strict --auto
