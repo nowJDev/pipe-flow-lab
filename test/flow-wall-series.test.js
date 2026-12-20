@@ -50,3 +50,32 @@ test('세 레벨 공통 마스크가 부족하면 쌍별 판정만 허용한다'
   assert.equal(result.comparisons[0][1].status,'pass');
   assert.equal(result.common.coverage,.92);
 });
+
+import * as series from '../src/simulation/flow/wall-series.js';
+import { wallPair } from '../src/simulation/flow/wall-series.js';
+
+test('부품 공통 면적 90% 경계와 역행하는 격자 세대를 구분한다',()=>{
+ const [a,b]=create()[0];
+ for (const [i,r] of [a,b].entries()) {
+   r.planEpoch=i+1;
+   r.samples=Array.from({length:30},(_,k)=>({...r.samples[0],partId:k<10?'mirror':'body',id:k,valid:i===0||k!==0}));
+ }
+ assert.equal(wallPair(a,b).status,'fail');
+ b.samples[1].valid=false;
+ assert.match(wallPair(a,b).reason,/부품/);
+ b.samples[1].valid=true;
+ b.planEpoch=1;
+ assert.equal(wallPair(a,b).status,'incomparable');
+});
+
+test('정책 간 비교는 양쪽 쌍의 유효 표본 교집합에 같은 면적을 적용한다',()=>{
+ const row=(id,deltaCp)=>({id,areaD2:1,partId:'fin',side:1,deltaCp});
+ const a=Array.from({length:100},(_,id)=>row(id,id===1?null:.02));
+ const b=Array.from({length:100},(_,id)=>row(id,id===2?null:.01)).reverse();
+ const r=series.policyIntersection(a,b);
+ assert.equal(r.coverage,.98);
+ assert.ok(Math.abs(r.baseline-.02)<1e-10);
+ assert.ok(Math.abs(r.candidate-.01)<1e-10);
+ b[0].partId='body';
+ assert.equal(series.policyIntersection(a,b).status,'incomparable');
+});

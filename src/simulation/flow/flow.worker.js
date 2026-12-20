@@ -4,7 +4,7 @@ import { resolveConditions } from './conditions.js';
 import { loadMonitor } from './loads.js';
 import { surfaceStudy } from './surface-study.js';
 import { pressureRefinement, stepBatch, runOptions, inspectShape, flowRefinement, compareResolution, sampleResolution, schedule, comparisonStep } from './adaptive.js';
-import { planOwnedBlocks, studyRefinement, errorFocus } from './tile-study.js';
+import { planOwnedBlocks, studyRefinement, errorFocus, missingWalls, reduceOptionalTiles } from './tile-study.js';
 import { planBlocks } from './blocks.js';
 import { multigrid } from './multigrid.js';
 import { domain } from './domain.js';
@@ -21,6 +21,15 @@ const yieldTask = () => new Promise(resolve => {
   channel.port1.onmessage = resolve;
   channel.port2.postMessage(0);
 });
+// 최종 속도·격자만 보유해 표시 변경 시 해석을 반복하지 않는다.
+let field;
+function retainLines(job,sim,steps){
+  const pick=({grid,velocity})=>({grid,velocity});
+  const flow=pick(sim);
+  if(sim.levels)flow.levels=sim.levels.map(pick);
+  const bytes=(flow.levels??[flow]).reduce((sum,l)=>sum+l.velocity.byteLength+l.grid.solid.byteLength,0);
+  field=bytes<=96*1024*1024?{flow,jobId:job.jobId,planEpoch:job.planEpoch??0,steps}:null;
+}
 let current, gpu, queue = Promise.resolve();
 const cancelled = Symbol('취소');
 const send = (job, type, payload) => {
@@ -183,20 +192,38 @@ async function prepare(job, choice) {
       try {
         const wakeD=maxD===128?job.study?.wakeD:0;
         const nested=job.study&&job.blockMode==='tiles'&&(wakeD||maxD===256);
+        const pressure=job.protection?.[maxD]??job.pressureFocus;
         const grids=nested?planOwnedBlocks(domain(null,deg,16),cached.tree.parts,
-          Object.fromEntries(cached.tree.parts.map(p=>[p.id,maxD])),{wakeD:wakeD||undefined,planEpoch:job.planEpoch}):
-          planBlocks(domain(null,deg,16),envelope,maxD,{focus:job.pressureFocus?[job.focus,job.pressureFocus]:job.focus,blockMode:job.blockMode,planEpoch:job.planEpoch});
+          Object.fromEntries(cached.tree.parts.map(p=>[p.id,maxD])),{wakeD:wakeD||undefined,planEpoch:job.planEpoch,
+            focus:pressure?.d===maxD?pressure:undefined}):
+          planBlocks(domain(null,deg,16),envelope,maxD,{focus:pressure?[job.focus,pressure]:job.focus,blockMode:job.blockMode,planEpoch:job.planEpoch});
         const wallGrid=grids.findLast(g=>g.ownsWalls)??grids.at(-1);
         await tick();
         if(!nested) buildBoundary(cached.tree,wallGrid);
         await tick();
-        if(job.pressureFocus?.d===maxD){
-          const {d,candidates,skipped}=job.pressureFocus;
+        if(pressure?.d===maxD){
+          const {d,candidates,skipped,required,missingIds}=pressure;
           const tiles=wallGrid.extraTiles??[];
-          job.pressureSummary={d,candidates,skipped,tiles,selected:tiles.length};
+          job.pressureSummary={d,candidates,skipped,tiles,selected:tiles.length,
+            protectedCount:required?.length,missingIds,ownerD:wallGrid.D,budgetAttempts:pressure.budgetAttempts,
+            previewD:job.provisional?.d,bufferOnly:job.provisional?.d===wallGrid.D,
+            excluded:candidates==null?null:Math.max(0,candidates-tiles.length)};
         }
         const shape=inspectShape(wallGrid);
         job.history.push(shape);
+        if(job.study?.refinement==='protected'&&shape.missing.length&&maxD<job.maxD) {
+          // 교점 없는 격자의 하중을 사용하지 않고 다음 격자의 삼각형 보호 영역만 남긴다.
+          const d=job.candidates.find(v=>v>maxD);
+          job.rows??=[];
+          job.rows.push({d:maxD,planEpoch:job.planEpoch,wallStatus:'incomparable',
+            hitsById:shape.hits,reason:'교점 누락 · '+shape.missing.join(', ')});
+          job.protection??={};
+          job.protection[d]=missingWalls(wallGrid,d);
+          job.nextD=d;
+          job.previous=job.previousStudy=undefined;
+          job.planEpoch++;
+          continue;
+        }
         if(!job.study && job.comparing && maxD<job.maxD && (shape.missing.length || shape.low.length)) {
           job.planEpoch++;
           continue;
@@ -221,8 +248,16 @@ async function prepare(job, choice) {
       } catch(error) {
         if (error===cancelled || error instanceof NumericError || (!job.study&&error.message.includes('교점'))) throw error;
         if(job.study) {
-          if(job.previousStudy&&!gpu.failed){
-            job.rows.push({d:maxD,wallStatus:'incomparable',reason:error.message});
+          const reduced=reduceOptionalTiles(job.protection?.[maxD],error);
+          if(reduced&&!gpu.failed){
+            job.protection[maxD]=reduced;
+            job.planEpoch++;
+            job.nextD=maxD;
+            await tick();
+            return prepare(job,choice);
+          }
+          if((job.previousStudy||job.rows?.length)&&!gpu.failed){
+            job.rows.push({d:maxD,wallStatus:'incomparable',reason:error.message,budgetAttempts:job.protection?.[maxD]?.budgetAttempts});
             send(job,'studyRejected',{rows:job.rows,reason:maxD+'셀 비교 불가 · '+error.message});
             return null;
           }
@@ -422,7 +457,6 @@ async function solvePlan(job,choice) {
         preview = (Math.floor(steps / (20*D)) + 1) * 20*D;
         const pool = job.pool.pop();
         let { Cp, surfaceValid, diagnostics } = surface(wallSim, geometry, pool);
-        const { linePositions, lineOffsets } = streamlines(sim, pool);
         elapsedMs += now() - stamp;
         let refine=false,delta;
         const priorSample=job.previous;
@@ -449,11 +483,20 @@ async function solvePlan(job,choice) {
               {maxD:job.study.planD,limits:gpu.device.limits});
           }
           if(compare&&previousStable&&converged&&job.blockMode==='tiles'){
-            if(job.study?.refinement==='error'&&!job.replanned&&wallIndex<0){
+            const protect=job.study?.refinement==='protected';
+            if((job.study?.refinement==='error'||protect)&&!job.replanned&&wallIndex<0){
               job.replanned=true;
-              const focus=errorFocus(finest.grid,job.previousStudy,study.record,32,finest.grid.D);
-              if(focus.selected){
+              const focus=errorFocus(finest.grid,job.previousStudy,study.record,32,finest.grid.D,protect);
+              if(focus.selected||focus.required?.length){
                 job.pressureFocus=focus;
+                if(protect){
+                  job.provisional={d:finest.grid.D,planEpoch:job.planEpoch,mae:study.summary.mae,
+                    coverage:study.summary.coverage,hitsById:b.hitsById,fallbackById:b.fallbackById};
+                  job.protection??={};
+                  job.protection[finest.grid.D]=focus;
+                  if(finest.grid.D<job.maxD)
+                    job.protection[job.maxD]=errorFocus(finest.grid,job.previousStudy,study.record,32,job.maxD,true);
+                }
                 job.previous=priorSample;
                 job.nextD=finest.grid.D;
                 return true;
@@ -464,6 +507,7 @@ async function solvePlan(job,choice) {
           }
           job.previousStudy={...study.record,stable:converged};
           const summary=detail.surfaceStudy=study.summary;
+          if(job.provisional)detail.provisional=job.provisional;
           if(!converged||previousStable===false){
             summary.status='incomparable';
             summary.reason='동일 시각 하중 미확정';
@@ -487,7 +531,7 @@ async function solvePlan(job,choice) {
         if(done&&job.study){
           job.rows??=[];
           const s=detail.surfaceStudy,a=detail.accuracy;
-          job.rows.push({d:finest.grid.D,steps,timeD:steps*config.conditions.uLat/D,stable:converged,...loads?.coefficients,
+          job.rows.push({d:finest.grid.D,planEpoch:job.planEpoch,ownership:s?.ownership,pressure:detail.pressureRefinement,steps,timeD:steps*config.conditions.uLat/D,stable:converged,...loads?.coefficients,
             window:loads&&{start:loads.startStep,end:loads.endStep,samples:loads.samples,state:loads.state},
             levelAreas:s?.levelAreas,hitsById:b.hitsById,fallbackById:b.fallbackById,invalidByReason:s?.invalidByReason,
             sampleVersion:s?.sampleVersion,byPart:s?.byPart,bias:s?.bias,p95:s?.p95,vertexPass:a?.pass,
@@ -499,13 +543,17 @@ async function solvePlan(job,choice) {
           detail.rows=job.rows;
           detail.interfaceBalance=sim.interfaceBalance;
         }
+        const traceStart=now();
+        const { linePositions, lineOffsets, lineSpeedRatio } = streamlines(sim, pool,job.seedCount);
+        elapsedMs+=now()-traceStart;
         job.firstMs??=now()-job.started;
         detail.timing={...sim.performanceStats,firstMs:job.firstMs,totalMs:now()-job.started,
           planSetupMs:setupMs,interrupted:!!job.interrupted};
-        postMessage({ type: 'flowSnapshot', jobId: job.jobId, planEpoch:job.planEpoch,
+        if(done&&!refine&&job===current)retainLines(job,sim,steps);
+        postMessage({ type: 'flowSnapshot', lineSpeedRatio, seedCount:job.seedCount, lineRevision:job.lineRevision, jobId: job.jobId, planEpoch:job.planEpoch,
           status, steps, maxSteps, elapsedMs, loads:showLoads?loads:undefined, firstConvergence,
           Cp, surfaceValid, delta, linePositions, lineOffsets, geometryKey:key, diagnostics:{...diagnostics,...detail,interfaceFluxError:sim.interfaceFluxError}, ...check },
-        [Cp.buffer, surfaceValid.buffer, linePositions.buffer, lineOffsets.buffer]);
+        [Cp.buffer, surfaceValid.buffer, linePositions.buffer, lineOffsets.buffer, lineSpeedRatio.buffer]);
         if(refine) return true;
       } else if (inspect) {
         elapsedMs += now() - stamp;
@@ -536,7 +584,22 @@ async function validate(job) {
 
 self.onmessage = ({ data }) => {
   const { jobId, type } = data;
+  if (type==='traceLines'){
+    const {seedCount,lineRevision}=data;
+    if(![6,8,10].includes(seedCount))return;
+    if(current?.jobId===jobId){
+      current.seedCount=seedCount;
+      current.lineRevision=lineRevision;
+    }
+    if(field?.jobId===jobId && field.planEpoch===data.planEpoch){
+      const result=streamlines(field.flow,{},seedCount);
+      postMessage({type:'newLines',jobId,steps:field.steps,planEpoch:field.planEpoch,
+        seedCount,lineRevision,...result},Object.values(result).map(x=>x.buffer));
+    }else if(current?.jobId!==jobId)postMessage({type:'linesUnavailable',jobId,lineRevision});
+    return;
+  }
   if (type === 'start' || type === 'validate') {
+    if(type==='start')field=null;
     current?.resume?.();
     const job = current = { ...data, pool: [] };
     queue = queue.then(() => type==='validate'?validate(job):solve(job)).catch(error => {

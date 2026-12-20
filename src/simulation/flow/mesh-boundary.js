@@ -198,14 +198,18 @@ export function buildBoundary(tree,grid) {
   const offsets=new Uint32Array(size+1), keys=[...cut.keys()].sort((a,b)=>a-b);
   const dirs=[], distances=[], original=[], ids=[], flags=[];
   const fallbackByPart={...counts}, hitsById=Object.fromEntries(tree.parts.map(p=>[p.id,0]));
-  const fallbackById={...hitsById}, fallbackReasons={};
+  const fallbackById={...hitsById}, fallbackReasons={},fallbackCauses={};
   let fallback=0;
   for(const key of keys) {
     const k=Math.floor(key/19), i=key%19;
     if(solid[k]) continue;
     const hit=cut.get(key), part=tree.parts[hit.owner];
     const blocked=reflectionReason(grid,k,directions[i],hit.q,cut.has(19*k+opposite[i]));
-    if(blocked) fallbackReasons[blocked]=(fallbackReasons[blocked]??0)+1;
+    if(blocked) {
+      fallbackReasons[blocked]=(fallbackReasons[blocked]??0)+1;
+      const causes=fallbackCauses[part.id]??={};
+      causes[blocked]=(causes[blocked]??0)+1;
+    }
     if(blocked) { fallback++; fallbackById[part.id]++; fallbackByPart[part.group??part.id]++; }
     hitsById[part.id]++;
     offsets[k+1]++;
@@ -223,7 +227,7 @@ export function buildBoundary(tree,grid) {
     return 0;
   }
   const boundary={offsets,directions:Uint8Array.from(dirs),partIds:Uint32Array.from(ids),
-    flags:Uint8Array.from(flags),q,qGeom:Float32Array.from(original),counts,hitsById,fallbackById,fallbackReasons,fallbackByPart,distance,fallback,tree,solid};
+    flags:Uint8Array.from(flags),q,qGeom:Float32Array.from(original),counts,hitsById,fallbackById,fallbackReasons,fallbackCauses,fallbackByPart,distance,fallback,tree,solid};
   grid.boundary=boundary;
   return boundary;
 }

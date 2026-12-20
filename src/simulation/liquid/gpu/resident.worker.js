@@ -11,11 +11,11 @@ import {resolveMode} from '../backend.js';
 
 import {updateClasses} from '../classification.js';
 import {clock} from '../clock.js';
-import {batchBudget,retryLimit} from './batch.js';
+import {batchBudget,batchSizer,retryLimit} from './batch.js';
 import {stamp} from './profile.js';
 let timerState=clock();
 let epoch=0,batchId=0,appliedAtMs=0,approvedAtMs=0,deadline=Infinity,started=false;
-let size=16,physicalDt=0,previousBatch=false,lastProfile=0;
+let size=16,sizer,physicalDt=0,previousBatch=false,lastProfile=0;
 function report(){
   approvedAtMs=stamp();
   if(!s.validation||!started)return;
@@ -29,7 +29,7 @@ function report(){
 const views=frameQueue();
 function draw(){
   if(!gpu||!frame)return;
-  const device=gpu,step=s.step,viewRevision=frame.viewRevision;
+  const device=gpu,step=s.step,viewRevision=frame.viewRevision,population=s.n;
   views.request(slot=>{
     if(device!==gpu||s.step!==step||frame.viewRevision!==viewRevision)return;
     const submittedAtMs=stamp();
@@ -37,7 +37,7 @@ function draw(){
     return device.complete().then(()=>{
       if(device!==gpu)return;
       const completedAtMs=stamp();
-      device.profile.add({draw:completedAtMs-submittedAtMs});
+      device.profile.add({draw:completedAtMs-submittedAtMs},population);
       send('frame',{step,viewRevision,submittedAtMs,completedAtMs});
     }).catch(e=>{if(device===gpu){lose=e.message;schedule();}});
   });
@@ -61,9 +61,20 @@ function fail(e){
   failed=true;
   send('error',{reason:e.message,step:s?.step});
 }
+// 승인 대기 시간이 쌓인 경우에만 타이머 지연 없이 다음 작업으로 양보한다.
+const resume=new MessageChannel();
+let queued=false;
+resume.port1.onmessage=()=>{
+  queued=false;
+  if(!busy&&!failed)tick();
+};
 function schedule(){
   clearTimeout(timer);
-  if(!failed&&!busy)timer=setTimeout(tick,paused||timedPBF(s)?0:2);
+  if(failed||busy||queued)return;
+  if(!paused&&gpu&&timedPBF(s)&&timerState.pendingS>=.005){
+    queued=true;
+    resume.port2.postMessage(null);
+  }else timer=setTimeout(tick,paused||timedPBF(s)?0:2);
 }
 
 function recordBirths(n){
@@ -106,6 +117,7 @@ async function consume(){
       await gpu.readState();retain(log,s);
     }
     const begin=inlet?.pour&&!s.pour;
+    if(begin||command.drain||command.pose||command.action)sizer?.reset();
     control(s,command);
     appliedAtMs=stamp();
     if(begin&&s.validation&&!started){
@@ -131,20 +143,23 @@ async function checkpoint(){
   await gpu.readState();
   if(s.inv.paths){s.inv.paths.clear();log.entries.push({clearPaths:true});}
   retain(log,s);
-  gpu.profile.add({checkpoint:performance.now()-start});
+  gpu.profile.add({checkpoint:performance.now()-start},s.n);
 }
 async function submit(budgetUs,probing=false){
   let limit=4166,retries=0,rebuild=false,extend=false;
   const current=()=>({epoch:lose?epoch+1:epoch,jobId,batchId,baseStep:s.step,throughSeq:s.lastSeq,configRevision:s.lastSeq});
+  const adaptive=!probing&&sizer;
+  // 짧은 실제 시간 예산에서 빈 하위 스텝을 제출하지 않도록 작업 수만 제한한다.
+  // 실제 스텝 길이는 기존 CFL 조건과 남은 시간으로 GPU가 결정한다.
+  let count=adaptive?Math.min(sizer.next(),Math.ceil(budgetUs/650)):size;
   for(;;){
     batchId++;
-    const at=performance.now();
     try{
-      const result=await gpu.runBatch({...current(),budgetUs,size,rebuild,extend},current,limit);
+      const result=await gpu.runBatch({...current(),budgetUs,size:count,rebuild,extend},current,limit);
       if(probing)return result;
       log.entries.push(...result.journal);
-      const elapsed=performance.now()-at;
-      if(elapsed>50&&s.step>100&&size>8&&!s.maxBatchSteps)size=Math.max(8,Math.floor(size/2));
+      // 예산으로 잘린 묶음과 복구 비용은 정상 스텝 비용에 섞지 않는다.
+      if(adaptive&&result.cost.count===count&&!retries&&!extend&&!rebuild)sizer.add(result.cost);
       physicalDt=result.journal.at(-1).dt;
       previousBatch=true;
       return result.dt;
@@ -154,7 +169,7 @@ async function submit(budgetUs,probing=false){
       if(e.overflow&&s.useList!==false){s.useList=false;continue;}
       if(e.retryUs){
         limit=retryLimit(e.retryUs,++retries);
-      }else if(size>1&&e.message.includes('기록 한도'))size>>=1;
+      }else if(count>1&&e.message.includes('기록 한도'))count>>=1;
       else throw e;
     }
   }
@@ -172,6 +187,7 @@ async function tick(){
       const budget=timedPBF(s)?batchBudget(s.time,pending,deadline):0;
       if(timedPBF(s)?!budget:pending<=.0005)break;
       if(gpu?.runBatch&&stationary()){
+        if(!fast&&pending<.005&&budget<Math.round((deadline-s.time)*1e6))break;
         dt=await submit(budget);
       }else if(!gpu&&timedPBF(s)){
         dt=cpuAdvance(s,budget/1e6);
@@ -219,6 +235,7 @@ async function init(m){
   const spec=m.spec,mm=spec.mm||5;
   const seed={...spec,...resolveMode(spec.mode,mm)};
   size=[1,4,8,16,24,32].includes(spec.maxBatchSteps)?spec.maxBatchSteps:spec.mode==='realtime'?24:16;
+  sizer=!spec.maxBatchSteps&&spec.tuneBatch!==false?batchSizer(size):null;
   let record=spec.record;
   s=experiment(structuredClone(seed));
   log=journal(jobId);

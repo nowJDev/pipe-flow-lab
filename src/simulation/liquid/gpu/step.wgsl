@@ -70,17 +70,19 @@ fn selectDt(){
   let v=max(number(31u),select(0.,number(24u),word(19u)>0u));
   let dx=.25*cfg.fluid.y;
   let bound=min(dx/max(v,1e-8),sqrt(dx/max(abs(cfg.tap.z),1e-8)));
-  let us=min(min(word(29u),word(17u)),u32(floor(min(bound,.004166666)*1e6)));
+  let cap=min(word(29u),u32(floor(min(bound,.004166666)*1e6)));
+  let left=word(17u);
+  // 마지막에 수 µs만 남으면 위치 차분 속도가 불안정해진다. 남은 두 스텝에 나눈다.
+  let us=select(min(cap,left),left/2u,left>cap&&left<2u*cap);
   put(75u,word(13u));
   for(var j=0u;j<16u;j++){put(j,0u);}
   put(18u,us);put(17u,word(17u)-us);
   put(30u,word(30u)+1u);
   if(us==0u&&word(17u)>0u){put(10u,4u);}
   put(35u,0u);put(36u,0u);put(37u,0u);put(72u,0u);
-  put(38u,1u);put(39u,0u);
+  // 단일 구축 연결 목록은 별도 markList 디스패치를 거치지 않는다.
+  put(38u,1u);put(39u,word(76u));
   emitInlet(us);
-  put(32u,select(0u,(word(16u)+63u)/64u,us>0u));
-  put(33u,1u);put(34u,1u);
 }
 fn particleCount()->u32 {
   if(cfg.tap.w>0.){return select(0u,word(16u),word(18u)>0u);}

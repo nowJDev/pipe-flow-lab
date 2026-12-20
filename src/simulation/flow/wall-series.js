@@ -22,6 +22,8 @@ function prepare(row){
 function measure(a,b,mask){
   if(!a||!b||b.d!==2*a.d||a.timeD!==b.timeD||a.conditionKey!==b.conditionKey||a.index.size!==b.index.size)
     return skip('격자·조건·시각 불일치 또는 미수렴');
+  if((a.planEpoch!=null||b.planEpoch!=null)&&(!Number.isInteger(a.planEpoch)||a.planEpoch<0||
+      !Number.isInteger(b.planEpoch)||b.planEpoch<=a.planEpoch))return skip('격자 세대 역전 또는 누락');
   const all=counter(),byPart=Object.create(null),transitions=Object.create(null);
   const refined=counter(),unchanged=counter();
   for(const [id,x] of a.index){
@@ -56,6 +58,32 @@ function measure(a,b,mask){
 
 export function wallPair(coarse,fine){
   return measure(prepare(coarse),prepare(fine));
+}
+
+// 동일한 표본의 네 벽면 결과가 모두 유효한 부분만 두 정책의 MAE 분모에 포함한다.
+export function policyIntersection(reference,trial) {
+  const remaining=new Map(reference.map(p=>[p.id,p]));
+  if(remaining.size!==reference.length||trial.length!==remaining.size)return skip('표본 집합 불일치');
+  const parts=new Map();
+  let total=0,area=0,a=0,b=0;
+  for(const p of trial){
+    const q=remaining.get(p.id);
+    if(!q||q.side!==p.side||q.partId!==p.partId||q.areaD2!==p.areaD2||!(p.areaD2>0&&Number.isFinite(p.areaD2)))
+      return skip('표본 구성 불일치');
+    remaining.delete(p.id);
+    if(!parts.has(p.partId))parts.set(p.partId,{area:0,total:0});
+    const part=parts.get(p.partId);
+    total+=p.areaD2;
+    part.total+=p.areaD2;
+    if(!Number.isFinite(q.deltaCp)||!Number.isFinite(p.deltaCp))continue;
+    area+=p.areaD2;
+    part.area+=p.areaD2;
+    a+=p.areaD2*Math.abs(q.deltaCp);
+    b+=p.areaD2*Math.abs(p.deltaCp);
+  }
+  const coverage=total?area/total:0;
+  if(coverage<.95||[...parts.values()].some(p=>p.area/p.total<.9))return {...skip('교집합 면적 부족'),coverage};
+  return {status:'diagnostic',coverage,baseline:a/area,candidate:b/area};
 }
 
 // 각 반복은 [64,128,256] 또는 [128,256,512]이며 같은 비교 키와 노출 표본을 쓴다.

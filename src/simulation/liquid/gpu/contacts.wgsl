@@ -61,8 +61,12 @@ fn projected(input:Point)->Point{
 }
 
 @compute @workgroup_size(64)
-fn predict(@builtin(global_invocation_id) tid:vec3u){
+fn predict(@builtin(global_invocation_id) tid:vec3u,@builtin(num_workgroups) groups:vec3u){
   let i=tid.x;
+  // 같은 디스패치에서 다음 격자를 초기화한다. 빈 입자 레인도 참여한다.
+  if(cfg.tap.w>0.){
+    for(var k=i;k<arrayLength(&offsets);k+=groups.x*64u){atomicStore(&offsets[k],0u);}
+  }
   if(i>=particleCount()){return;}
   oldPosition[i]=vec4f(src[i].p.xyz,src[i].normal.x);
   let dt=interval();
@@ -80,7 +84,12 @@ fn hash(c:vec3i)->u32 {
 }
 @compute @workgroup_size(64)
 fn countCells(@builtin(global_invocation_id) tid:vec3u){
-  if(refresh()&&tid.x<particleCount()){atomicAdd(&offsets[hash(cell(src[tid.x].p.xyz))],1u);}
+  let i=tid.x;
+  if(!refresh()||i>=particleCount()){return;}
+  let h=hash(cell(src[i].p.xyz));
+  // 한 번만 구축할 때는 입자마다 이전 머리를 저장한다. 0은 빈 목록이다.
+  if(listed()&&word(76u)!=0u){order[i]=atomicExchange(&offsets[h],i+1u);}
+  else{atomicAdd(&offsets[h],1u);}
 }
 // 연속 구간의 국소 합을 병렬로 만들고 구간별 오프셋으로 누적합을 완성한다.
 var<workgroup> skipGrid:u32;
@@ -132,13 +141,18 @@ fn candidates(@builtin(global_invocation_id) tid:vec3u){
   let n=arrayLength(&src);
   let p=src[i].p.xyz;
   let c=cell(p);
+  let linked=word(76u)!=0u;
   var count=0u;
   for(var k=0;k<27;k++){
     let key=c+vec3i(k%3,k/3%3,k/9)-vec3i(1);
     let h=hash(key);
-    let end=atomicLoad(&offsets[h+1u]);
-    for(var index=atomicLoad(&offsets[h]);index<end;index++){
-      let j=order[index];
+    var cursor=atomicLoad(&offsets[h]);
+    var end=0u;
+    if(!linked){end=atomicLoad(&offsets[h+1u]);}
+    while(cursor!=end){
+      var j=0u;
+      if(linked){j=cursor-1u;cursor=order[j];}
+      else{j=order[cursor];cursor++;}
       let b=src[j].p.xyz;
       if(j==i||any(cell(b)!=key)||distance(p,b)>2.4001*cfg.fluid.y){continue;}
       if(count>=96u){put(10u,6u);break;}
@@ -162,7 +176,8 @@ fn visit(i:u32,mode:u32)->vec4f{
   var grad=-2.*a.normal.w*a.normal.xyz;
   var shift=vec3f(0.);
   var neighbors=0.;
-  if(mode==1u){shift=grad*info[i].x;}
+  var lambda=0.;
+  if(mode==1u){lambda=info[i].x;shift=grad*lambda;}
   let useList=listed();
   for(var k=0;k<select(27,1,useList);k++){
     let key=c+vec3i(k%3,k/3%3,k/9)-vec3i(1);
@@ -175,19 +190,38 @@ fn visit(i:u32,mode:u32)->vec4f{
     }
     for(var index=first;index<end;index++){
       var j=0u;
-      if(useList){j=order[location(i,index)];}else{j=order[index];}
+      var slot=0u;
+      var prior=0u;
+      if(useList){
+        slot=location(i,index);
+        prior=order[slot];
+        if(mode!=0u&&(prior&inactiveBit)!=0u){continue;}
+        j=prior&(~inactiveBit);
+      }else{j=order[index];}
       let b=src[j];
       if(!useList&&(j==i||any(cell(b.p.xyz)!=key))){continue;}
       let dp=(a.p.xyz-b.p.xyz)/cfg.fluid.y;
       let r2=dot(dp,dp);
-      if(r2>=4.||blocked(a,b)){continue;}
-      let q=1.-r2*.25;
-      let w=.193939394*q*q*q;
+      // 각 밀도 계산에서 같은 행의 마스크를 새로 만든다. 직후 보정과 최종
+      // 점성 단계는 위치와 벽 법선이 동일하므로 거리·차폐 판정을 공유한다.
+      if(!useList||mode==0u||inactiveBit==0u){
+        let skip=r2>=4.||blocked(a,b);
+        if(useList&&inactiveBit!=0u){
+          let marked=select(j,j|inactiveBit,skip);
+          if(marked!=prior){order[slot]=marked;}
+        }
+        if(skip){continue;}
+      }
+      if(mode!=1u){
+        let q=1.-r2*.25;
+        let w=.193939394*q*q*q;
+        if(mode==2u){neighbors+=1.;shift+=cfg.fluid.w*w*(b.v.xyz-a.v.xyz);continue;}
+        rho+=w;
+      }
       let r=sqrt(max(r2,1e-10));
       let g=dp*(-.44762328*(1.-.5*r)*(1.-.5*r)/r);
-      if(mode==0u){rho+=w;grad+=g;diag+=dot(g,g);}
-      if(mode==1u){shift+=(info[i].x+info[j].x)*g;}
-      if(mode==2u){neighbors+=1.;shift+=cfg.fluid.w*w*(b.v.xyz-a.v.xyz);}
+      if(mode==0u){grad+=g;diag+=dot(g,g);}
+      if(mode==1u){shift+=(lambda+info[j].x)*g;}
     }
   }
   if(mode==0u){return vec4f(-max(0.,rho-1.)/(diag+dot(grad,grad)+.03),rho,0.,0.);}
@@ -273,11 +307,13 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
   atomicMax(&stats[8],bitcast<u32>(length(v)));
   atomicMax(&stats[9],bitcast<u32>(max(0.,a.p.w-1.)));
   let old=u32(a.wall.w);
+  // 기본 용기 둘은 세부 구역과 유한 단면이 없다. 내부 판정은 유지한다.
+  let basic=cfg.tap.w>0.&&word(77u)!=0u;
   var place=select(0u,3u,p.y<=.006);
   for(var k=0u;k<2u;k++){
     let inside=field(k,p).y>select(.55,.45,old==k+1u);
     if(inside){place=k+1u;}
-    account(i,k,p,inside);
+    if(!basic){account(i,k,p,inside);}
   }
   atomicAdd(&stats[place],1u);
   if(old!=place){
@@ -300,7 +336,7 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
   let keep=prev>0.&&prev!=kind&&elapsed<.02&&!(prev==1.&&!jet);
   a.normal.x=select(kind,prev+elapsed,keep);
   a.normal.y=0.;
-  if(place==1u||place==2u){
+  if(!basic&&(place==1u||place==2u)){
     let c=cfg.cups[place-1u];
     a.normal.y=f32(zone(place-1u,turn(vec4f(-c.q.xyz,c.q.w),p-c.pivot.xyz)));
   }

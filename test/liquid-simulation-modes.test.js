@@ -53,3 +53,28 @@ test('영역별 실험은 별도로 요청한 CPU 단상 모드에서만 적용�
     assert.equal(backend.multirateEnabled({...spec,...patch},'1'),false);
   assert.equal(backend.multirateEnabled(spec,null),false);
 });
+
+test('고정 간격이 좁은 통로와 충돌하면 두 용기에 맞는 전환을 제안한다',async()=>{
+  const {planSelection}=await import('../src/simulation/liquid/gallery.js');
+  const pair=homes(['spiral','wateringCan']);
+  const request={mode:'precision',device:'auto',fill:0};
+  const proposal=planSelection?.(request,pair,{maxBufferSize:1,maxStorageBufferBindingSize:1});
+  assert.equal(proposal?.kind,'offer');
+  assert.deepEqual([proposal.effective.mode,proposal.effective.mm,proposal.backend,proposal.limitingCup],['legacy',2,'cpu','B']);
+  assert.equal(planSelection(request,pair.toReversed()).limitingCup,'A');
+  assert.equal(planSelection({mode:'legacy',mm:4,fill:0},pair).kind,'offer');
+  assert.equal(planSelection({mode:'legacy',mm:2,fill:0},pair).kind,'apply');
+  assert.equal(planSelection({mode:'realtime',fill:0},homes(['horn','glass'])).kind,'apply');
+  assert.equal(planSelection({...request,model:'pockets'},pair).kind,'reject');
+  assert.equal(planSelection(request,[{shape:true,type:'broken'},pair[1]]).kind,'reject');
+});
+test('초기 배치를 줄이지 않고 모드별 입자 예산을 구분한다',async()=>{
+  const {planSelection}=await import('../src/simulation/liquid/gallery.js');
+  const pair=homes(['beaker','glass']);
+  const p=planSelection?.({mode:'realtime',fill:100},pair);
+  assert.equal(p?.remainingMl,275);
+  assert.equal(planSelection({mode:'legacy',mm:5,fill:100},pair).remainingMl,150);
+  assert.equal(planSelection({mode:'legacy',mm:5,fill:400},pair).kind,'reject');
+  assert.equal(planSelection({mode:'legacy',mm:0,fill:400},homes(['glass','beaker'])).kind,'reject');
+  assert.equal(planSelection({mode:'legacy',mm:0,fill:100},homes(['funnel','beaker'])).initial,0);
+});

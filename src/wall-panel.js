@@ -1,8 +1,25 @@
 // 상세 벽면 연구 조건과 부품별 격자 차이 지도를 관리한다.
+import { policyIntersection } from './simulation/flow/wall-series.js';
 const $=id=>document.getElementById(id);
 export function wallPanel(view,run) {
   const mode=$('wall-map-mode'),part=$('wall-part'),note=$('wall-note');
-  let config,snapshot;
+  const protect=$('wall-protect'),expand=$('wall-expand'),refine=$('wall-refine'),radiusChoice=$('wall-support');
+  let config,snapshot,reference;
+  function compare(data) {
+    const d=data?.diagnostics,s=d?.surfaceStudy,study=d?.applied?.study;
+    if(!study||!s?.pairs||data.status!=='converged'||d.maxD!==study.levels.at(-1))return;
+    const {refinement,expand,...fixed}=study;
+    const key=JSON.stringify([d.geometryKey,d.appliedConditions,d.applied.population,fixed,
+      s.fromD,s.toD,s.sampleVersion,s.steps]);
+    if(refinement==='geometry'&&!expand){
+      reference={key,pairs:s.pairs.map(({id,partId,side,areaD2,deltaCp})=>({id,partId,side,areaD2,deltaCp}))};
+      note.textContent='기준 표본 보관 · 동일 조건에서 정련 또는 반경 확장 후 교집합을 비교합니다.';
+    }else if(reference?.key===key){
+      const r=d.policyIntersection=policyIntersection(reference.pairs,s.pairs);
+      note.textContent=r.reason??('교집합 '+(100*r.coverage).toFixed(1)+'% · 기준 MAE '+r.baseline.toFixed(5)+
+        ' → 후보 '+r.candidate.toFixed(5));
+    }else note.textContent='같은 조건의 기준 표본이 없습니다. 전체 표본 저장을 켜고 정련과 반경 확장을 끈 채 먼저 계산하세요.';
+  }
   function paint(){
     const choice=snapshot?.delta?mode.value:'cp',id=part.value;
     const absolute=choice==='absolute',min=absolute?0:choice==='cp'?-2:-.2,max=choice==='cp'?2:.2;
@@ -16,8 +33,17 @@ export function wallPanel(view,run) {
     const field=choice==='cp'?snapshot:snapshot.delta;
     const s=snapshot.diagnostics.surfaceStudy,p=id?s?.byPart[id]:s;
     const metric=x=>Number.isFinite(x)?x.toFixed(5):'—';
+    const plan=snapshot.diagnostics.pressureRefinement;
     $('wall-detail').textContent=p?[s.status==='incomparable'?'진단 전용 · 비교 불가':'','공통 면적 '+(100*p.coverage).toFixed(1)+'%',
       'MAE '+metric(p.mae),'편향 '+metric(p.bias),'P95 '+metric(p.p95),
+      id&&p.wallD?'벽 '+p.wallD+'셀':'',
+      id&&p.links!=null?'교점 '+p.links+' · 중간점 '+p.midpoints+'개':'',
+      id&&p.expanded?'반경 확장 '+p.expanded+'개':'',
+      p.count>p.valid?'무효 '+(p.count-p.valid)+'개':'',
+      id&&p.links===0?'교점 누락':id&&p.links!=null&&p.links<5?'저표본':'',
+      p.coverage<(id?0.9:0.95)?'공통 면적 부족':'',
+      plan?.bufferOnly?'동일 벽 해상도 · 완충 재배치':'',
+      plan?.budgetAttempts?.length?'메모리 예산 조정 · 선택 타일 '+plan.budgetAttempts[0].selected+' → '+plan.selected+'개':'',
       id&&p.contribution!=null?'오차 기여 '+(p.contribution*100).toFixed(1)+'%':''].filter(Boolean).join(' · '):'';
     const mask=field.surfaceValid.slice();
     if(id) for(const r of view.ranges()??[]) if(r.id!==id) mask.fill(0,r.start,r.end);
@@ -25,6 +51,7 @@ export function wallPanel(view,run) {
   }
   function update(data) {
     snapshot=data;
+    compare(data);
     $('wall-map').hidden=!data?.delta;
     if(data?.delta){
       const last=part.value;
@@ -44,13 +71,23 @@ export function wallPanel(view,run) {
   function reset(){
     config=null;
     $('wall-levels').value='';
-    $('wall-refine').disabled=false;
+    protect.checked=expand.checked=refine.checked=false;
+    protect.disabled=refine.disabled=radiusChoice.disabled=false;
     note.textContent='기존 격자 설정을 적용합니다.';
   }
+  protect.onchange=()=>{
+    if(protect.checked)refine.checked=true;
+    refine.disabled=protect.checked;
+  };
+  expand.onchange=()=>{
+    if(expand.checked)radiusChoice.value='0';
+    radiusChoice.disabled=expand.checked;
+  };
   $('wall-levels').onchange=()=>{
     const wake=$('wall-levels').value.startsWith('wake');
-    $('wall-refine').disabled=wake;
-    if(wake) $('wall-refine').checked=false;
+    protect.disabled=wake;
+    if(wake)protect.checked=refine.checked=false;
+    refine.disabled=wake||protect.checked;
   };
   $('wall-run').onclick=()=>{
     const selection=$('wall-levels').value;
@@ -66,7 +103,7 @@ export function wallPanel(view,run) {
         support:radius?'physical':'cells',radiusOverD:radius||undefined,frame:$('wall-frame').checked?'curvature':'isotropic',
         collision:collision==='quarter'?'trt':collision,lambda:collision==='quarter'?.25:3/16,
         regularization:$('wall-regular').checked?1e-8:0,wallBackend:$('wall-backend').value,
-        refinement:$('wall-refine').checked?'error':'geometry',audit:'full',exportPairs:$('wall-export').checked};
+        expand:expand.checked,refinement:protect.checked?'protected':refine.checked?'error':'geometry',audit:'full',exportPairs:$('wall-export').checked};
       config={study,population:$('wall-shift').checked?'shifted':'raw'};
       $('grid').value='adaptive';
       $('block-mode').value='direct';

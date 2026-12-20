@@ -94,11 +94,14 @@ function clearSegment(grid, p, q) {
   return times.slice(1).every((t, j) => grid.fluid(p.map((x, i) => x + (q[i] - x) * (t + times[j]) / 2)));
 }
 
-export function streamlines({ grid, velocity, levels }, pool = {}) {
-  const offsets = pool.lineOffsets ?? new Uint32Array(37);
+export function streamlines({ grid, velocity, levels }, pool = {}, n=6) {
+  if (![6,8,10].includes(n)) throw RangeError('유선 시작점 수 오류');
+  const offsets = pool.lineOffsets?.length===n*n+1 ? pool.lineOffsets : new Uint32Array(n*n+1);
+  const buffer=(a,size)=>a?.length===size?a:new Float32Array(size);
+  const speeds=levels ? [] : buffer(pool.lineSpeedRatio,n*n*640);
   const blocks=levels?.map(l=>l.grid);
   const ratio=blocks ? blocks.at(-1).D/grid.D : 1;
-  const points=blocks ? [] : pool.linePositions ?? new Float32Array(36*640*3);
+  const points=blocks ? [] : buffer(pool.linePositions,n*n*640*3);
   function locate(p) {
     if(!blocks) return {grid,velocity,local:p};
     const pos=grid.world(...p);
@@ -116,25 +119,27 @@ export function streamlines({ grid, velocity, levels }, pool = {}) {
     const u=interpolate(cell.grid,cell.velocity,cell.local,3);
     if (!u) return;
     const speed = Math.hypot(...u);
-    if (speed >= 1e-4) return u.map(v => v / speed);
+    if (Number.isFinite(speed) && speed >= 1e-4) return {unit:u.map(v => v / speed),ratio:speed/U};
   };
-  const seed = i => 2 * grid.D - 0.5 + (i - 2.5) * grid.D * 0.34;
-  for (let j = 0; j < 6; j++) {
-    for (let k = 0; k < 6; k++) {
+  const seed = i => 2 * grid.D - 0.5 + (i - (n-1)/2) * grid.D * (n===6?.34:1.7/(n-1));
+  for (let j = 0; j < n; j++) {
+    for (let k = 0; k < n; k++) {
       offsets[line++] = count;
       let p = [1, seed(j), seed(k)];
       for (let step = 0; step < 640*ratio; step++) {
         if (blocks) points.push(...grid.world(...p));
         else points.set(grid.world(...p),3*count);
-        count++;
+        speeds[count++] = 0;
+        if(step+1===640*ratio)break;
         const a = direction(p);
         if (!a) break;
-        const mid = p.map((v, i) => v + 0.25 * a[i]/ratio);
+        const mid = p.map((v, i) => v + 0.25 * a.unit[i]/ratio);
         if (!clear(p,mid)) break;
         const b = direction(mid);
         if (!b) break;
-        const q = p.map((v, i) => v + 0.5 * b[i]/ratio);
+        const q = p.map((v, i) => v + 0.5 * b.unit[i]/ratio);
         if (!clear(p,q)) break;
+        speeds[count-1]=b.ratio;
         p = q;
       }
     }
@@ -143,7 +148,9 @@ export function streamlines({ grid, velocity, levels }, pool = {}) {
   if (blocks) {
     const out=pool.linePositions?.length>=points.length ? pool.linePositions : new Float32Array(points.length);
     out.set(points);
-    return {linePositions:out,lineOffsets:offsets};
+    const ratios=buffer(pool.lineSpeedRatio,count);
+    ratios.set(speeds);
+    return {linePositions:out,lineOffsets:offsets,lineSpeedRatio:ratios};
   }
-  return { linePositions: points, lineOffsets: offsets };
+  return { linePositions: points, lineOffsets: offsets, lineSpeedRatio:speeds };
 }

@@ -59,6 +59,30 @@ function clip(poly,axis,edge,sign) {
   return result;
 }
 
+// 교점이 사라진 부품을 정점 하나로 대표하지 않고 각 삼각형에 닿는 타일을 보존한다.
+export function triangleTiles(root,d,parts,pad=0) {
+  const found=new Map();
+  for(const {geometry} of parts) {
+    const p=geometry.attributes.position,ids=geometry.index?.array;
+    const points=Array.from({length:p.count},(_,i)=>
+      root.basis.local(p.getX(i),p.getY(i),p.getZ(i)).map(v=>v*d));
+    for(let t=0;t<(ids?.length??points.length);t+=3) {
+      const tri=[0,1,2].map(k=>points[ids?ids[t+k]:t+k]);
+      const lo=[0,1,2].map(k=>coord(Math.min(...tri.map(p=>p[k]))-pad));
+      const hi=[0,1,2].map(k=>coord(Math.max(...tri.map(p=>p[k]))+pad));
+      for(let z=lo[2];z<=hi[2];z++)for(let y=lo[1];y<=hi[1];y++){
+        let poly=clip(clip(tri,1,y*8-pad,1),1,y*8+8+pad,-1);
+        poly=clip(clip(poly,2,z*8-pad,1),2,z*8+8+pad,-1);
+        if(!poly.length)continue;
+        const xs=poly.map(v=>v[0]);
+        for(let x=coord(Math.min(...xs)-pad);x<=coord(Math.max(...xs)+pad);x++)
+          found.set(key(d,x,y,z),[8*x,8*y,8*z]);
+      }
+    }
+  }
+  return [...found.values()].sort(compare);
+}
+
 function walls(root,d,parts,add,exact=false) {
   if(!parts.length) {
     const r=coord(d/8+5);
@@ -108,6 +132,11 @@ export function tileCandidates(root,parts,maxD,focus,ownerD,preview=false) {
     }
     const owned=ownerD?parts.filter(p=>ownerD[p.id]===d):parts;
     if(ownerD?owned.length:d===maxD) walls(root,d,owned,add,Boolean(ownerD));
+    const masks=Array.isArray(focus)?focus:[focus];
+    for(const mask of masks) if(mask?.d===d) for(const p of mask.required??[]) {
+      if(p.length!==3||p.some(x=>!Number.isSafeInteger(x)||x%8))throw Error('보호 타일 좌표 오류');
+      add(...p.map(coord));
+    }
     const mandatory=new Set(map.keys());
     if(d!==maxD) for(const child of levels[0].tiles) {
       // 자식 양쪽에 부모 네 셀 이상의 예측·제한 여유를 둔다.
@@ -119,7 +148,7 @@ export function tileCandidates(root,parts,maxD,focus,ownerD,preview=false) {
       map.get(child.parent).children.push(child.key);
     }
     const extraTiles=[];
-    for(const mask of Array.isArray(focus)?focus:[focus]) {
+    for(const mask of masks) {
       if(mask?.d!==d || !mask.selected) continue;
       const stop=map.size+mask.selected;
       for(const xyz of [...mask.tiles??[],...mask.reserve??[]]) {
@@ -218,7 +247,7 @@ export function planTiles(root,parts,maxD,{focus,budget,planEpoch=0,ownerD}) {
     const host=directory?Math.min(92*logical,mapBytes+directory.bytes+92*directory.slots):92*logical;
     return sum+host;
   },92*root.size);
-  if(hostPlanBytes>budget) throw Error('국소 격자 호스트 메모리 예산 초과 · 필요 '+hostPlanBytes+' B');
+  if(hostPlanBytes>budget) throw Object.assign(Error('국소 격자 호스트 메모리 예산 초과 · 필요 '+hostPlanBytes+' B'),{code:'grid-budget'});
   Object.assign(root,{active:new Uint8Array(root.size).fill(1),hidden:new Uint8Array(root.size),
     activeCells:root.size,hostPlanBytes,planEpoch});
   const result=[root];

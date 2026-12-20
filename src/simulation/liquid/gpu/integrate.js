@@ -1,6 +1,6 @@
 // 두 거리 격자와 승인 입자를 같은 장치에 유지해 PBF·계측·수면 렌더링에 공유한다.
 import {profiler} from './profile.js';
-import {planNeighbors} from './neighbors.js';
+import {planNeighbors,inactiveBit} from './neighbors.js';
 import {createSubmit} from './submit.js';
 import {timedPBF} from '../particles.js';
 import stepSource from './step.wgsl?raw';
@@ -62,7 +62,8 @@ export async function integrate(s,canvas,onLost,onMesh){
       {texture:{viewDimension:'3d'}},{texture:{viewDimension:'3d'}},{sampler:{}},{buffer:{type:'read-only-storage'}},{buffer:{type:'storage'}},
     ].map((entry,binding)=>({...entry,binding,visibility:GPUShaderStage.COMPUTE}))});
     const pipelineLayout=device.createPipelineLayout({bindGroupLayouts:[layout]});
-    const module=device.createShaderModule({code:source+'\n'+stepSource});
+    const mask=s.cacheVisits===false?0:inactiveBit;
+    const module=device.createShaderModule({code:`const inactiveBit:u32=${mask}u;\n`+source+'\n'+stepSource});
     const issues=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');
     if(issues.length)throw Error(issues.map(m=>m.lineNum+'행 '+m.message).join(' · '));
     const pipelines={};
@@ -170,7 +171,7 @@ export async function integrate(s,canvas,onLost,onMesh){
       }
       s.time=end;
     }
-    const runBatch=timedPBF(s)?createSubmit({s,device,points,buffer,staging,grid,stats,uniform,groups,pipelines,
+    const runBatch=timedPBF(s)?createSubmit({s,device,points,buffer,staging,stats,uniform,groups,pipelines,
       oldPosition,statsBytes,profile,valid,uniforms,accept,getRead:()=>read}):null;
     async function step(dt,start){
       valid();
@@ -237,12 +238,8 @@ export async function integrate(s,canvas,onLost,onMesh){
       draw(slot=0){
         valid();
         if(views===points)return renderer.draw(read,s);
-        if(s.n){
-          const enc=device.createCommandEncoder();
-          enc.copyBufferToBuffer(points[read],0,views[slot],0,s.n*pointBytes);
-          q.submit([enc.finish()]);
-        }
-        renderer.draw(slot,s);
+        // 승인 상태를 같은 표시 명령의 첫 연산으로 복사해 별도 제출을 피한다.
+        renderer.draw(slot,s,points[read]);
       },
       dispose(){device.destroy();}};
   }catch(e){device.destroy();throw e;}

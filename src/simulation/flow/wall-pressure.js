@@ -82,9 +82,37 @@ export function wallWeights(points,lambda=0) {
   return fit(points,1,0);
 }
 
-export function wallStencil({grid:g,packed},sample,options={},candidates) {
+// 등식 잔차는 가중치가 상수항과 모든 적용 기저를 재현하는지 검사한다.
+function reproduction(points,{weights,order},regularized) {
+  const residual=new Float64Array(order===2&&!regularized?10:4);
+  residual[0]=-1;
+  for(let i=0;i<points.length;i++) {
+    const [x,y,z]=points[i],v=[1,x,y,z,x*x,y*y,z*z,x*y,y*z,z*x];
+    for(let k=0;k<residual.length;k++)residual[k]+=weights[i]*v[k];
+  }
+  return Math.max(...residual.map(Math.abs));
+}
+
+export function wallStencil(level,sample,options={},candidates,audit={}) {
+  if(level.grid.boundary?.hitsById?.[sample.partId]===0) {
+    audit.reason='no-wall';
+    return null;
+  }
+  // GPU 후보의 주소는 최초 반경에만 유효하다. 확장 시 같은 벽 검사를 CPU로 다시 수행한다.
+  const radii=options.expand&&options.support!=='physical'?[3.2,4,5]:[3.2];
+  let linear=null;
+  for(const radius of radii) {
+    const st=stencil(level,sample,options,radius===3.2?candidates:null,radius,audit);
+    if(!st)continue;
+    if(!options.expand||st.order===2)return st;
+    linear??=st;
+  }
+  return linear;
+}
+
+function stencil({grid:g,packed},sample,options,candidates,cellRadius,audit) {
   const {normal,pointD,partId}=sample;
-  if(g.boundary?.hitsById?.[partId]===0) return null;
+  let blocked=0,opposite=0;
   const n=g.basis.local(...normal);
   const min=Math.min(...n.map(Math.abs));
   const tangent=Math.abs(n[0])===min?[0,n[2],-n[1]]:
@@ -94,7 +122,7 @@ export function wallStencil({grid:g,packed},sample,options={},candidates) {
   const origin=g.local(...pointD), [ix,iy,iz]=origin.map(Math.round);
   const points=[],indices=[],addresses=[];
   const physical=options.support==='physical';
-  const radius=physical?options.radiusOverD*g.D:3.2;
+  const radius=physical?options.radiusOverD*g.D:cellRadius;
   if(!(radius>0&&radius<=8)) throw RangeError('복원 반경은 8셀 이내로 설정하세요.');
   const reach=Math.floor(radius+.5),width=2*reach+1;
   const scale=physical||options.normalized?radius:1;
@@ -107,16 +135,28 @@ export function wallStencil({grid:g,packed},sample,options={},candidates) {
     if(g.solid[t] || g.hidden?.[t] || (g.active && !g.active[t])) continue;
     const x=i-origin[0],y=j-origin[1],z=k-origin[2];
     const distance=n[0]*x+n[1]*y+n[2]*z;
-    if(distance<=1e-7 || x*x+y*y+z*z>radius**2) continue;
+    if(x*x+y*y+z*z>radius**2) continue;
+    if(distance<=1e-7){opposite++;continue;}
     const t1=a*x+b*y+c*z,t2=other[0]*x+other[1]*y+other[2]*z;
     if(stretch>1 && (t1*t1+t2*t2)*stretch**2+distance**2>radius**2) continue;
     const address=packed?.map[t]??t;
-    if(address<0 || g.boundary?.tree.blocked(pointD,g.world(i,j,k))) continue;
+    if(address<0) continue;
+    if(g.boundary?.tree.blocked(pointD,g.world(i,j,k))) {blocked++;continue;}
     points.push([t1/scale,t2/scale,distance/scale]);
     indices.push(t);
     addresses.push(address);
   }
   const result=wallWeights(points,options.regularization);
-  return result && {...result,indices,addresses,radiusOverD:radius/g.D,
+  if(!result) {
+    audit.reason=points.length>=4?'rank':blocked?'blocked':!points.length&&opposite?'opposite':'stencil';
+    return null;
+  }
+  const residual=reproduction(points,result,options.regularization);
+  if(!Number.isFinite(residual)||residual>1e-5||
+    options.expand&&(result.condition>=500||result.gain>=10)) {
+    audit.reason='unstable';
+    return null;
+  }
+  return {...result,indices,addresses,residual,expanded:cellRadius>3.2,radiusOverD:radius/g.D,
     points:options.wallBackend==='gpu'&&!options.regularization?points:undefined};
 }

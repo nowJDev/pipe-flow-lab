@@ -83,6 +83,17 @@
               <button>소스 적용</button>
             </form>
           </div>
+          <div class="display-options">
+            <label>화면 해상도
+              <select id="pipe-quality">
+                <option value="auto">자동</option>
+                <option value="0">절약</option>
+                <option value="1">일반</option>
+                <option value="2">고급</option>
+              </select>
+            </label>
+            <span id="pipe-quality-note"></span>
+          </div>
         </section>
 
         <section class="panel" id="flow-panel" role="tabpanel" aria-labelledby="flow-tab" hidden>
@@ -134,6 +145,32 @@
               <div><strong id="engine"></strong> <span id="condition"></span></div>
               <div id="quality"></div>
             </div>
+          </div>
+          <div class="display-options">
+            <label>화면 해상도
+              <select id="flow-quality">
+                <option value="auto">자동</option>
+                <option value="0">절약</option>
+                <option value="1">일반</option>
+                <option value="2">고급</option>
+              </select>
+            </label>
+            <span id="flow-quality-note"></span>
+          </div>
+          <div class="compute-options arrow-options">
+            <label>화살표 밀도
+              <select id="arrow-density">
+                <option value="auto">자동</option>
+                <option value="108">절약 · 108개</option>
+                <option value="216">일반 · 216개</option>
+                <option value="320">고급 · 320개</option>
+                <option value="600">고밀도 · 600개</option>
+                <option value="custom">직접 설정</option>
+              </select>
+            </label>
+            <label>유선당 <input id="arrow-count" type="range" min="1" max="6" value="5"></label>
+            <label><input id="arrow-relative" type="checkbox" checked>유속 반영</label>
+            <output id="arrow-note"></output>
           </div>
           <div class="compute-options">
             <label id="geometry-label" hidden>해석 형상
@@ -199,6 +236,8 @@
               <label><input id="wall-frame" type="checkbox">곡률 보정</label>
               <label><input id="wall-regular" type="checkbox">2차항 정규화</label>
               <label><input id="wall-refine" type="checkbox">오차 기반 정련</label>
+              <label><input id="wall-protect" type="checkbox">부품별 결측 보호</label>
+              <label><input id="wall-expand" type="checkbox">이웃 부족 시 반경 확장</label>
               <label><input id="wall-export" type="checkbox">전체 표본 저장</label>
             </div>
             <div class="lab-row"><button id="wall-run" type="button">조건 적용 및 계산</button>
@@ -358,6 +397,7 @@
             <a id="guide-back" href="#pipe-tab">↑ 3D 화면으로</a>
           </div>
           <h2 id="guide-title">배관의 색은 어떻게 퍼질까요?</h2>
+          <p id="guide-confidence" class="current-evidence"></p>
           <p id="guide-lead">배관 표면의 한 점을 지정하면 그곳의 값을 최대로 고정하고 주변의 변화를 계산합니다.</p>
           <nav aria-label="해설 목차"></nav>
         </header>

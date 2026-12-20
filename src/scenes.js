@@ -1,10 +1,14 @@
 // 장면별 카메라와 표면 선택을 관리하고 계산 스냅샷을 Three.js로 그린다.
+import {timelines,positionAt} from './simulation/flow/arrow-time.js';
 import * as THREE from 'three';
 import { details } from './vehicle-details.js';
 import { attachFlyCamera } from './fly-camera.js';
 import { makePath, radius } from './simulation/pipe/geometry.js';
 import { modelGeometry } from './simulation/flow/models.js';
 import { heatColor, palette } from './simulation/palette.js';
+
+import { nextLevel, observeFrames } from './display-quality.js';
+import { displayEvidence } from './guide/evidence.js';
 
 function createView(container, home, onRender) {
   const scene = new THREE.Scene();
@@ -29,12 +33,67 @@ function createView(container, home, onRender) {
   grid.material.opacity = 0.38;
   scene.add(grid);
 
+  const picker=document.getElementById(container.id.replace('-view','-quality'));
+  const note=document.getElementById(picker.id+'-note');
+  let level=2,history=[],locked=false,rejected,reason='관측 중';
+  const monitor=observeFrames(p95=>{
+    history.push({p95});
+    history=history.slice(-5);
+    const next=nextLevel(history,level);
+    if(next.level!==level&&next.level!==rejected){
+      level=next.level;
+      reason=next.reason;
+      resetQuality();
+      applyQuality(p95);
+    }else{
+      if(!level&&next.reason.includes('절약'))reason=next.reason;
+      describe(p95);
+    }
+  });
+  function describe(p95){
+    const automatic=picker.value==='auto';
+    const actual=automatic?level:Number(picker.value);
+    note.textContent=displayEvidence(actual,automatic,locked?'측정 고정':automatic?reason:'자동 권장 '+['절약','일반','고급'][level],p95)
+      +' · 픽셀 비율 '+renderer.getPixelRatio();
+  }
+  function resetQuality(){
+    history=[];
+    monitor.reset();
+  }
+  function lockQuality(value){
+    locked=value;
+    picker.disabled=value;
+    resetQuality();
+    describe();
+  }
+  function applyQuality(p95){
+    const previous=renderer.getPixelRatio();
+    const actual=picker.value==='auto'?level:Number(picker.value);
+    const ratio=Math.min(devicePixelRatio,[1,1.5,2][actual]);
+    try{
+      if(previous!==ratio)renderer.setPixelRatio(ratio);
+    }catch{
+      renderer.setPixelRatio(previous);
+      rejected=actual;
+      reason='해상도 변경 실패 · 이전 비율 유지';
+    }
+    describe(p95);
+    container.dispatchEvent(new CustomEvent('displayquality',{detail:level}));
+  }
+  picker.onchange=()=>{
+    rejected=undefined;
+    reason='관측 중';
+    resetQuality();applyQuality();render();
+  };
+  describe();
   let atHome = true;
   function render() {
     if (!container.clientWidth) return;
     renderer.setClearAlpha(home.orbit ? 0 : 1);
+    home.beforeDraw?.(camera);
     renderer.render(scene, camera);
     onRender?.(camera);
+    if(!locked&&!document.hidden)monitor.frame(performance.now());
   }
   function reset() {
     stop();
@@ -46,6 +105,7 @@ function createView(container, home, onRender) {
     render();
   }
   const observer = new ResizeObserver(() => {
+    resetQuality();
     const w = container.clientWidth, h = container.clientHeight;
     if (!w || !h) return;
     camera.aspect = w / h;
@@ -117,7 +177,7 @@ function createView(container, home, onRender) {
     });
     renderer.dispose();
   }
-  return { scene, grid, render, pick, reset, dispose };
+  return { scene, grid, render, pick, reset, dispose, resetQuality, lockQuality };
 }
 
 function pipeGeometry(frames, nphi) {
@@ -238,7 +298,7 @@ export function createPipeView(container, marker, grid, select, hover) {
     }
     view.render();
   }
-  return { preset, update, reset: view.reset, dispose() { texture.dispose(); view.dispose(); } };
+  return { preset, update, resetQuality:view.resetQuality, reset: view.reset, dispose() { texture.dispose(); view.dispose(); } };
 }
 
 export function createFlowView(container, read) {
@@ -258,7 +318,7 @@ export function createFlowView(container, read) {
   const lines = new THREE.LineSegments(new THREE.BufferGeometry(),
     new THREE.LineBasicMaterial({ color: 0x71dbe4, transparent: true, opacity: 0.55 }));
   const arrows = new THREE.InstancedMesh(new THREE.ConeGeometry(0.014, 0.052, 7),
-    new THREE.MeshBasicMaterial({ color: 0xb2edf0 }), 108);
+    new THREE.MeshBasicMaterial({ color: 0xb2edf0 }), 600);
   arrows.frustumCulled = false;
   arrows.count = 0;
   group.add(mesh, lines, arrows);
@@ -270,28 +330,45 @@ export function createFlowView(container, read) {
     const { face: { a, b, c }, barycoord } = selected;
     const ids = [a, b, c];
     const w = barycoord.toArray();
-    if (ids.some((i, j) => w[j] > 0 && !snapshot.surfaceValid[i])) read('계산 범위 밖');
+    if (ids.some((i, j) => w[j] > 0 && !snapshot.surfaceValid[i])) read('계산 범위 밖 · 유효 표본 부족');
     else {
       const cp = ids.reduce((sum, i, j) => w[j] > 0 ? sum + snapshot.Cp[i] * w[j] : sum, 0);
       if (Number.isFinite(cp)) read(cp.toFixed(3), cp);
-      else read('계산 범위 밖');
+      else read('계산 범위 밖 · 보간값 오류');
     }
   }
   view.pick(mesh, hit => { selected = hit; report(); });
 
-  function draw() {
+  let perLine=5,relative=true,tracks=[];
+  const eye=new THREE.Vector3(),previous=new THREE.Vector3();
+  home.beforeDraw = camera => {
+    camera.updateMatrixWorld();
+    const unitPixel=2*Math.tan(THREE.MathUtils.degToRad(camera.fov/2))/container.clientHeight;
     arrows.count = 0;
     if (snapshot) {
       const { linePositions: points, lineOffsets: offsets } = snapshot;
       for (let i = 0; i < offsets.length - 1; i++) {
-        const length = offsets[i+1] - offsets[i] - 1;
-        if (length < 1) continue;
-        for (let j = 0; j < 3; j++) {
-          const s = ((progress + 0.193 * i + j / 3) % 1) * length;
+        const t=tracks[i];
+        if (!t) continue;
+        const duration=t.at(-1);
+        let placed=false;
+        for (let j=0;j<perLine;j++) {
+          const s=positionAt(t,(progress+(.193*i+j/perLine)*duration)%duration);
           const k = (offsets[i] + Math.floor(s)) * 3;
           arrow.position.fromArray(points, k);
           dir.fromArray(points, k + 3).sub(arrow.position);
           arrow.position.addScaledVector(dir, s % 1);
+          eye.copy(arrow.position).multiplyScalar(group.scale.x).applyMatrix4(camera.matrixWorldInverse);
+          if(-eye.z<=camera.near)continue;
+          const pixel=-eye.z*unitPixel/group.scale.x;
+          const size=THREE.MathUtils.clamp(.052*(home.orbit?.43:1)/pixel,5,13);
+          arrow.scale.setScalar(size*pixel/.052);
+          eye.applyMatrix4(camera.projectionMatrix);
+          eye.x*=container.clientWidth/2;
+          eye.y*=container.clientHeight/2;
+          if(placed&&Math.hypot(eye.x-previous.x,eye.y-previous.y)<size)continue;
+          previous.copy(eye);
+          placed=true;
           arrow.quaternion.setFromUnitVectors(up, dir.normalize());
           arrow.updateMatrix();
           arrows.setMatrixAt(arrows.count++, arrow.matrix);
@@ -299,12 +376,17 @@ export function createFlowView(container, read) {
       }
       arrows.instanceMatrix.needsUpdate = true;
     }
+  };
+  function configureArrows(count,bySpeed) {
+    perLine=count;
+    relative=bySpeed;
+    tracks=snapshot?timelines(snapshot,relative):[];
     view.render();
   }
   function frame(time) {
-    if (last !== undefined) progress = (progress + Math.min(60, time - last) / 6500) % 1;
+    if (last !== undefined) progress += (time-last)/1000;
     last = time;
-    draw();
+    view.render();
     animation = requestAnimationFrame(frame);
   }
   function setPlaying(next) {
@@ -339,7 +421,7 @@ export function createFlowView(container, read) {
     }
     lines.visible = Boolean(data) && !painted;
     report();
-    draw();
+    configureArrows(perLine,relative);
     setPlaying(playing);
   }
   function paint(value) {
@@ -389,6 +471,6 @@ export function createFlowView(container, read) {
     if (changed) view.reset();
     return count;
   }
-  return { model, paint, update, setPlaying, ranges:()=>mesh.geometry.userData.ranges, reset: view.reset,
+  return { model, paint, update, setPlaying, configureArrows, resetQuality:view.resetQuality, lockQuality:view.lockQuality, ranges:()=>mesh.geometry.userData.ranges, reset: view.reset,
     dispose() { setPlaying(false); view.dispose(); } };
 }

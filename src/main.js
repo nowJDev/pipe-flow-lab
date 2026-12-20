@@ -1,11 +1,13 @@
 // 장면 입력과 Worker 작업 세대를 관리하고 탭별 시점과 계산 상태를 보존한다.
 import './styles.css';
+import {assess,confidencePanel} from './guide/confidence.js';
 import { nextTab } from './simulation/liquid/vessels.js';
 import { createGuide } from './guide/index.js';
 import { wallPanel } from './wall-panel.js';
 import { gridSummary, surfaceName } from './dfg-controls.js';
 import { validationPanel } from './validation-panel.js';
 import { engineering, fmt } from './engineering.js';
+import {densities} from './simulation/flow/arrow-time.js';
 import { createFlowView, createPipeView } from './scenes.js';
 import { metrics, sample, fullDuration } from './simulation/pipe/solver.js';
 import { choices, geometryKey } from './simulation/flow/models.js';
@@ -20,6 +22,7 @@ document.documentElement.style.setProperty('--heat-scale', 'linear-gradient(to r
 function createPipe() {
   const grid = { ns: 128, nphi: 64 };
   const panel = $('pipe-panel');
+  const evidence=confidencePanel('pipe');
   const buttons = [...panel.querySelectorAll('[data-metric]')];
   const view = createPipeView($('pipe-view'), $('pipe-marker'), grid, setSource, point => {
     hover = point;
@@ -40,6 +43,12 @@ function createPipe() {
   let lengthM, failure;
   function publish(kind) {
     const { revision, source, time, done, delayed, running, probe, ready } = state();
+    if(kind!=='probe'){
+      evidence(assess({channel:'pipe',jobId,revision,source,ready,field,running,done,error:failure,
+        conditionKey:[$('preset').value,field,settings[field].mode,revision].join('/'),
+        simulationTimeS:time,point:source&&ready?sample(grid,state().values,source.u,source.v):null,
+        range:state().range}));
+    }
     guide.update({
       channel: 'pipe', kind, jobId, field, revision, lengthM, source, settings: settings[field],
       simulationTimeS: time, done, delayed, running, error: failure, ready,
@@ -47,6 +56,7 @@ function createPipe() {
     });
   }
   function sync() {
+    view.resetQuality();
     publish('setRunning');
     const { running, source, done } = state();
     send('setRunning', { running: running && Boolean(source) && !done, visible: visible(panel) });
@@ -91,6 +101,12 @@ function createPipe() {
     if (current.revision !== data.revision || data.simulationTimeS < current.time) return;
     const buffer = current.values.buffer;
     current.values = data.values;
+    const {base,peak}=settings[data.field];
+    let low=Infinity,high=-Infinity;
+    for(const v of data.values){low=Math.min(low,v);high=Math.max(high,v);}
+    const end=(i)=>data.values[i].toFixed(2);
+    current.range={valid:low>=base-1e-4&&high<=peak+1e-4,
+      text:low.toFixed(2)+' ~ '+high.toFixed(2)+' '+metrics[data.field].unit+' · 양 끝 0° '+end(0)+' / '+end(data.values.length-grid.nphi)};
     current.ready = true;
     current.time = data.simulationTimeS;
     current.delayed = data.delayed;
@@ -319,8 +335,17 @@ function bindCompass(commit) {
   preview(confirmed);
 }
 
+
 function createFlow() {
   const panel = $('flow-panel');
+  const evidence=confidencePanel('flow');
+  let check;
+  function showConfidence(){
+    if(!snapshot)return;
+    snapshot.confidence=assess({...snapshot,channel:'flow',conditionKey:[snapshot.geometryKey,angle,
+      snapshot.diagnostics.applied?.maxD,planEpoch,snapshot.steps].join('/')},{check});
+    evidence(snapshot.confidence);
+  }
   const view = createFlowView($('flow-view'), (value, cp = null) => {
     $('flow-reading').textContent = value==null?'표면 클릭':value+' · '+(wall.mapLabel??surfaceName(snapshot?.diagnostics?.surfaceStudy))+' · '+angle+'° 유입';
     report('pick', { cp:wall.mapLabel?null:cp, jobId: snapshot?.jobId ?? jobId });
@@ -334,19 +359,55 @@ function createFlow() {
   const labels = { cpu: 'CPU', basic: '기본', medium: '중간', high: '고급', veryHigh: '매우 높음' };
   const geometry = $('geometry'), parts = $('parts'), meshNote = $('mesh-note');
   let resumeFlow=false,planEpoch=0;
+  const density=$('arrow-density'),count=$('arrow-count'),relative=$('arrow-relative');
+  let seedCount=8,lineRevision=0,autoDensity=320;
+  function arrowNote(){
+    const n=snapshot?.seedCount??seedCount;
+    const motion=relative.checked&&(!snapshot||snapshot.lineSpeedRatio)?'유입 대비 상대 속력':'균일 진행';
+    $('arrow-note').textContent='유선 '+n*n+'개 × 최대 '+count.value+'개 · '+motion+
+      (n!==seedCount?' · 다음 속도장에서 갱신':'');
+  }
+  function applyDensity(){
+    const preset=densities[density.value==='auto'?autoDensity:density.value];
+    if(preset){
+      count.value=preset[1];
+      if(seedCount!==preset[0]){
+        seedCount=preset[0];
+        lineRevision++;
+        worker?.postMessage({type:'traceLines',jobId:snapshot?.jobId??jobId,planEpoch,lineRevision,seedCount});
+      }
+    }
+    view.configureArrows(count.valueAsNumber,relative.checked);
+    arrowNote();
+  }
+  $('flow-view').addEventListener('displayquality',event=>{
+    const next=[108,216,320][event.detail];
+    if(autoDensity===next)return;
+    autoDensity=next;
+    if(density.value==='auto')applyDensity();
+  });
+  count.oninput=()=>{view.resetQuality();density.value='custom';applyDensity();};
+  density.onchange=relative.onchange=()=>{view.resetQuality();applyDensity();};
+  applyDensity();
   const wall=wallPanel(view,()=>start(angle,true));
   const validation=validationPanel((caseId,engine,options)=>{
+    view.lockQuality(true);
     resumeFlow=!['converged','limit'].includes(snapshot?.status);
     if (resumeFlow) report('cancel', { cp:null, loads:null, appliedConditions:null });
     worker?.postMessage({type:'cancel',jobId});
     jobId++;
     if(resumeFlow) $('flow-status').textContent='검증 중 · 일반 해석 대기';
     submit({type:'validate',caseId,options,backend:engine,jobId,visible:visible(panel)});
-  },()=>finishValidation({status:'cancelled'}), event => guide.update({channel:'check', ...event}));
+  },()=>finishValidation({status:'cancelled'}), event => {
+    check=event.kind==='validationResult'||event.kind==='cancel'?event:null;
+    guide.update({channel:'check', ...event});
+    showConfidence();
+  });
 
   function finishValidation(result) {
     worker?.postMessage({type:'cancel',jobId});
     jobId++;
+    view.lockQuality(false);
     validation.display(result);
     if(resumeFlow) start(angle,true);
   }
@@ -424,6 +485,7 @@ function createFlow() {
     $('device-note').textContent = cpu ? 'CPU는 기본 품질로 계산합니다.' : note || '';
   }
   function sync() {
+    view.resetQuality();
     play.textContent = playing ? '유선 일시정지' : '유선 재생';
     play.setAttribute('aria-label', play.textContent);
     const paint = !finish.hidden && finish.value === 'paint';
@@ -434,7 +496,9 @@ function createFlow() {
   function fail(error) {
     worker?.terminate();
     worker = null;
+    view.lockQuality(false);
     if(validation.running) return finishValidation({status:'fail',reason:error.message});
+    evidence(assess({channel:'flow',jobId,error:error.message}));
     report('error', { error:error.message, code:error.code, cp:null, loads:null, appliedConditions:null });
     loads.clear();
     showEvidence(null);
@@ -449,7 +513,18 @@ function createFlow() {
     $('flow-retry').hidden = ['conditions','unsupported'].includes(error.code);
   }
   function message({ data }) {
+    if(data.type==='newLines'){
+      if(snapshot&&data.planEpoch===planEpoch&&data.steps===snapshot.steps&&
+          data.lineRevision===lineRevision&&data.seedCount===seedCount&&snapshot.jobId===data.jobId){
+        const {lineOffsets,linePositions,lineSpeedRatio}=data;
+        Object.assign(snapshot,{lineOffsets,linePositions,lineSpeedRatio,seedCount,lineRevision});
+        wall.update(snapshot);
+        arrowNote();
+      }
+      return;
+    }
     if (data.jobId !== jobId) return;
+    if(data.type==='linesUnavailable')return arrowNote();
     if(validation.running) {
       if(data.type==='validationProgress') validation.progress(data);
       if(data.type==='validationResult') finishValidation(data);
@@ -469,6 +544,7 @@ function createFlow() {
     }
     if ((data.planEpoch??0)<planEpoch) return;
     if(data.type==='studyRejected'&&snapshot){
+      view.lockQuality(false);
       snapshot.status='limit';
       snapshot.diagnostics.rows=data.rows;
       snapshot.diagnostics.rejection=data.reason;
@@ -476,6 +552,7 @@ function createFlow() {
       $('wall-note').textContent=data.reason;
       report('studyRejected',{stage:'limit',rejection:data.reason});
       showEvidence(snapshot.diagnostics);
+      showConfidence();
       return;
     }
     if (data.type === 'selected') {
@@ -487,9 +564,11 @@ function createFlow() {
         $('coverage').textContent='—';
         $('elapsed').textContent='';
         $('quality').textContent='새 격자 계산 중';
+        evidence(assess({channel:'flow',jobId,planEpoch,status:'running'}));
         view.update(null);
         loads.clear();
       }
+      if(!data.applied?.study)view.lockQuality(false);
       describe(data);
       showEvidence(data);
       const { geometryKey, appliedConditions, backend, appliedGrid, maxD, blockCounts, fluxVariant, reason, maxSteps } = data;
@@ -526,10 +605,14 @@ function createFlow() {
     if (data.type !== 'flowSnapshot') return;
     const previous = snapshot;
     snapshot = data;
+    const levels=data.diagnostics.applied?.study?.levels;
+    if(levels&&(data.status==='limit'||data.status==='converged'&&data.diagnostics.maxD===levels.at(-1)))view.lockQuality(false);
+    showConfidence();
     wall.update(data);
+    arrowNote();
     if (previous) {
-      const { Cp, surfaceValid, lineOffsets, linePositions } = previous;
-      const arrays = { Cp, surfaceValid, lineOffsets, linePositions };
+      const { Cp, surfaceValid, lineOffsets, linePositions, lineSpeedRatio } = previous;
+      const arrays = { Cp, surfaceValid, lineOffsets, linePositions, lineSpeedRatio };
       worker.postMessage({ type: 'recycle', jobId, planEpoch:previous.planEpoch, arrays }, Object.values(arrays).map(v => v.buffer));
     }
     $('flow-status').textContent = { initializing: '유동 초기화 중', running: '계산 중', converged: '수렴', limit: '미수렴 미리보기' }[data.status];
@@ -553,7 +636,7 @@ function createFlow() {
 
   $('save-flow').onclick=()=>{
     if(!snapshot)return;
-    const {Cp,surfaceValid,lineOffsets,linePositions,delta,...data}=snapshot;
+    const {Cp,surfaceValid,lineOffsets,linePositions,lineSpeedRatio,delta,...data}=snapshot;
     const link=document.createElement('a');
     link.href=URL.createObjectURL(new Blob([JSON.stringify({schemaVersion:data.diagnostics.requested?.study?'4.0':'3.0',modelId,angle,...data},null,2)],{type:'application/json'}));
     link.download='flow-'+modelId+'-'+angle+'.json';
@@ -564,12 +647,14 @@ function createFlow() {
   function start(deg, force = false, remeasure = false, recovery = '') {
     const id = $('model').value;
     if (!force && id === modelId && angle === deg) return;
-    if(validation.running) validation.display({status:'cancelled',reason:'일반 해석 조건 변경'});
+    if(validation.running){view.lockQuality(false);validation.display({status:'cancelled',reason:'일반 해석 조건 변경'});}
     worker?.postMessage({ type: 'cancel', jobId });
     jobId++;
     angle = deg;
     planEpoch=0;
     showEvidence(null);
+    check=null;
+    evidence(assess({channel:'flow',jobId,status:'running'}));
     report('start', { modelId:id, angle, requestedBackend:backend.value, recovery });
     snapshot = null;
     wall.update(null);
@@ -614,7 +699,8 @@ function createFlow() {
     const distance=Number($('surface-distance').value);
     const block=local&&$('grid').value!=='256'?$('block-mode').value:'box';
     const study=local&&!blocked&&backend.value!=='cpu'&&surfaceMode==='wall'&&$('grid').value==='adaptive'?wall.config?.study:undefined;
-    submit({ type: 'start', jobId, schemaVersion:study?'4.0':'3.0',surfaceMode,study,reduceFlux:!!study,
+    view.lockQuality(Boolean(study));
+    submit({ type: 'start', jobId, seedCount, lineRevision, schemaVersion:study?'4.0':'3.0',surfaceMode,study,reduceFlux:!!study,
         distancesOverD:surfaceMode==='offset'?[...new Set([distance,.75/64,1/64,1.25/64])]:undefined,
         blockMode:block==='box'?'box':'tiles',dispatch:block==='indirect'?'indirect':'direct',
         population:study?wall.config.population:local?'raw':$('flow-population').value,conditions:loads.input, modelId, airFromDeg: angle, visible: visible(panel),
@@ -685,6 +771,7 @@ function activate(active) {
   }
   const key = active.id.split('-')[0];
   guide.select(key);
+  $('guide-confidence').textContent=$(key+'-confidence')?.querySelector('summary')?.title??'';
   if (key === 'flow' && !$('flow-play').disabled) flow ??= createViewer($('flow-panel'), createFlow);
   if (key === 'liquid' && !liquid && !loading) {
     loading = import('./simulation/liquid/index.js').then(({createLiquid}) => {

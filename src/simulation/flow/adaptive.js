@@ -9,14 +9,15 @@ function wallOptions(job) {
     throw RangeError('벽면 연구 요청이 필요합니다.');
   const defaults={levels:maxD===128?[64,128]:[maxD],support:'cells',radiusOverD:undefined,
     frame:'isotropic',regularization:0,refinement:'geometry',wallBackend:'cpu',audit:'full',
-    exportPairs:false,collision:'bgk',lambda:3/16,planD:128,wakeD:0,normalized:false};
+    exportPairs:false,collision:'bgk',lambda:3/16,planD:128,wakeD:0,normalized:false,expand:false};
   const o={...defaults,...study};
   if(Object.keys(study).some(k=>!Object.hasOwn(defaults,k))||!Array.isArray(o.levels)||!o.levels.length||
     o.levels.some((d,i)=>![32,64,128,256].includes(d)||d<=o.levels[i-1])||o.levels.at(-1)!==maxD||
     !['cells','physical'].includes(o.support)||!['isotropic','curvature'].includes(o.frame)||
     (o.support==='physical'?!(Number.isFinite(o.radiusOverD)&&o.radiusOverD>0&&o.radiusOverD*maxD<=8):o.radiusOverD!==undefined)||
-    ![0,1e-8].includes(o.regularization)||!['geometry','error'].includes(o.refinement)||
-    o.refinement==='error'&&(o.wakeD||job.blockMode!=='tiles'||o.levels.length<2||o.levels[1]>128)||
+    ![0,1e-8].includes(o.regularization)||!['geometry','error','protected'].includes(o.refinement)||
+    typeof o.expand!=='boolean'||o.expand&&o.support!=='cells'||
+    o.refinement!=='geometry'&&(o.wakeD||job.blockMode!=='tiles'||o.levels.length<2||o.levels[1]>128)||
     !['cpu','hybrid','gpu'].includes(o.wallBackend)||!['full','sample'].includes(o.audit)||
     !['bgk','trt','mrt'].includes(o.collision)||population==='shifted'&&(o.collision==='mrt'||job.doubleRead)||
     ![3/16,.25].includes(o.lambda)||![128,256,512].includes(o.planD)||

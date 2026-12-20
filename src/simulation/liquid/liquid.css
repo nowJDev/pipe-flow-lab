@@ -65,3 +65,11 @@
   #l-cards button { grid-template-columns:95px 1fr; }
   #l-cards canvas { height:72px; grid-row:span 3; }
 }
+
+#l-choice[hidden] { display:none; }
+#l-choice {
+  order:2; flex-basis:100%; max-width:100%; border-radius:8px; padding:10px 12px;
+  font-size:.8rem; line-height:1.5; color:#183938; background:#f0fcf8; border:1px solid #a3c7be;
+}
+#l-choice-description { flex:1 1 250px; white-space:normal; word-break:keep-all; }
+#l-choice button { margin:0; }

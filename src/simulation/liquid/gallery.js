@@ -1,7 +1,9 @@
 // 용기 검색과 해상도 판정, 키보드 탐색 및 미리보기를 관리한다.
 import {allNames} from './vessels.js';
 import {model} from './geometry/compile.js';
-import {levels} from './backend.js';
+import {levels,resolveMode,remainingMl} from './backend.js';
+import {particles} from './particles.js';
+import {fill} from './emitter.js';
 import {$} from './controls.js';
 
 const groups=['기본','비대칭','내부 구조','특수 배출','조형'];
@@ -18,6 +20,47 @@ export function spacingPlan(cups,requested){
   const cells=width/mm,ok=levels.has(mm)&&cells>=4;
   return {mm,cells,ok,reason:!ok?'통로 폭 '+width+' mm · 입자 간격을 자동 또는 '+width/4+' mm 이하로 설정하세요.':
     cells<8?'통로 '+cells.toFixed(1)+'간격 · 정성 관찰용':''};
+}
+
+// 실제 초기 배치와 입자 예산을 함께 검사한다. B는 빈 상태로 시작한다.
+export function planSelection(applied,pair,limits){
+  const {mode='legacy',mm=0,device='auto',model:solver='pbf'}=applied;
+  const requested={mode,mm:mode==='legacy'?mm:resolveMode(mode).mm};
+  const reject=(reason,limitingCup='A')=>({kind:'reject',requested,effective:null,reason,limitingCup,capacity:0,backend:null});
+  if(!['pbf','dfsph'].includes(solver))return reject('용기 선택이 고정된 연구 사례입니다.');
+  const widths=pair.map(c=>model(c.type)?.width??Infinity);
+  const invalid=pair.findIndex((c,i)=>!Object.hasOwn(allNames,c.type)||c.shape&&(!Number.isFinite(widths[i])||widths[i]<=0));
+  if(invalid>=0)return reject('용기 통로 폭을 확인할 수 없습니다.',invalid?'B':'A');
+  const limitingCup=widths[1]<widths[0]?'B':'A';
+  const ml=pair[0].type==='funnel'?0:applied.fill??0;
+  if(!Number.isFinite(ml)||ml<0||ml>400)return reject('초기 A는 0~400 mL로 설정하세요.');
+  const auto=mode==='legacy'&&!mm;
+  const candidates=auto?[]:[requested];
+  for(const spacing of levels.keys()){
+    if(mode==='legacy'&&spacing===mm)continue;
+    candidates.push({mode:'legacy',mm:spacing});
+  }
+  let reason='';
+  for(const [index,effective] of candidates.entries()){
+    const width=spacingPlan(pair,effective.mm);
+    if(!width.ok)continue;
+    const plan=resolveMode(effective.mode,effective.mm,limits);
+    const wanted=Math.round(ml/(plan.d**3*1e6));
+    if(wanted>plan.capacity){
+      reason='초기 A의 입자 수가 계산 한도를 초과합니다.';
+      continue;
+    }
+    const initial=wanted?fill({...particles(wanted,plan.d),cups:pair},ml):0;
+    if(initial!==wanted){
+      reason='용기 A에 초기 '+ml+' mL를 배치할 수 없습니다. 초기량을 줄여 주세요.';
+      continue;
+    }
+    const backend=plan.gpu?device:'cpu';
+    const kind=auto||index===0?'apply':'offer';
+    return {kind,requested,effective,limitingCup:reason?'A':limitingCup,capacity:plan.capacity,backend,initial,
+      remainingMl:remainingMl(plan,initial),reason:[reason,width.reason,!plan.gpu&&plan.reason].filter(Boolean).join(' · ')};
+  }
+  return reject(reason||'통로 폭을 만족하는 입자 간격이 없습니다.',reason?'A':limitingCup);
 }
 
 export function gallery(pick){

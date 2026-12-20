@@ -45,7 +45,7 @@ function observation(record,i) {
   const value=k=>Number.isFinite(row[k]?.[i])?row[k][i]:null;
   return {d:row.localD?.[i]??record.d,valid,cp:valid?row.values[i]:null,reason:row.reasons[i]??null,
     order:value('order'),gain:value('gain'),condition:value('condition'),fallbackRate:value('fallbackRate'),
-    radiusOverD:value('radiusOverD')};
+    residual:value('residual'),radiusOverD:value('radiusOverD')};
 }
 
 export function pairWallSamples(previous,record) {
@@ -61,7 +61,9 @@ export function pairWallSamples(previous,record) {
 
 export function compareSurfaces(previous,record,{paired=false}={}) {
   const {samples,rows,mode,sampleVersion,steps}=record;
-  const aligned=previous && previous.mode===mode && previous.steps===steps &&
+  const generationOK=paired||previous?.planEpoch==null&&record.planEpoch==null||
+    Number.isInteger(previous?.planEpoch)&&Number.isInteger(record.planEpoch)&&previous.planEpoch<record.planEpoch;
+  const aligned=previous && generationOK && previous.mode===mode && previous.steps===steps &&
     previous.angle===record.angle && previous.sampleVersion===sampleVersion;
   indexSamples(samples);
   const index=indexSamples(aligned?previous.samples:[]);
@@ -75,8 +77,15 @@ export function compareSurfaces(previous,record,{paired=false}={}) {
     const stats=counter(), byPart={};
     for(const [id,part] of Object.entries(record.byPart)) byPart[id]={...part,...counter()};
     const before=prior[k];
+    let coarsened=false;
+    const ownership={sameAreaD2:0,refinedAreaD2:0,reducedAreaD2:0};
     for(let i=0;i<samples.length;i++) {
       const {partId,areaD2:w}=samples[i], j=ids[i];
+      if(j>=0&&row.localD&&before?.localD) {
+        const delta=row.localD[i]-before.localD[j];
+        ownership[delta>0?'refinedAreaD2':delta<0?'reducedAreaD2':'sameAreaD2']+=w;
+        if(delta<0)coarsened=true;
+      }
       for(const s of [stats,byPart[partId]]) {
         s.areaD2+=w;
         s.count++;
@@ -114,6 +123,8 @@ export function compareSurfaces(previous,record,{paired=false}={}) {
     let reason=null;
     if(!previous) reason='비교할 이전 격자 없음';
     else if(record.stable===false||previous.stable===false) reason='동일 시각 하중 미확정';
+    else if(!generationOK) reason='격자 세대 역전 또는 누락';
+    else if(coarsened&&!paired) reason='기존 벽 소유 해상도 감소';
     else if(!aligned) reason='표본 버전·방법·시각·풍향 불일치';
     else if(!paired && previous.d>=record.d) reason='더 미세한 격자 비교 필요';
     else if(!paired && (previous.samples.length!==samples.length||ids.some(i=>i<0))) reason='표면 표본 계획 불일치';
@@ -122,7 +133,7 @@ export function compareSurfaces(previous,record,{paired=false}={}) {
     else if(required.length) reason='부품 공통 면적 90% 미달 · '+required.join(', ');
     else if(stats.coverage<.95) reason='전체 공통 면적 95% 미달';
     const status=reason?'incomparable':mode==='offset'||paired?'diagnostic':stats.mae<=.01?'pass':'fail';
-    return {...stats,byPart,distanceOverD:row.distanceOverD,reason,status};
+    return {...stats,byPart,ownership,distanceOverD:row.distanceOverD,reason,status};
   }
   const perDistance=rows.map((row,i)=>{
     const result=measure(row,i,false);
@@ -159,7 +170,7 @@ function offset(levels,tree,p,r,row,i) {
 const caches=new WeakMap();
 function weightsCache(level,geometry,study,epoch,version){
   const key=JSON.stringify([epoch,version,study.support,study.radiusOverD,study.normalized,
-    study.frame,study.regularization,study.wallBackend,study.audit]);
+    study.frame,study.expand,study.regularization,study.wallBackend,study.audit]);
   const old=caches.get(level);
   if(old?.key===key&&old.geometry===geometry&&old.boundary===level.grid.boundary&&old.map===level.packed?.map)
     return old;
@@ -197,7 +208,7 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
     for(const part of level.grid.boundary.tree.parts) assigned.set(part.id,level);
   row.localD=new Uint16Array(n);
   row.order=new Uint8Array(n);
-  for(const key of ['gain','condition','fallbackRate','radiusOverD']) row[key]=new Float32Array(n).fill(NaN);
+  for(const key of ['gain','condition','fallbackRate','radiusOverD','residual']) row[key]=new Float32Array(n).fill(NaN);
   for(let i=0;i<n;i++) {
     const l=assigned.get(samples[i].partId)??levels.at(-1);
     if(!byOwner.has(l)) byOwner.set(l,[]);
@@ -232,11 +243,12 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
           offsets[j]=cells.length;
           const p=samples[i];
           let st=cache?.rows.get(p.id);
+          const audit={};
           if(st) info.cacheHits++;
           else {
-            st=wallStencil(level,p,study,neighbors?.(j));
+            st=wallStencil(level,p,study,neighbors?.(j),audit);
             if(neighbors){
-              const reference=wallStencil(level,p,study);
+              const reference=wallStencil(level,p,study,undefined,audit);
               info.searchChecked++;
               if(!sameStencil(reference,st)){
                 info.searchMismatch++;
@@ -245,7 +257,7 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
               }
             }
             if(!st) {
-              row.reasons[i]=grid.boundary?.hitsById?.[p.partId]===0?'no-wall':'rank';
+              row.reasons[i]=audit.reason??'rank';
               continue;
             }
             if(st.points&&st.order===2&&st.condition<500&&st.gain<10)
@@ -267,6 +279,7 @@ async function reconstruct(sim,levels,samples,row,options,geometry,version) {
           row.order[i]=st.order;
           row.gain[i]=st.gain;
           row.condition[i]=st.condition;
+          row.residual[i]=st.residual;
           row.radiusOverD[i]=st.radiusOverD;
           row.fallbackRate[i]=localFallback(grid.boundary,st.indices,p.partId)??NaN;
           if(!info.reason){cells.push(...st.addresses);weights.push(...st.weights);}
@@ -359,7 +372,17 @@ export async function surfaceStudy(sim,geometry,options={}) {
     for(const row of rows) row.reasons[i]=offset(levels,tree,samples[i],row.distanceOverD,row,i);
   }
   const {D:d,angle}=levels.at(-1).grid;
-  const record={...plan,rows,steps,mode,d,angle,stable:options.stable};
+  if(mode==='wall') {
+    for(const [id,part] of Object.entries(plan.byPart)){
+      const g=(levels.find(l=>l.grid.ownsWalls&&Object.hasOwn(l.grid.boundary.hitsById,id))??levels.at(-1)).grid;
+      const links=g.boundary?.hitsById?.[id]??null,midpoints=g.boundary?.fallbackById?.[id]??0;
+      Object.assign(part,{wallD:g.D,links,midpoints,linkFallbackRate:links?midpoints/links:null,
+        causes:g.boundary?.fallbackCauses?.[id]??{},expanded:0});
+    }
+    if(options.study?.expand) for(const [i,p] of samples.entries())
+      if(rows[0].radiusOverD[i]*rows[0].localD[i]>3.2001) plan.byPart[p.partId].expanded++;
+  }
+  const record={...plan,rows,steps,mode,d,angle,stable:options.stable,planEpoch:options.planEpoch};
   const summary=compareSurfaces(previous,record);
   if(gpu) {
     const part=gpu.partial;
@@ -381,7 +404,7 @@ export async function surfaceStudy(sim,geometry,options={}) {
     }
     summary.levelAreas=[...areas.values()].sort((a,b)=>a.d-b.d);
     summary.quality={};
-    for(const key of ['gain','condition','fallbackRate','radiusOverD']){
+    for(const key of ['gain','condition','fallbackRate','radiusOverD','residual']){
       const values=rows[0][key].filter(Number.isFinite).sort();
       summary.quality[key]={count:values.length,peak:values.at(-1)??null,p95:values[Math.ceil(values.length*.95)-1]??null};
     }
@@ -390,7 +413,7 @@ export async function surfaceStudy(sim,geometry,options={}) {
   if(mode==='wall'&&options.study){
     if(options.study.exportPairs) summary.samples=samples.map(({id,partId,side,areaD2},i)=>
       ({id,partId,side,areaD2,...observation(record,i)}));
-    if(previous && summary.commonCount && previous.stable && record.stable){
+    if(previous && summary.commonCount && previous.stable && record.stable && !summary.ownership.reducedAreaD2){
       const pairs=pairWallSamples(previous,record);
       result.delta=projectDifferences(geometry,samples,pairs);
       if(options.study.exportPairs) summary.pairs=pairs;

@@ -1,0 +1,135 @@
+[
+  {
+    "model": "car",
+    "angle": 270,
+    "status": "수렴",
+    "note": "요청한 벽면 격자 64 → 128 → 256셀",
+    "maxD": 256,
+    "wall": "fail",
+    "reason": null,
+    "mae": 0.020522089848037273,
+    "coverage": 0.9932297562680685,
+    "byPart": 15,
+    "loads": "pass",
+    "fallback": 3617,
+    "missing": [],
+    "elapsedS": 209,
+    "attemptedLevels": [
+      64,
+      128,
+      256
+    ],
+    "preview128": {
+      "mae": 0.0363736296142335,
+      "coverage": 0.9902752015962583
+    }
+  },
+  {
+    "model": "car",
+    "angle": 45,
+    "status": "비교 불가 · 이전 격자 유지",
+    "note": "256셀 비교 불가 · 국소 격자 호스트 메모리 예산 초과 · 호스트 814323476 B, GPU 799585744 B",
+    "rejection": "256셀 비교 불가 · 국소 격자 호스트 메모리 예산 초과 · 호스트 814323476 B, GPU 799585744 B",
+    "maxD": 128,
+    "wall": "fail",
+    "reason": null,
+    "mae": 0.04003218751990063,
+    "coverage": 0.9995616013938723,
+    "byPart": 15,
+    "fallback": 4537,
+    "missing": [],
+    "elapsedS": 121,
+    "attemptedLevels": [
+      64,
+      128,
+      256
+    ],
+    "preview128": {
+      "mae": 0.03998550004816353,
+      "coverage": 0.9995616013938723
+    }
+  },
+  {
+    "model": "plane",
+    "angle": 270,
+    "status": "수렴",
+    "note": "요청한 벽면 격자 64 → 128 → 256셀",
+    "maxD": 256,
+    "wall": "fail",
+    "reason": null,
+    "mae": 0.035658926792929355,
+    "coverage": 0.9999988299634422,
+    "byPart": 18,
+    "loads": "pass",
+    "fallback": 941,
+    "missing": [],
+    "elapsedS": 193,
+    "attemptedLevels": [
+      64,
+      128,
+      256
+    ],
+    "preview128": {
+      "mae": 0.056473970072688645,
+      "coverage": 0.9999991050059706
+    }
+  },
+  {
+    "model": "plane",
+    "angle": 45,
+    "status": "수렴",
+    "note": "요청한 벽면 격자 64 → 128 → 256셀",
+    "maxD": 256,
+    "wall": "fail",
+    "reason": null,
+    "mae": 0.04850329996334307,
+    "coverage": 0.9999991050059706,
+    "byPart": 18,
+    "loads": "pass",
+    "fallback": 874,
+    "missing": [],
+    "elapsedS": 199,
+    "attemptedLevels": [
+      64,
+      128,
+      256
+    ],
+    "preview128": {
+      "mae": 0.06692030784221924,
+      "coverage": 0.9999991050059706
+    }
+  },
+  {
+    "model": "car",
+    "angle": 45,
+    "status": "수렴",
+    "note": "요청한 벽면 격자 64 → 128 → 256셀",
+    "budget": [
+      {
+        "selected": 32,
+        "reason": "국소 격자 호스트 메모리 예산 초과 · 호스트 814323476 B, GPU 799585744 B"
+      }
+    ],
+    "tiles": 16,
+    "detail": "공통 면적 99.8% · MAE 0.02282 · 편향 0.00038 · P95 0.09141 · 무효 1890개 · 메모리 예산 조정 · 선택 타일 32 → 16개",
+    "maxD": 256,
+    "wall": "fail",
+    "reason": null,
+    "mae": 0.02281736454657677,
+    "coverage": 0.9980224839469386,
+    "byPart": 15,
+    "loads": "pass",
+    "fallback": 4850,
+    "missing": [],
+    "elapsedS": 214,
+    "attemptedLevels": [
+      64,
+      128,
+      256
+    ],
+    "preview128": {
+      "mae": 0.03998550004816353,
+      "coverage": 0.9995616013938723
+    }
+  }
+]

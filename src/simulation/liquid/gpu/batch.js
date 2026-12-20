@@ -1,16 +1,37 @@
 // 묶음의 입력과 GPU 승인 기록을 정수 시간·체적 단위로 교환한다.
 import {add} from '../particles.js';
 import {sweep} from '../boundaries.js';
-export function inletState(s,budgetUs,spots,limit=4166){
-  const words=new Uint32Array(128+2*spots.length),f=new Float32Array(words.buffer);
+export function inletState(s,budgetUs,spots,limit=4166,words=new Uint32Array(128+2*spots.length)){
+  const f=new Float32Array(words.buffer,words.byteOffset,words.length);
+  words.fill(0,0,128);
   const rate=s.pour?s.rate:0;
   if(!Number.isInteger(rate)||rate<0||rate>100||spots.length>256)throw Error('급수 설정 범위 초과');
   words.set([s.n,budgetUs,0,rate,Math.round(s.unit*1e9),Math.round(s.remainder*1e9),s.cursor||0,spots.length],16);
   f[24]=rate*1e-6/(Math.PI*.008**2);
   words[29]=limit;
   f[31]=s.maxSpeed||0;
-  f.set(spots.flat(),128);
+  for(let i=0;i<spots.length;i++)f.set(spots[i],128+2*i);
   return words;
+}
+// 승인된 묶음의 호스트 고정 비용과 스텝당 대기 시간을 따로 관찰한다.
+export function batchSizer(max){
+  const samples=[];
+  function p95(key){
+    const a=samples.map(v=>v[key]).sort((x,y)=>x-y);
+    return a[Math.ceil(.95*a.length)-1];
+  }
+  return {
+    reset(){samples.length=0;},
+    add({fixed,variable,count}){
+      if(!(count>0&&fixed>=0&&variable>0&&Number.isFinite(fixed+variable)))return;
+      samples.push({fixed,step:variable/count});
+      if(samples.length>24)samples.shift();
+    },
+    next(budget=1000/30){
+      if(samples.length<4)return max;
+      return Math.max(1,Math.min(max,Math.floor((budget-p95('fixed'))/p95('step'))));
+    },
+  };
 }
 export function checkInlet(before,increment,count,unsent,after,unit){
   if(before+increment!==count*unit+unsent+after||after>=unit)throw RangeError('GPU 급수 수지 불일치');

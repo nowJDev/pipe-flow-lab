@@ -117,6 +117,10 @@ npm test
 npm run build
 ```
 
+Use **화살표 밀도** in the airflow tab to choose automatic density or cap the arrows at 108, 216, 320 or 600. The liquid tab asks before switching to automatic particle spacing for narrow vessels. Expand **계산 근거** below each view to see convergence, errors and missing measurements.
+
+The [latest test report](docs/improvements/results.md) covers display performance, wall pressure comparisons and both liquid modes.
+
 ### Browser measurements
 
 These are **previously recorded** results on Windows with Chrome 159 and an RTX 3070. Hardware, resolution and solver settings affect the results.
@@ -128,7 +132,7 @@ These are **previously recorded** results on Windows with Chrome 159 and an RTX 
 | Airflow | All 14 cases converged | [7 original shells × 270° and 45°, high WebGPU grid](docs/usage.md#브라우저-실측) |
 | Six seconds of wall time | 261 mL at 5 mm and 192.384 mL at 4 mm | [GPU-resident mode, 50 mL/s, median of five runs each](docs/liquid/results-34-45.md) |
 
-**Limits.** Pipe pressure is an illustrative distribution. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. The [stricter cylinder checks and car surface pressure grid comparison](docs/flow-detail/results-08-20.md) missed their targets. Do not use these results to predict real vehicle or aircraft performance. Water production includes all emitted water, including spills. The target of 300 mL in six seconds of wall time remains unmet.
+**Limits.** Pipe pressure is an illustrative distribution. Aerodynamic loads are experimental and limited to stationary bodies at 20 ≤ Re ≤ 30 and Ma < 0.1. The [stricter cylinder checks and car surface pressure grid comparison](docs/flow-detail/results-08-20.md) missed their targets. Do not use these results to predict real vehicle or aircraft performance. Water production includes all emitted water, including spills. In the latest tests, 5 mm spacing met the 294–306 mL target in six seconds of wall time. The 4 mm mode fell short.
 
 ## Technical notes
 

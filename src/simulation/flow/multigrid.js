@@ -70,8 +70,8 @@ export async function multigrid(context,grids,config,checkpoint=async()=>{}) {
       hostBytes+=index+g.ghosts.byteLength+g.covered.byteLength+g.faces.byteLength;
     }
   }
-  if(hostBytes>Math.min(config.hostBudget??Infinity,768*2**20)) throw Error('국소 격자 호스트 메모리 예산 초과 · 호스트 '+hostBytes+' B, GPU '+estimate+' B');
-  if(estimate>Math.min(config.gpuBudget??Infinity,768*2**20)) throw Error('국소 격자 메모리 예산 초과 · GPU '+estimate+' B');
+  if(hostBytes>Math.min(config.hostBudget??Infinity,768*2**20)) throw Object.assign(Error('국소 격자 호스트 메모리 예산 초과 · 호스트 '+hostBytes+' B, GPU '+estimate+' B'),{code:'grid-budget'});
+  if(estimate>Math.min(config.gpuBudget??Infinity,768*2**20)) throw Object.assign(Error('국소 격자 메모리 예산 초과 · GPU '+estimate+' B'),{code:'grid-budget'});
   const levels=[], buffers=[], interfaces=[],indirect=[],headers=[];
   const planEpoch=config.planEpoch??grids[0].planEpoch??0;
   const reads=readSlots(config.jobId,planEpoch,doubleRead);

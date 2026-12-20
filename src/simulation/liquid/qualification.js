@@ -1,4 +1,5 @@
 // 표시 품질, 급수량과 진행률을 물리 오차와 별개로 판정한다.
+import {nextLevel} from '../../display-quality.js';
 import {allNames} from './vessels.js';
 import {spacingPlan} from './gallery.js';
 import {homes} from './controls.js';
@@ -14,9 +15,7 @@ export function qualify({mm,time,created,initial,n,drained,block,unsent=0,mode='
 }
 export function chooseDisplay(history,{level,budget=1000/30},request){
   if(request!=='auto')return Number(request);
-  if(history.length>=2&&history.slice(-2).every(x=>x.p95>budget))return Math.max(0,level-1);
-  if(history.length>=5&&history.slice(-5).every(x=>x.p95<=.75*budget&&x.pace>=.95))return Math.min(2,level+1);
-  return level;
+  return nextLevel(history,level,{budget}).level;
 }
 export function coverage(){
   const models=Object.keys(allNames),problems=[];

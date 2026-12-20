@@ -50,6 +50,12 @@ export async function prepareSupply(page,mode){
   await page.evaluate(instrument);
   await page.locator('#l-options summary').click();
   await page.selectOption('#l-mode',mode);
+  await page.selectOption('#l-quality','1');
+  await page.evaluate(()=>{
+    document.getElementById('l-quality').addEventListener('change',()=>{
+      if(window.trace)window.trace.invalid='측정 중 표시 품질 변경';
+    });
+  });
   await page.selectOption('#l-device','resident');
   await page.fill('#l-fill','0');
 }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {allNames,vessel} from '../src/simulation/liquid/vessels.js';
 import {homes} from '../src/simulation/liquid/controls.js';
+import * as gallery from '../src/simulation/liquid/gallery.js';
 import {filterModels,spacingPlan} from '../src/simulation/liquid/gallery.js';
 import {compareInputs,runOne} from '../src/simulation/liquid/compare.js';
 test('전체 용기 조합과 통로별 품질 한계',()=>{
@@ -11,6 +12,9 @@ test('전체 용기 조합과 통로별 품질 한계',()=>{
  for(const a of Object.keys(allNames))for(const b of Object.keys(allNames)){
    const pair=homes([a,b]);
    const plan=spacingPlan(pair,0);
+   const proposal=gallery.planSelection?.({mode:'legacy',mm:0,fill:0},pair);
+   assert.equal(proposal?.kind,'apply');
+   assert.equal(proposal.effective.mm,plan.mm);
    assert.ok(plan.mm>=1.25&&plan.mm<=5);
    assert.ok(pair[0].x<pair[1].x);
    assert.ok(plan.cells>=4);

@@ -2,7 +2,9 @@
 
 [전체 순서](README.md) · [34~45단계 결과](../liquid/results-34-45.md) · [기존 판정식](../liquid/45-realtime-validation.md) · [장치 복구](../liquid/44-async-recovery.md)
 
-**설계안.** 빈 유리컵에 50 mL/s로 물을 부을 때 실제 6초 동안 300 mL 생성을 목표로 한다. 급수율이나 시간 배율을 올리는 보정은 사용하지 않는다. `src/simulation/liquid/qualification.js`의 `validateSupply`와 `qualifySeries`를 최종 기준으로 유지한다.
+[구현 결과와 검증 범위](results.md)
+
+**설계 목표.** 빈 유리컵에 50 mL/s로 물을 부을 때 실제 6초 동안 300 mL 생성을 목표로 한다. 급수율이나 시간 배율을 올리는 보정은 사용하지 않는다. `src/simulation/liquid/qualification.js`의 `validateSupply`와 `qualifySeries`를 최종 기준으로 유지한다.
 
 ## 기준선과 필요한 처리량
 

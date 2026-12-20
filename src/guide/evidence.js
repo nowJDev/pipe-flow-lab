@@ -71,3 +71,9 @@ export function validationData(check) {
     note: [...(check.rows??[]).filter(r=>r.reasons?.length).map(r=>r.d+'셀 '+r.reasons.join(' · ')),...studies,'100%는 허용선입니다. 허용값이 0이거나 비교할 수 없는 항목은 표에서 확인하세요. 개별 항목과 전체 판정은 다를 수 있습니다.'].join(' / '),
   };
 }
+
+// 장치 선택과 무관한 표시 설정을 별도로 설명한다.
+export function displayEvidence(level,automatic,reason,p95){
+  return [automatic?'자동':'수동', ['절약','일반','고급'][level],reason,
+    p95!=null?'P95 '+p95.toFixed(1)+' ms':''].filter(Boolean).join(' · ');
+}

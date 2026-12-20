@@ -13,12 +13,13 @@ export async function checkGallery(page){
     window.Worker=class extends window.Worker{
       postMessage(m,...rest){
         if(m.type==='init'&&m.spec?.device==='cpu'){
+          window.liquidStarts=(window.liquidStarts||0)+1;
           const t=window.liquidCase={jobId:m.jobId};
           this.addEventListener('message',({data:s})=>{
             if(s.type==='error')t.error=s.reason;
             if(s.type==='sample'){
               const {step,lastSeq,created,initial,backend,d,capacity,block,totals}=s;
-              t.sample={step,lastSeq,created,initial,backend,d,capacity,block,totals,angle:s.cups[0].a,type:s.cups[0].type};
+              t.sample={step,lastSeq,active:s.active,created,initial,backend,d,capacity,block,totals,angle:s.cups[0].a,type:s.cups[0].type};
             }
           });
         }
@@ -55,6 +56,9 @@ export async function checkGallery(page){
       if(!plan.ok){
         assert.deepEqual(await page.evaluate(()=>[window.liquidCase.jobId,document.querySelector('#l-type').value]),before);
         assert.ok(await page.textContent('#l-constraint'));
+        assert.equal(await page.isVisible('#l-choice'),true);
+        await page.click('#l-keep');
+        assert.deepEqual(await page.evaluate(()=>[liquidCase.jobId,document.querySelector('#l-type').value]),before);
         rejected.push(id);continue;
       }
       const first=await sample();
@@ -76,8 +80,57 @@ export async function checkGallery(page){
       assert.equal((await sample()).created,0,id);
       supported.push([id,active.block||'생성']);
     }
-    assert.equal(supported.length+rejected.length,28);
+    assert.deepEqual([supported.length,rejected.length],mode==='realtime'?[16,12]:[23,5]);
     console.log(JSON.stringify({mode,supported,rejected,pairs:report.pairs}));
     await select('type','glass');await sample();
+    for(const id of rejected){
+      const count=await page.evaluate(()=>window.liquidStarts);
+      await select('type',id==='wateringCan'?'hourglass':'wateringCan');
+      await select('type',id);
+      await page.click('#l-use-auto');
+      const accepted=await sample();
+      const expected=spacingPlan(homes([id,'beaker']),0).mm;
+      assert.deepEqual([accepted.type,accepted.d,accepted.initial],[id,expected/1000,0]);
+      assert.equal(await page.evaluate(()=>window.liquidStarts),count+1);
+      assert.equal(await page.inputValue('#l-mode'),'legacy');
+      assert.equal(await page.inputValue('#l-spacing'),'0');
+      await select('type','glass');await sample();
+      await select('mode',mode);
+      await page.evaluate(()=>{window.liquidCase=null;document.querySelector('#l-apply').click();});
+      assert.equal((await sample()).capacity,capacity);
+    }
   }
+  await select('mode','legacy');
+  await page.evaluate(()=>{window.liquidCase=null;document.querySelector('#l-apply').click();});
+  await sample();
+  for(const id of Object.keys(allNames)){
+    await select('type',id);
+    const first=await sample();
+    assert.deepEqual([first.type,first.initial,first.created],[id,0,0]);
+    await page.evaluate(()=>document.querySelector('#l-pour').click());
+    await page.waitForFunction(()=>liquidCase.error||liquidCase.sample.created>0,null,{timeout:10000});
+    assert.ok((await sample()).created>0);
+    await page.evaluate(()=>{
+      const pour=document.querySelector('#l-pour');
+      if(pour.getAttribute('aria-pressed')==='true')pour.click();
+      const input=document.querySelector('#l-angle');
+      input.value='10';input.dispatchEvent(new Event('input'));
+    });
+    await page.waitForFunction(()=>liquidCase.error||liquidCase.sample.angle>0,null,{timeout:10000});
+    await sample();
+    await page.evaluate(()=>document.querySelector('#l-reset').click());
+    assert.equal((await sample()).created,0,id);
+  }
+  await select('type','glass');await sample();
+  await page.fill('#l-fill','10');
+  await page.evaluate(()=>{window.liquidCase=null;document.querySelector('#l-apply').click();});
+  assert.equal((await sample()).initial,80);
+  for(const [button,to] of [['transfer','b'],['back','a']]){
+    await page.click('#l-'+button);
+    await page.waitForFunction(()=>liquidCase.error||liquidCase.sample.active!=null,null,{timeout:10000});
+    await page.waitForFunction(()=>liquidCase.error||liquidCase.sample.active==null,null,{timeout:90000});
+    const end=await sample();
+    assert.ok(end.totals[to]>0,'용기 '+to+' 내부 전달량');
+  }
+  console.log('자동 전환 수락·취소 17건 및 자동 간격 28종 급수·기울기·초기화, 비커 왕복 확인');
 }

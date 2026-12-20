@@ -1,5 +1,6 @@
 // GPU에 남아 있는 입자 저장 버퍼를 읽어 물과 불투명 물체의 깊이를 합성한다.
 import {freeJet} from '../optics.js';
+import {pointBytes} from './resume.js';
 import {createMesh} from './mesh.js';
 import meshSource from './mesh.wgsl?raw';
 import source from './surface.wgsl?raw';
@@ -72,7 +73,7 @@ export async function createDraw(device,canvas,buffers,onMesh){
     }
     if(m.meshes.length)device.queue.writeBuffer(matrices,0,new Float32Array(m.meshes.flatMap(v=>[...v.matrix,v.clip??1e6,0,0,0])));
   }
-  function draw(read,state){
+  function draw(read,state,approved){
     const {n,d,step}=state;
     if(!frame||!frame.width||!frame.height)return;
     const {view,proj,width,height,scale,mode,meshes:scene}=frame;
@@ -98,6 +99,7 @@ export async function createDraw(device,canvas,buffers,onMesh){
       quad=bind(post,{binding:2,resource:ping[1].createView()});
     }
     const enc=device.createCommandEncoder(),output=context.getCurrentTexture().createView();
+    if(approved&&n)enc.copyBufferToBuffer(approved,0,buffers[read],0,n*pointBytes);
     const layer=view=>({view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]});
     const limit=scene.find(o=>o.clip!=null)?.clip??1e6;
     device.queue.writeBuffer(uniform,0,new Float32Array([...view,...proj,scale,d*scale*(water?.84:.485),kind,d,n,limit,frame.transmission,frame.selected+1,...freeJet(state),0]));
