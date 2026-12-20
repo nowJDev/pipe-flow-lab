@@ -117,8 +117,8 @@ export function createLiquid(panel,publish){
     return {nozzleZ:+$('depth').value/1000,nozzle:+$('nozzle').value/1000,height:+$('height').value/1000,rate:+$('rate').value,pour};
   }
   function button(){
-    $('pour').setAttribute('aria-pressed',String(pour));
-    $('pour').textContent=pour?'급수 중지':'물 붓기';
+    $('pour').setAttribute('aria-pressed',String(pour||queuedCup!=null));
+    $('pour').textContent=queuedCup!=null?'급수 대기 취소':pour?'급수 중지':'물 붓기';
     $('play').textContent=playing?'일시정지':'재생';
   }
   const profiling=new URLSearchParams(location.search).get('profile')==='1';
@@ -148,7 +148,7 @@ export function createLiquid(panel,publish){
     monitor.frame({cause:'sample',requestedAt:now,presentedAt:performance.now(),sampleId:s.step,
       active:visible,locked:comparing||profiling});
   }
-  let firstPour,firstVisible;
+  let firstPour,firstVisible,queuedCup=null;
   let fps=0,frames=0,lastFrame=performance.now(),renderTime=0;
   function report(s){
     if(pending)return;
@@ -196,7 +196,8 @@ export function createLiquid(panel,publish){
     const legend={grid:'z=0 단면 · 셀별 0~10개',speed:'파랑 → 빨강 · 0~2 m/s',density:'파랑 → 초록 → 빨강 · −10~0~+10%'};
     $('legend').textContent=legend[$('display').value]||'';
     $('note').textContent=[
-      meshNote,qualityNote,s.block,s.obstacle?'용기가 겹쳐 이동을 제한했습니다.':'',
+      meshNote,qualityNote,queuedCup!=null?(queuedCup?'B':'A')+' 용기 이동이 끝나면 급수합니다.':'',
+      s.block,s.obstacle?'용기가 겹쳐 이동을 제한했습니다.':'',
       types[0]!=='funnel'&&s.shortfall>s.unit?'초기량 중 '+s.shortfall.toFixed(2)+' mL 초과':'',
       s.active!=null?'자동 이동 중 · '+s.time.toFixed(2)+' s':'',s.reviewNote].filter(Boolean).join(' · ');
     if(!s.multi&&s.lastSeq>=lastInlet)pour=s.pour;
@@ -296,7 +297,7 @@ export function createLiquid(panel,publish){
     const special=!isTank(spec.model)&&pair.some(c=>c.shape);
     // 기본 용기의 5 mm 자동 선택만 기존 장치 측정으로 더 세밀하게 할 수 있다.
     if(planned&&(special||spec.mm||plan.mm!==5))spec.mm=plan.mm;
-    if(reset&&(selected===0||selection&&pair[0].x!==homes(types)[0].x)){
+    if(reset&&$('align').checked&&(selected===0||selection&&pair[0].x!==homes(types)[0].x)){
       spec.nozzleZ=pair[0].z+(port?.center[2]??0)/1000;
       spec.nozzle=Math.round(pair[0].x*1000+(port?.center[0]??0))/1000;
       spec.height=Math.max(170,Math.ceil(1000*pair[0].y+(port?.center[1]??0)+35))/1000;
@@ -366,7 +367,7 @@ export function createLiquid(panel,publish){
     positionInlet(spec);
     lastAction=lastInlet=lastMove=0;
     targets=spec.cups;select(selected);
-    refreshMesh();jobId++;firstPour=firstVisible=null;pour=false;button();
+    refreshMesh();jobId++;firstPour=firstVisible=null;queuedCup=null;pour=false;button();
     $('note').textContent=$('detail').textContent='';
     $('meters').replaceChildren();
     $('supply').hidden=true;
@@ -403,7 +404,7 @@ export function createLiquid(panel,publish){
       evidence(assess({channel:'liquid',jobId,error:reason}));
       publish({channel:'liquid',kind:'error',jobId,error:reason,step});
       $('status').textContent='정지 · '+reason;
-      playing=false;resetHistory();button();
+      playing=false;queuedCup=null;pour=false;resetHistory();button();
     }
     worker.onerror=e=>stopWithError(e.message,latest?.step);
     worker.onmessage=({data:s})=>{
@@ -430,6 +431,10 @@ export function createLiquid(panel,publish){
       frames++;
       if(now-lastFrame>=500){
         fps=Math.round(frames*1000/(now-lastFrame));frames=0;lastFrame=now;
+      }
+      if(queuedCup!=null&&!pending&&!offer&&s.lastSeq>=lastMove){
+        if(s.obstacle||s.active!=null)queuedCup=null;
+        else if(!s.moving[queuedCup])beginPour(s,queuedCup);
       }
       report(s);
       if(latest?.buffer)send('recycle',{buffer:latest.buffer},[latest.buffer]);
@@ -489,6 +494,7 @@ export function createLiquid(panel,publish){
     if(!latest||pending||offer)return;
     const stopping=kind==='stop';
     if(!stopping&&(latest.active!=null||lastAction>latest.lastSeq))return;
+    queuedCup=null;
     const requested=$('review').checked&&kind==='transfer'&&id===0;
     const review=requested&&latest.backend==='CPU'&&latest.model==='pbf'&&latest.n<=160&&applied.device==='cpu';
     $('constraint').textContent=requested&&!review?'경로 재검사 범위 초과 · 기본 따르기를 사용합니다.':'';
@@ -507,18 +513,33 @@ export function createLiquid(panel,publish){
     $('rate-out').textContent=$('rate').value+' mL/s';
     send('control',{inlet:inlet()});lastInlet=seq;button();
   }
+  function beginPour(sample,id){
+    queuedCup=null;
+    if(id!=null)positionInlet(inletFor(sample.cups[id]));
+    if(!$('height').value||!$('height').reportValidity())return;
+    firstPour={count:sample.created,at:performance.now()};
+    firstVisible=null;pour=true;supply();
+  }
   $('pour').onclick=()=>{
-    if(pour){
+    if(queuedCup!=null){
+      queuedCup=null;report(latest);
+    }else if(pour){
       pour=false;send('control',{inlet:{pour:false}});lastInlet=seq;button();
     }else if(latest){
-      if($('align').checked)positionInlet(inletFor(latest.cups[selected]));
-      if(!$('height').value||!$('height').reportValidity())return;
+      const align=$('align').checked;
+      if(!align&&(!$('height').value||!$('height').reportValidity()))return;
       if(!playing)$('play').click();
-      firstPour={count:latest.created,at:performance.now()};firstVisible=null;pour=true;supply();
+      // 목표 위치를 보낸 직후에는 이전 자세의 표본이 도착할 수 있다.
+      if(align&&(latest.lastSeq<lastMove||latest.moving[selected])){
+        queuedCup=selected;report(latest);
+      }else beginPour(latest,align?selected:null);
     }
   };
+  $('align').onchange=()=>{if(queuedCup!=null){queuedCup=null;report(latest);}};
   $('rate').oninput=supply;
-  $('nozzle').oninput=$('depth').oninput=$('height').onchange=()=>{$('align').checked=false;supply();};
+  $('nozzle').oninput=$('depth').oninput=$('height').onchange=()=>{
+    $('align').checked=false;queuedCup=null;supply();
+  };
   $('apply').onclick=()=>start();
   $('reset').onclick=()=>start(true);
   $('remeasure').onclick=()=>start(false,true);

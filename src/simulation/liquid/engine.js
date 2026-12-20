@@ -23,9 +23,11 @@ export function experiment(spec){
   project(s);
   return s;
 }
+const emptyMessage=id=>(id?'B':'A')+' 용기가 비어 있습니다.';
 export function control(s,m){
   if(s.box||m.seq<=s.lastSeq)return;
   s.lastSeq=m.seq;
+  if(m.inlet||m.action)s.waitingCup=null;
   if(m.drain)drain(s);
   if(m.inlet&&!(s.action&&m.inlet.pour)){
     const {nozzle=s.nozzle,height=s.height,pour=s.pour}=m.inlet;
@@ -36,7 +38,12 @@ export function control(s,m){
   if(m.action){
     if(m.action==='stop'){s.action=null;s.targets=structuredClone(s.cups);}
     else if(!s.action){
-      if(m.requireContent&&!s.inv.counts[m.id+1]){s.block=(m.id?'B':'A')+' 용기가 비어 있습니다.';return;}
+      if(m.requireContent&&!s.inv.counts[m.id+1]){
+        // 급수 중에는 첫 입자가 아직 공중에 있을 수 있다. 급수를 차단하는 오류와 구별한다.
+        if(s.pour||s.inv.counts[0])s.waitingCup=m.id;
+        else s.block=emptyMessage(m.id);
+        return;
+      }
       s.block='';
       path(s,m.id,m.action==='transfer');
       if(s.action){
@@ -47,9 +54,12 @@ export function control(s,m){
     }
   }
 }
+function moving(s,i){
+  return ['x','y','z','a','rx','ry'].some(k=>Math.abs((s.cups[i][k]||0)-(s.targets[i][k]||0))>1e-8);
+}
 export function prepare(s,factor=1,budget=Infinity,resident=false){
   if(s.box)return Math.min(budget,phaseStep(s));
-  const moving=s.cups.some((c,i)=>['x','y','z','a','rx','ry'].some(k=>Math.abs((c[k]||0)-(s.targets[i][k]||0))>1e-8));
+  const movingCup=s.cups.some((_,i)=>moving(s,i));
   if(timedPBF(s)){
     let wall=0;
     // 상주 계산에서 호스트 배열은 복구점 기준이며 최신 최대 속력은 GPU가 제공한다.
@@ -58,7 +68,7 @@ export function prepare(s,factor=1,budget=Infinity,resident=false){
       for(let i=0;i<s.n;i++)max2=Math.max(max2,s.u[i]**2+s.v[i]**2+s.w[i]**2);
       s.maxSpeed=Math.sqrt(max2);
     }
-    if(moving||s.action)for(const c of s.cups){
+    if(movingCup||s.action)for(const c of s.cups){
       const b=bounds(c);
       const radius=Math.hypot(...b.slice(0,3).map((v,k)=>Math.max(Math.abs(v),Math.abs(b[k+3]))));
       // 중심 이동과 바닥 접촉을 위한 높이 보정, 회전 속도의 보수적 합.
@@ -69,7 +79,7 @@ export function prepare(s,factor=1,budget=Infinity,resident=false){
     return dt;
   }
   const jet=s.pour?s.rate*1e-6/(Math.PI*.008**2):0;
-  const dt=factor*Math.min(budget,jet?.25*s.d/jet:Infinity,timeStep(s,moving||s.action ? .68:0),
+  const dt=factor*Math.min(budget,jet?.25*s.d/jet:Infinity,timeStep(s,movingCup||s.action ? .68:0),
     s.model==='dfsph'&&s.sigma>0?.2*Math.sqrt(s.material.density*s.d**3/s.sigma):Infinity,
     s.model==='dfsph'?.125*s.d*s.d*s.material.density/s.material.mu:Infinity);
   advance(s,dt);
@@ -143,7 +153,9 @@ export function snapshot(s,buffer){
     words[k+11]=s.stream[i];
   }
   const {n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
-    block,obstacle,shortfall,lastSeq,unsent,action,backend,reason,model}=s;
+    obstacle,shortfall,lastSeq,unsent,action,backend,reason,model}=s;
+  const block=s.block||(s.waitingCup!=null&&!s.inv.counts[s.waitingCup+1]?emptyMessage(s.waitingCup):'');
   return {reviewNote:s.reviewNote,nozzleZ:s.nozzleZ??0,streamId:s.streamId,planId:action?.planId,layout:2,strideBytes:48,multi:s.box?summary(s):null,gas:s.gas,cap:s.cap,df:s.df,totals:s.box?{}:totals(s),material:s.material,buffer,n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
-    supply:{createdMl:created*unit,remainderMl:s.remainder,unsentMl:unsent||0,requestedMl:s.requestedMl??0,block},block,obstacle,shortfall,lastSeq,unsent,active:action?.from,backend,reason,model};
+    moving:s.box?[]:cups.map((_,i)=>moving(s,i)),
+    supply:{createdMl:created*unit,remainderMl:s.remainder,unsentMl:unsent||0,requestedMl:s.requestedMl??0,block:s.block},block,obstacle,shortfall,lastSeq,unsent,active:action?.from,backend,reason,model};
 }

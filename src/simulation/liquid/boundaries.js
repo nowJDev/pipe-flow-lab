@@ -140,12 +140,27 @@ export function project(s,checkMotion=false){
         nx=(a*m[0]+b*m[4]+h*m[8])*inv;ny=(a*m[1]+b*m[5]+h*m[9])*inv;nz=(a*m[2]+b*m[6]+h*m[10])*inv;
       }
       const step=Math.max(0,r-f);
-      if(step>0&&(c.type==='glass'||c.type==='tall')&&Y>=0&&Y<r+e&&X*X+Z*Z<=c.R*c.R){
+      if(step>0&&(c.type==='glass'||c.type==='tall'||c.type==='beaker')&&Y>=0&&Y<r+e&&X*X+Z*Z<=c.R*c.R){
         // 바닥과 내벽의 교차부는 두 제약을 동시에 투영한다. 한 법선만 쓰면 반대 면에 파묻힌다.
         const scale=Math.min(1,(c.R-r)/(Math.hypot(X,Z)||1e-12));
         [x[i],y[i],z[i]]=world(c,X*scale,Math.max(Y,r),Z*scale);
       }else{
         x[i]+=nx*step;y[i]+=ny*step;z[i]+=nz*step;
+      }
+      // 경사면과 바닥이 만나는 모서리에서는 첫 투영 뒤 다른 면과 겹칠 수 있다.
+      if(step>0&&c.type!=='glass'&&c.type!=='tall'){
+        for(let pass=0;pass<4;pass++){
+          const q=local(c,x[i],y[i],z[i]),gap=r-distance(c,...q);
+          if(gap<=1e-7)break;
+          const g=q.map((v,j)=>{
+            const p=q.slice();
+            p[j]=v+1e-7;const hi=distance(c,...p);
+            p[j]=v-1e-7;return hi-distance(c,...p);
+          });
+          const norm=Math.hypot(...g);
+          if(norm<1e-12)break;
+          [x[i],y[i],z[i]]=world(c,...q.map((v,j)=>v+gap*g[j]/norm));
+        }
       }
       if(y[i]<r)y[i]=r;
       if(field){
@@ -235,12 +250,15 @@ export function movingSweep(start,end,a,b,r,maxSteps=4096){
 export function rimConflict(before,s){
   const r=s.clearance??s.d/2;
   for(const [k,c] of s.cups.entries()){
-    if(c.type!=='glass'&&c.type!=='tall')continue;
+    const axial=c.type==='glass'||c.type==='tall';
     for(let i=0;i<s.n;i++){
       const b=[s.x[i],s.y[i],s.z[i]],p=local(c,...b);
-      if(Math.abs(p[1]-c.H)>2*s.d||Math.abs(Math.hypot(p[0],p[2])-c.R)>2*s.d)continue;
+      if(axial){
+        if(Math.abs(p[1]-c.H)>2*s.d||Math.abs(Math.hypot(p[0],p[2])-c.R)>2*s.d)continue;
+      }else if(distance(c,...p)>r+s.d)continue;
       const a=[s.oldX[i],s.oldY[i],s.oldZ[i]];
-      if(movingSweep(before[k],c,a,b,r).status!=='clear')return true;
+      const status=movingSweep(before[k],c,a,b,r).status;
+      if(status==='penetration'||(axial&&status==='unresolved'))return true;
     }
   }
   return false;

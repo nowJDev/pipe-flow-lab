@@ -89,9 +89,19 @@ test('전량 전달 뒤 복귀 실패와 낮은 수율을 모두 분모에 남�
 });
 
 import {homes} from '../src/simulation/liquid/controls.js';
+test('바나나 컵은 정지한 유리컵에 경로 보정 없이 전량을 전달한다',()=>{
+ const s=experiment({capacity:16,d:.005,fill:1,cups:homes(['banana','glass']),mode:'realtime',model:'pbf'});
+ const row=planner.trial(s);
+ assert.ok(row.returned&&row.passed);
+ assert.equal(row.receivedMl,row.initialMl);
+});
 test('바나나의 4 cm 밖 낙하를 출구별 예측으로 이동 보정하고 복귀를 재검증한다',async()=>{
  const s=experiment({capacity:16,d:.005,fill:1,cups:homes(['banana','glass']),mode:'realtime',model:'pbf'});
+ // 기본 경로는 이제 중앙에 도착한다. 받는 컵을 이동해 실제로 보정이 필요한 상황을 만든다.
+ s.targets[1].x+=.075;
  const r=await planner.search(s);
+ assert.equal(r.rows[0].receivedMl,0);
+ assert.ok(r.rows[0].predictions.length>0);
  assert.ok(r.rows[0].predictions.every(p=>Math.abs(p.hit.offset[0])>.04));
  assert.ok(r.verified?.passed&&r.verified.returned&&r.verified.receivedMl>0);
  assert.equal(s.time,0);

@@ -43,6 +43,52 @@ try{
       await click('apply');
       await page.waitForFunction(()=>window.historySamples.at(-1)?.jobId>1);
     }
+    if(process.argv.includes('--edges')){
+      await page.getByText('용기와 수도꼭지',{exact:true}).click();
+      await page.selectOption('#l-cup','1');
+      await click('play');
+      await page.fill('#l-z','90');await click('move');
+      await click('pour');
+      await page.waitForFunction(()=>window.historySamples.at(-1).created>=30);
+      await click('pour');
+      await page.waitForFunction(()=>{
+        const s=window.historySamples.at(-1);
+        return !s.pour&&!s.air;
+      });
+      const result=await last();
+      assert.equal(result.nozzleZ,.09);
+      assert.equal(result.tray,0);
+      assert.ok(Math.abs(result.b-result.created*.125)<1e-7);
+      await click('play');
+      await page.fill('#l-z','-90');await click('move');
+      await page.evaluate(()=>{
+        const press=id=>document.getElementById('l-'+id).click();
+        press('pour');press('pour');
+      });
+      await page.waitForFunction(()=>window.historySamples.at(-1).zB===-.09);
+      assert.equal((await last()).created,result.created);
+      await page.selectOption('#l-cup','0');
+      const job=(await last()).jobId;
+      await click('reset');
+      await page.waitForFunction(id=>window.historySamples.at(-1).jobId>id,job);
+      await page.evaluate(()=>{
+        const el=id=>document.getElementById('l-'+id);
+        el('rate').value='5';el('rate').dispatchEvent(new Event('input'));
+        el('pour').click();el('transfer').click();
+      });
+      await page.waitForFunction(()=>window.historySamples.at(-1).a>=1);
+      assert.doesNotMatch(await page.locator('#l-note').innerText(),/비어/);
+      assert.ok(!(await last()).block);
+      assert.equal((await last()).pour,true);
+      await click('pour');
+      await page.selectOption('#l-cup','0');
+      await page.getByText('용기와 수도꼭지',{exact:true}).click();
+      await page.locator('#l-rate').evaluate(el=>{el.value='50';el.dispatchEvent(new Event('input'));});
+      const end=(await last()).jobId;
+      await click('reset');
+      await page.waitForFunction(id=>window.historySamples.at(-1).jobId>id,end);
+      console.log('이동 중 급수·취소, 첫 입자 도착 전 이송 거부 후 안내 해제 통과',result.backend,result.b);
+    }
     await click('back');
     await page.waitForFunction(()=>window.historySamples.at(-1)?.block?.includes('비어'));
     await click('play');

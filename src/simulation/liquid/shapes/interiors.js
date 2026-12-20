@@ -19,7 +19,9 @@ for(const sign of [1,-1])ring.ports.push(port(sign>0?'left':'right',[0,24,32.5*s
 function spiralVoid(x,y,z){
   const r=length(x,z);
   const neck=max(length(x-32,z)-8,90-y);
-  const tank=min(max(r-42,-y,y-24),max(length(x+32,z)-8,21-y,y-40));
+  // 수조 안으로 관을 반경만큼 겹친다. 3 mm 겹침은 결합 거리의 최솟값이
+  // 1.5 mm라서 4 mm 입자가 이음부 중심에서도 벽에 가로막힌다.
+  const tank=min(max(r-42,-y,y-24),max(length(x+32,z)-8,16-y,y-40));
   if(y<13||y>110)return min(tank,neck);
   const angle=Math.atan2(-z,-x);
   let turn=Infinity;

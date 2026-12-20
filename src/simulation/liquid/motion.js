@@ -5,10 +5,47 @@ import {sweep,wallVelocity} from './boundaries.js';
 import {openings} from './ports.js';
 import {minHeight,world,local,radius} from './vessels.js';
 
+// 입술에서 비커까지의 수평 여유(m). 떨어지는 방향과 속도가 다른 형상은
+// 출구별 낙점 시험으로 정한 초기값을 쓴다. 실제 이송량은 입자 적분으로만 결정한다.
+const rimLead={boot:.055,horn:.07,banana:.018,ring:.042,maze:.029,twin:.038,
+  honeycomb:.045,skull:.04,duck:.02};
+
+function outletPath(a,b,h,tx,tz,send){
+  const high={...a,y:h,a:0,rx:0,ry:0};
+  if(a.type==='spiral'){
+    // 수조의 왼쪽 통로로 모은 뒤 반대편 목을 수직으로 세워 배출한다.
+    const over={...high,x:tx+send[0].center[0]/1000,z:tz};
+    return {points:[high,over,{...over,a:-2.6},{...over,a:-3.8,rx:-.3},
+      {...over,a:-Math.PI}],duration:1.4};
+  }
+  // 출구가 한쪽뿐인 컵은 상대 컵이 있는 방향과 무관하게 막힌 쪽을 들어 올린다.
+  const sign=['boot','horn','dumbbell'].includes(a.type)?-1:1;
+  const spout=send.find(p=>p.normal[0]>.1);
+  const point=(spout??send[0]).center.map(v=>v*.001);
+  if(a.type==='heart')point[2]=-.016; // 두 원호 중 가장 낮아지는 끝점.
+  if(a.type==='skull')point[2]=-.008;
+  if(spout)high.y=b.y+extent(b)[4]+Math.hypot(a.H,a.R)+.006;
+  const lead=rimLead[a.type]??(spout?0:.027);
+  const landing=angle=>{
+    const tilt=sign*angle;
+    const [u,,w]=world({...high,x:0,z:0,a:tilt},...point);
+    return {...high,x:tx-u-lead*Math.sin(tilt),z:tz-w,a:tilt};
+  };
+  const side=landing(1.57);
+  const ready={...side,a:0,x:Math.max(-.27-a.bounds[0],Math.min(side.x,.27-a.bounds[3]))};
+  const points=[high,ready,side,landing(a.type==='duck'?2.54:2.06)];
+  // 주둥이가 아래를 향하면 고정한다. 입구가 위에 있는 컵만 뒤집는다.
+  if(spout)return {points,duration:.8};
+  points.push(landing(2.64),landing(Math.PI));
+  return {points};
+}
+
 export function path(s,from,to){
   const a=s.cups[from], b=s.cups[1-from],sign=from?-1:1;
   const special=a.shape||b.shape;
-  const h=special?Math.max(.17,b.y+extent(b)[4]+Math.hypot(a.H,a.R,a.R)+.012):Math.max(.15,b.y+b.H+a.H*.5+(a.type==='mug'?.075:a.R)+Math.max(.052,b.type==='mug'?.08:b.R+.007));
+  const invert=to&&a.type==='bottle'&&b.type==='beaker';
+  const h=invert?b.y+b.H+a.H+a.R+.054:
+    special?Math.max(.17,b.y+extent(b)[4]+Math.hypot(a.H,a.R,a.R)+.012):Math.max(.15,b.y+b.H+a.H*.5+(a.type==='mug'?.075:a.R)+Math.max(.052,b.type==='mug'?.08:b.R+.007));
   let follow;
   // 유리컵 → 비커의 5 mm 실측 두 지점 사이에서 수평 여유를 보간한다.
   // 총 생성량에는 공중과 받침대의 물도 있으므로 현재 출발 컵의 승인 수량만 쓴다.
@@ -18,14 +55,24 @@ export function path(s,from,to){
   const lead=.027+.015*fraction;
   let x=to?b.x-sign*(a.H+lead):a.x;
   let z=to?b.z:a.z;
+  if(invert){
+    // 병 어깨에 고인 물을 비우도록 목을 끝까지 뒤집고, 입구가 물러나는 거리만큼 전진한다.
+    follow=[{...a,x,z,y:h,a:sign*2.03},...[2.45,2.87,Math.PI].map(angle=>({
+      ...a,x:b.x-sign*((a.H+.025)*Math.sin(angle)+.018),z,y:h,a:sign*angle,
+    }))];
+  }
   if(to&&special){
     const receive=b.shape?model(b.type).ports.find(p=>p.to==='outside'):null;
     const send=a.shape?model(a.type).ports.filter(p=>p.to==='outside'):null;
     if(b.shape&&!receive||a.shape&&!send?.length){s.block='닫힌 용기 · 내부 이동만 가능';return;}
     const [tx,,tz]=receive?world(b,...receive.center.map(v=>v*.001)):[b.x,0,b.z];
-    const src=send?.find(p=>p.normal[0]*sign>.1)||send?.[0];
+    if(send){
+      s.pour=false;
+      s.action={from,start:s.time,home:{...a},...outletPath(a,b,h,tx,tz,send)};
+      return;
+    }
     // 90° 이후 입술이 뒤로 물러나는 만큼 이동하고 낙차에 따른 수평 여유를 둔다.
-    const point=src?src.center.map(v=>v*.001):[sign*a.R,a.H,0];
+    const point=[sign*a.R,a.H,0];
     const landing=angle=>{
       const [u,v,w]=world({...a,x:0,y:0,z:0,a:sign*angle},...point);
       const speed=Math.sqrt(2*9.81*Math.max(.005,a.R*.25));
@@ -33,7 +80,7 @@ export function path(s,from,to){
       const drift=Math.min(.075,speed*time*Math.sin(angle));
       return {...a,x:tx-u-sign*drift,y:h,z:tz-w,a:sign*angle};
     };
-    follow=[landing(1.57),landing(2.06),landing(a.shape?2.64:2.2)];
+    follow=[landing(1.57),landing(2.06),landing(2.2)];
     x=follow[0].x;z=follow[0].z;
   }
   // 자동 경로에서는 급수를 끄고 노즐을 작업 영역에서 치운다.

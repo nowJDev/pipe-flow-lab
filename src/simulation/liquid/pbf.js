@@ -20,6 +20,8 @@ function assess(s,pass,shift){
   const decision=s.n?correctionDecision(pass,max,shift,busy,s.correctionScore):'accept';
   if([4,6,8,12].includes(pass))s.correctionScore=Math.max(max/.02,shift/.05);
   s.correction={iterations:pass,max:s.n?max:null,mean:s.n?sum/s.n:null,shift};
+  // 회전 중 벽 접촉이 바뀌면 잔차가 일시적으로 증가한다. 같은 한도 내에서 다시 평가한다.
+  if(decision==='retry'&&s.action&&pass<16)return false;
   if(decision==='retry')throw Object.assign(Error('PBF 미수렴 · 최대 압축 '+max+' · 보정 '+shift),{retryPBF:true});
   return decision==='accept';
 }

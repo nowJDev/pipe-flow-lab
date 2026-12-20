@@ -79,9 +79,14 @@ export function observe(inv,cup,id,spec,q,d,time,unit,pose){
       if(!inv.paths.has(id))inv.paths.set(id,[]);
       inv.paths.get(id).push([key,direction,time]);
     }
-    if(port.to==='outside'&&direction>0)exited=true;
+    if(port.to==='outside')item.exitPending=direction>0;
   }
-  if(!item.pending?.size)item.zone=zone;
+  // 내부 통로와 출구를 함께 건너면 두 교차가 서로 다른 스텝에서 확정될 수 있다.
+  if(!item.pending?.size){
+    exited=!!item.exitPending&&!zone;
+    item.zone=zone;
+    item.exitPending=false;
+  }
   return {zone:item.zone,exited};
 }
 export function flows(inv,time,unit){
