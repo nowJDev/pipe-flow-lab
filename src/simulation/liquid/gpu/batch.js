@@ -1,4 +1,5 @@
 // 묶음의 입력과 GPU 승인 기록을 정수 시간·체적 단위로 교환한다.
+import {diagnostic,retryPrefix} from '../stability.js';
 import {add} from '../particles.js';
 import {local} from '../vessels.js';
 import {sweep} from '../boundaries.js';
@@ -20,6 +21,12 @@ export function inletState(s,budgetUs,spots,limit=4166,words=new Uint32Array(128
   words.set([s.n,budgetUs,0,rate,Math.round(s.unit*1e9),Math.round(s.remainder*1e9),s.cursor||0,spots.length],16);
   f[24]=rate*1e-6/(Math.PI*.008**2);
   words[29]=limit;
+  words[108]=Number(!!s.profile);
+  words[107]=Number(s.n>0&&s.stream?.[s.n-1]===s.streamId&&s.id?.[s.n-1]===s.serial);
+  if(s.dose&&s.pour){
+    words[102]=s.dose.left>>>0;words[103]=Math.floor(s.dose.left/2**32);
+    words[104]=1;
+  }
   f[31]=s.maxSpeed||0;
   for(let i=0;i<spots.length;i++)f.set(spots[i],128+2*i);
   return words;
@@ -121,12 +128,19 @@ export function approvalPrefix(rows,budgetUs){
   }
   return {validPrefix:rows.length,firstFailure:null,flags:0,elapsedUs,n,peak,maxCorrection};
 }
+export function faultPoint(w,f){
+  if(!w[109])return null;
+  const value=k=>Number.isFinite(f[k])?f[k]:String(f[k]);
+  const vector=k=>[value(k),value(k+1),value(k+2)];
+  return {stage:'finish',position:vector(110),velocity:vector(113),density:value(116),
+    normal:vector(117),place:w[120],wall:[value(121),value(122)]};
+}
 export function verifyBatch(rows,budgetUs){
   let used=0;
   for(const [prefix,{us,flags,n,sum}] of rows.entries()){
     if(flags||!Number.isInteger(us)||us<1||sum!==n){
       const {w=[],f=[]}=rows[prefix];
-      const failure={prefix,flags,us,n,sum,iterations:w[37],compression:f[36],shift:f[35],speed:f[8],
+      const failure={prefix,flags,us,n,sum,...diagnostic(w[101],n,sum),point:faultPoint(w,f),counts:Array.from(w.slice(0,4)),iterations:w[37],compression:f[36],shift:f[35],speed:f[8],
         born:w[26],rebuilds:w[39],cursor:w[22],remainderPL:w[21]};
       const message={2:'거리장 경계 CPU 정밀 검사',3:'GPU 기록 한도 초과',5:'GPU 압축 오차 초과',
         6:'GPU 이웃 목록 초과',7:'GPU 후보 기준 변위 초과',8:'GPU 추가 보정 필요'}[flags];
@@ -160,7 +174,13 @@ export function decodeBatch(raw,stride,size,s,budgetUs){
   if(s.adaptive!==false&&approvalPrefix(rows,budgetUs).firstFailure!=null)
     throw RangeError('GPU 승인 잔차 또는 변위 오류');
   let rem=Math.round(s.remainder*1e9),n=s.n,left=budgetUs;
+  let leftPL=s.dose&&s.pour?s.dose.left:null;
   for(const {w,us} of rows){
+    if(leftPL!=null){
+      if(w[27]!==Math.min(leftPL,w[85]*us*1000))throw RangeError('GPU 정량 요청 불일치');
+      leftPL-=w[27];
+      if(w[102]+w[103]*2**32!==leftPL)throw RangeError('GPU 정량 잔량 불일치');
+    }
     if(s.indirect&&(w[80]!==Math.ceil(w[16]/64)||w[81]!==1||w[82]!==1))
       throw RangeError('GPU 간접 작업 수 불일치');
     left-=us;
@@ -220,15 +240,25 @@ export function commitRow(s,{us,w,f,counts}){
     requestedMl:(Math.round((s.requestedMl||0)*1e9)+w[27])/1e9,
     unsent:(Math.round((s.unsent||0)*1e9)+w[28])/1e9,
     pour:s.pour&&!w[25],block:['','노즐 막힘','입자 한도 도달'][w[25]]||s.block};
+  if(s.dose){
+    inlet.dose={...s.dose,left:s.dose.left-w[27]};
+    if(!inlet.dose.left)inlet.pour=false;
+  }
   Object.assign(s,inlet);
   s.time=(Math.round(s.time*1e6)+us)/1e6;s.step++;
   s.compression=f[9];s.maxSpeed=f[8];
+  s.inv.guideCounts=s.action?.guide?{inside:w[123],due:w[124],miss:w[125]}:null;
   s.inv.counts=counts;s.inv.transfer+=w[11];s.inv.returned+=w[12];
   for(let i=0;i<4;i++)for(let j=0;j<w[4+i];j++)s.inv.events.push([s.time,[-1,-2,1,2][i]]);
   while(s.inv.events.length&&s.inv.events[0][0]<s.time-.25)s.inv.events.shift();
-  return {dt,born,inlet};
+  return {dt,born,inlet,us,iterations:w[37],peak:f[9],shift:f[35]};
 }
 export function retryLimit(us,count){
   if(count>2||us<2)throw RangeError('GPU 압축 보정 재시도 소진');
   return Math.floor(us/2);
+}
+export function restoreBoundary(saved,current,plan,error){
+  if(!saved||saved.plan!==plan||!sameBatch(saved.key,current))return 0;
+  const k=retryPrefix(error,saved.key.size);
+  return saved.count>0&&saved.count<=k?saved.count:0;
 }

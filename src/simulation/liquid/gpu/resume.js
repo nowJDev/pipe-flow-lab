@@ -53,11 +53,23 @@ export function readSlots(buffers){
       if(state!=='mapped')throw Error('읽기 슬롯 순서 오류');
       buffer.unmap?.();state='released';free.add(buffer);
     }
-    return {buffer,release,map(){
+    return {buffer,release,async wait(pending){
+      if(state!=='submitted')throw Error('읽기 중복');
+      state='mapping';
+      try{
+        // 두 버퍼 중 하나가 먼저 실패해도 다른 버퍼가 반환될 때까지 재사용하지 않는다.
+        const results=await Promise.allSettled(Array.isArray(pending)?pending:[pending]);
+        if(state==='cancelled')throw Error('취소된 읽기 슬롯');
+        const failed=results.find(r=>r.status==='rejected');
+        if(failed)throw failed.reason;
+        state='mapped';
+      }catch(e){state='mapped';release();throw e;}
+    },map(){
       if(state!=='submitted')throw Error('읽기 중복');
       state='mapped';
     },cancel(){
-      if(state==='released')return;
+      if(state==='released'||state==='cancelled')return;
+      if(state==='mapping'){state='cancelled';return;}
       state='mapped';release();
     }};
   }};
@@ -100,19 +112,22 @@ export function approval(s){
   const {step,created,drained,n,serial,lastSeq,cursor,time,remainder,requestedMl,unsent}=s;
   const {counts,events,flux,paths,leaks,transfer,returned}=s.inv;
   return {step,created,drained,n,serial,lastSeq,cursor,time,remainder,requestedMl,unsent,
-    ...structuredClone({cups:s.cups,targets:s.targets,action:s.action,pour:s.pour,
+    ...structuredClone({dose:s.dose,inletCup:s.inletCup,carries:s.carries,cups:s.cups,targets:s.targets,action:s.action,pour:s.pour,
       streamId:s.streamId,layoutRevision:s.layoutRevision,obstacle:s.obstacle,blockedUntil:s.blockedUntil}),
     id:s.id.slice(0,n),inv:structuredClone({counts,events,flux,paths,leaks,transfer,returned})};
 }
 // GPU가 입자 버퍼를 되돌린 단일 이동 스텝에만 적용한다. 새 입자가 생긴 구간은 재생으로 넘긴다.
 export function retryMotion(s,saved,error,dt,attempt){
-  if(!saved||!(error.refine||error.wallRetry)||s.pour||saved.pour||s.step!==saved.step||
+  const numeric=error.rolledBack&&error.failure?.cause==='particle'&&error.failure.sum===s.n&&error.failure.n===s.n;
+  if(!saved||!(error.refine||error.wallRetry||numeric)||s.pour||saved.pour||s.step!==saved.step||
     s.time!==saved.time||s.n!==saved.n||s.lastSeq!==saved.lastSeq)return null;
   const {cups,targets,action,obstacle,blockedUntil}=saved;
   Object.assign(s,structuredClone({cups,targets,action,obstacle,blockedUntil}));
   return attempt<6?Math.floor(Math.round(dt*1e6)/2)/1e6:0;
 }
 export function confirmReplay(s,r){
+  if(s.dose?.id!==r.dose?.id||s.dose?.left!==r.dose?.left||s.inletCup!==r.inletCup||
+    [0,1].some(i=>s.carries?.[i]!==r.carries?.[i]))throw RangeError('복구 정량 급수 불일치');
   if(!sameMotion(s,r))throw RangeError('복구 자세·동작·급수·배치 불일치');
   for(const k of ['transfer','returned'])if(s.inv[k]!==r.inv[k])throw RangeError('복구 전달 누계 불일치');
   const ports=new Set([...Object.keys(s.inv.flux||{}),...Object.keys(r.inv.flux||{})]);
@@ -132,4 +147,20 @@ export function confirmReplay(s,r){
     s.inv.events.some((e,i)=>e[1]!==r.inv.events[i][1]||Math.abs(e[0]-r.inv.events[i][0])>.004167)||
     (r.inv.leaks||0)>(s.inv.leaks||0))throw RangeError('복구 후 승인 시간·재고·통과 사건 불일치');
   for(let i=0;i<s.n;i++)if(s.id[i]!==r.id[i])throw RangeError('복구 입자 ID 불일치');
+}
+// 단일 스텝 복구는 닫힌 노즐과 되돌린 GPU 승인본에서만 시험한다.
+export function bridgeMotion(s,budget,advance){
+  if(s.pour||s.validation||!s.n)throw Error('복구 대상이 아닌 스텝');
+  const state=structuredClone(Object.fromEntries(Object.entries(s).filter(([k,v])=>
+    !['wallCaches','cpuBackup','list','nearCount'].includes(k)&&typeof v!=='function')));
+  const dt=advance(state,budget);
+  if(!(dt>=1e-6&&dt<=budget+1e-12&&Math.abs(state.time-s.time-dt)<1e-9)||
+    !(state.compression>=0&&state.compression<=.02)||state.step!==s.step+1||
+    state.n!==s.n||state.created!==s.created||state.serial!==s.serial||state.drained!==s.drained||
+    state.inv.counts.reduce((a,b)=>a+b,0)!==s.n||state.inv.leaks!==s.inv.leaks||
+    state.n+state.drained!==state.initial+state.created||
+    ['requestedMl','remainder','unsent','lastSeq'].some(k=>state[k]!==s[k]))
+    throw Error('CPU 보조 계산 승인 실패');
+  for(let i=0;i<s.n;i++)if(state.id[i]!==s.id[i])throw Error('CPU 보조 입자 ID 불일치');
+  return {state,dt};
 }

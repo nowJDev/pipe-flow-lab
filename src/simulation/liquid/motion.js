@@ -1,4 +1,5 @@
 // 목표 자세를 연속 이동으로 바꾸고 자동 따르기의 경유점을 관리한다.
+import {beginPour,sampleDue,regulate,holdForWater} from './pour-control.js';
 import {pourGuide} from './guide.js';
 import {model} from './geometry/compile.js';
 import {bounds,extent,angular,aim} from './pose.js';
@@ -65,6 +66,7 @@ function outletPath(a,b,h,tx,tz,send,guide,particles){
 
 export function path(s,from,to){
   const a=s.cups[from],b=s.cups[1-from];
+  const feedback=beginPour(s,from,to);
   // 페트병 목에 따를 때 머그컵의 손잡이 쪽으로 물이 타고 내려가지 않게 반대편 입술을 쓴다.
   const sign=from&&!(to&&a.type==='mug'&&b.type==='bottle')?-1:1;
   const special=a.shape||b.shape;
@@ -112,7 +114,7 @@ export function path(s,from,to){
     }
     if(send){
       s.pour=false;
-      s.action={from,start:s.time,home:{...a},guide,...outletPath(a,b,h,tx,tz,send,guide,s.inv?.counts?.[from+1])};
+      s.action={from,feedback,start:s.time,home:{...a},guide,...outletPath(a,b,h,tx,tz,send,guide,s.inv?.counts?.[from+1])};
       return;
     }
     // 90° 이후 입술이 뒤로 물러나는 만큼 이동하고 낙차에 따른 수평 여유를 둔다.
@@ -139,8 +141,10 @@ export function path(s,from,to){
   }
   // 자동 경로에서는 급수를 끄고 노즐을 작업 영역에서 치운다.
   s.pour=false;
-  const speed=guide&&narrow ? Math.max(.72,1-ml/250) : 1;
-  s.action={from,guide,speed,start:s.time,home:to?{...a}:null,points:[
+  // 가이드 입구가 중앙 한 칸으로 모일 때는 재고 비율에 맞춰 회전 속도를 먼저 낮춘다.
+  const speed=guide&&feedback?.load>1.5?Math.max(.65,1.5/feedback.load):
+    guide&&narrow ? Math.max(.72,1-ml/250) : 1;
+  s.action={from,feedback,guide,speed,start:s.time,home:to?{...a}:null,points:[
     {...a,y:h,a:0},align,...(follow||[{...a,x,z,y:h,a:sign*(to?2.03:2.75)}])
   ]};
 }
@@ -168,7 +172,12 @@ function overlaps(a,b){
 export function advance(s,dt){
   if(s.action){
     const action=s.action;
-    s.targets[action.from]=action.points[0];
+    regulate(s,action);
+    const current=s.cups[action.from];
+    if(action.home&&action.shortfall)action.points=[{...current}];
+    const hold=action.home&&action.feedback?.paused&&!action.shortfall&&action.hold==null&&
+      Math.abs(action.points[0].a)>Math.abs(current.a);
+    s.targets[action.from]=hold?{...current}:action.points[0];
     if(action.guide&&(!action.home&&action.points.length<2||s.cups[action.from].y<action.guide.y+action.guide.height)){
       if(action.home)action.pendingGuide=action.guide;
       action.guide=null;
@@ -195,11 +204,11 @@ export function advance(s,dt){
     }
     const spin=angular(c,p,dt);
     Object.assign(c,p,{spin,u:(p.x-c.x)/dt,v:(p.y-c.y)/dt,w:(p.z-c.z)/dt,omega:-spin[2]});
-    if(s.action?.from===i&&f===1&&done){
+    if(s.action?.from===i&&s.action.points[0]===t&&f===1&&done){
       s.action.points.shift();
       if(!s.action.points.length){
         if(s.action.hold==null)s.action.hold=s.time;
-        if(s.time-s.action.hold<(s.action.duration??.35))s.action.points.push(t);
+        if(holdForWater(s,s.action,c))s.action.points.push(t);
         else if(s.action.home){
           const home=s.action.home;
           s.action.home=null;
@@ -230,6 +239,28 @@ export function tiltTrial(s,rate,dt){
   c.spin=[0,0,-c.omega];s.targets[0].a=c.a;
 }
 
+// 같은 평면의 여러 입구에서는 실제 입자 단면이 들어가는 칸을 우선한다.
+export function preferHit(first,hit){
+  return !first||hit.time<first.time-1e-7||Math.abs(hit.time-first.time)<=1e-7&&hit.inside&&!first.inside;
+}
+export function portHit(target,port,position,r,time){
+  const center=world(target,...port.center.map(x=>x*.001));
+  const [x,y,z]=local(target,...position);
+  const offset=position.map((v,k)=>v-center[k]);
+  let inside;
+  if(target.shape){
+    inside=Math.hypot(...offset)+r<=port.radius*.001;
+    if(inside&&port.inside){
+      inside=port.inside(x*1000,y*1000,z*1000);
+      // 수평 비원형 입구의 반경 검사에는 정육각형의 법선 6개와 그 사이를 쓴다.
+      if(Math.abs(port.normal[1])>.999)for(let i=0;inside&&i<12;i++){
+        const angle=i*Math.PI/6;
+        inside=port.inside((x+r*Math.cos(angle))*1000,y*1000,(z+r*Math.sin(angle))*1000);
+      }
+    }
+  }else inside=Math.hypot(x,z)+r<=radius(target,y,Math.atan2(z,x));
+  return {time,port:port.id,position,offset,inside};
+}
 export function landing(target,point,velocity,g,r){
   let first=null;
   for(const port of openings(target)){
@@ -240,16 +271,10 @@ export function landing(target,point,velocity,g,r){
     const delta=b*b-4*a*c;
     if(delta<0)continue;
     const t=Math.abs(a)<1e-10?-c/b:(-b-Math.sqrt(delta))/(2*a);
-    if(!(t>0&&Number.isFinite(t)&&b+2*a*t<0)||first&&first.time<=t)continue;
+    if(!(t>0&&Number.isFinite(t)&&b+2*a*t<0)||first&&first.time<t-1e-7)continue;
     const position=point.map((x,k)=>x+velocity[k]*t-(k===1?.5*g*t*t:0));
-    const [x,y,z]=local(target,...position);
-    const offset=position.map((v,k)=>v-center[k]);
-    let inside;
-    if(target.shape){
-      inside=Math.hypot(...offset)+r<=port.radius*.001;
-      if(port.inside)inside&&=port.inside(x*1000,y*1000,z*1000);
-    }else inside=Math.hypot(x,z)+r<=radius(target,y,Math.atan2(z,x));
-    first={time:t,port:port.id,position,offset,inside};
+    const hit=portHit(target,port,position,r,t);
+    if(preferHit(first,hit))first=hit;
   }
   return first;
 }
@@ -277,12 +302,18 @@ export function motionWindow(s,budgetUs,limit=4166,count=16){
   const frames=[];
   let wall=0;
   for(let i=0;i<Math.min(16,count,Math.floor(budgetUs/us))&&next.action;i++){
+    // 재고·유량 경계를 지나기 전에 묶음을 닫고 새 표본은 승인된 단일 스텝에서만 읽는다.
+    if(sampleDue(next.action,next.time)){
+      if(i<min)return null;
+      return {...motionWindow(s,i*us,us,i),boundary:'feedback'};
+    }
     advance(next,us/1e6);
     // 바닥 높이 보정으로 병진이 커질 수 있다. 실제 자세 간 속력 상한으로 다시 검사한다.
     for(const [k,c] of next.cups.entries())
       wall=Math.max(wall,Math.hypot(c.u,c.v,c.w)+Math.hypot(...c.spin)*radii[k]);
     const boundary=next.obstacle?'obstacle':!next.action?'finished':
       !!next.action.guide!==!!action.guide?'guide':
+      next.action.hold!==action.hold?'hold':
       next.action.points.length!==action.points.length||!!next.action.home!==!!action.home?'waypoint':
       !((wall+s.maxSpeed)*us<=dx*1e6)?'speed':null;
     if(boundary){
@@ -303,13 +334,13 @@ export function adjustRoute(current,proposal){
   const delta=[0,1].map(k=>-proposal.offsets.map(p=>p[k]).sort((a,b)=>a-b)[proposal.offsets.length>>1]);
   return Math.hypot(...delta)>proposal.clearance?delta:null;
 }
-export function routeOptions(s,target){
-  const source=s.cups[0],input={cups:s.cups,targets:s.targets,time:s.time,d:s.d,unit:s.unit,inv:s.inv};
-  path(input,0,true);
+export function routeOptions(s,target,from=0){
+  const source=s.cups[from],input={cups:s.cups,targets:s.targets,time:s.time,d:s.d,unit:s.unit,inv:s.inv};
+  path(input,from,true);
   if(!input.action)return [];
   const center=[0,0,0];
   let n=0;
-  for(let i=0;i<s.n;i++)if(s.inv.place[i]===1){
+  for(let i=0;i<s.n;i++)if(s.inv.place[i]===from+1){
     const q=local(source,s.x[i],s.y[i],s.z[i]);
     for(let k=0;k<3;k++)center[k]+=q[k];
     n++;
@@ -327,7 +358,7 @@ export function routeOptions(s,target){
     const pose=poses.at(-1);
     const origin=world(pose,...point);
     const wall=wallVelocity(pose,...origin);
-    const velocity=wall.map((v,k)=>v+(k===0?Math.sqrt(2*s.g*Math.max(s.d,Math.abs(toe))):0));
+    const velocity=wall.map((v,k)=>v+(k===0?Math.sign(pose.a||1)*Math.sqrt(2*s.g*Math.max(s.d,Math.abs(toe))):0));
     const hit=landing(target,origin,velocity,s.g,s.d/2);
     if(!hit)continue;
     const [dx,,dz]=hit.offset;

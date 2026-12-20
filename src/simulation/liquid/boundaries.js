@@ -4,7 +4,7 @@ import {matrix,rotation,poseAt} from './pose.js';
 import {local,lip,radius,world} from './vessels.js';
 
 import {model} from './geometry/compile.js';
-import {contact,crosses,blocked,volumeField} from './geometry/distance.js';
+import {contact,crosses,blocked,volumeField,exposedDistance} from './geometry/distance.js';
 
 export function contains(c,X,Y,Z){
   const [x,y,z]=local(c,X,Y,Z),t=Math.atan2(z,x);
@@ -22,6 +22,7 @@ export function wallVelocity(c,x,y,z=c.z){
 function box(a,b){return a<=0||b<=0?Math.max(a,b):Math.sqrt(a*a+b*b);}
 export {distance as wallDistance};
 function distance(c,x,y,z){
+  if(c.shape&&c.meshStepMm!=null)return exposedDistance(c,x,y,z);
   if(c.shape)return .001*model(c.type).wall(x*1000,y*1000,z*1000);
   const t=c.type==='beaker'||c.type==='square'?Math.atan2(z,x):0;
   const H=lip(c,t),r=Math.sqrt(x*x+z*z);

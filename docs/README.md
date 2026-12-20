@@ -2,6 +2,13 @@
 
 [한국어 소개](../README.md) · [English](../README.en.md) · [실행과 조작](usage.md) · [후속 개발 1~12순위](roadmap/README.md) · [구현 및 검증 결과](roadmap/results.md)
 
+## 액체 유동 안정성·성능 8~30순위
+
+[조작과 양방향 이송 1~7순위](roadmap/liquid-seven.md)에 이은 [구현 범위와 검증 결과](roadmap/liquid-results-08-30.md)다. 벌집 컵의 연결창이 막히는 문제와 급수를 끈 뒤 계산이 느려지는 문제를 각각 재현했다. 아래의 과거 성능 개선 8~20순위와 번호가 겹치므로 기준 버전을 함께 확인한다.
+
+- [23개 순위와 실험 근거](roadmap/liquid-plan-08-30.md) · [알고리즘](simulation-algorithms.md#액체-유동-안정성성능-830순위) · [개발 상세 설계](simulation-design.md#액체-유동-안정성성능-830순위)
+- [급수 중지 후 재계산](roadmap/liquid-settle.md) · [바닥 유출수 처리](roadmap/liquid-tray.md) · [28종 양방향 15,680건 검증 계획](roadmap/liquid-checks-30.md)
+
 ## 액체 유동 성능 개선 8~20순위
 
 유리컵과 벌집 컵 조합에서 [1~7순위 실측](roadmap/cup-speed-results.md) 이후 바꾼 계산 경로와 결과를 정리했다. 실제 6초간 급수량은 이번 교대 시험에서 중앙값 103.94 mL에서 114.77 mL로 늘었다. 300 mL 목표에는 미달했다.

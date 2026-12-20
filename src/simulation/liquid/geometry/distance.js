@@ -1,19 +1,35 @@
 // 해석식의 기울기가 사라지는 모서리와 긴 횡단은 삼각형 BVH로 재검사한다.
 import {BufferAttribute,BufferGeometry,Vector3,Ray,DoubleSide} from 'three';
 import {MeshBVH} from 'three-mesh-bvh';
-import {model,extract} from './compile.js';
+import {model,extract,validateMesh} from './compile.js';
 
 const trees=new WeakMap();
+// 대조 실험의 고해상도 메시가 모든 용기에 누적되지 않게 최근 두 종류만 보관한다.
+const referenceTrees=new Map();
 function tree(c){
-  const spec=model(c.type);
-  if(!trees.has(spec)){
-    const {position,index}=extract(spec);
+  const spec=model(c.type),step=c.meshStepMm;
+  if(step!=null&&step!==1&&step!==.5)throw RangeError('벽 메시 간격은 1 또는 0.5 mm여야 합니다.');
+  const cache=step?referenceTrees:trees;
+  const key=step?[c.type,spec.revision||1,step].join('/'):spec;
+  if(!cache.has(key)){
+    const mesh=extract(spec,step);
+    if(step)validateMesh(mesh);
+    const {position,index}=mesh;
     const g=new BufferGeometry();
     g.setAttribute('position',new BufferAttribute(position,3));
     g.setIndex(new BufferAttribute(index,1));
-    trees.set(spec,new MeshBVH(g));
+    if(step&&cache.size>=2)cache.delete(cache.keys().next().value);
+    cache.set(key,new MeshBVH(g));
   }
-  return trees.get(spec);
+  return cache.get(key);
+}
+// 격자 생성 시에는 법선과 삼각형 번호를 만들지 않는다. 표면의 부호는 원래 형상을 따른다.
+const query=new Vector3(),nearest={point:new Vector3()};
+export function exposedDistance(c,x,y,z){
+  const surface=tree(c);
+  const f=model(c.type).wall(x*1000,y*1000,z*1000);
+  if(f===0)return 0;
+  return Math.sign(f)*surface.closestPointToPoint(query.set(x,y,z),nearest).distance;
 }
 export function contact(c,x,y,z){
   const p=new Vector3(x,y,z),q=tree(c).closestPointToPoint(p,{});

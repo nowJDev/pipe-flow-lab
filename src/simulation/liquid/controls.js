@@ -35,6 +35,7 @@ export function setup(){
   $('tools').innerHTML=`
     <div class="l-row">
       <button id="l-pour" class="l-key" aria-pressed="false">물 붓기</button>
+      <label title="0이면 중지할 때까지 급수합니다.">정량 <input id="l-dose" type="number" step="0.001" min="0" max="1000" value="0" aria-label="정량 급수량 mL, 0은 연속"> mL · 0은 연속</label>
       <label>급수 <input id="l-rate" type="range" min="5" max="100" step="5" value="50"><output id="l-rate-out">50 mL/s</output></label>
       <label>기울기 Z <input id="l-angle" type="range" min="-180" max="180" value="0"><output id="l-angle-out">0°</output></label>
       <button id="l-transfer">A → B 따르기</button>
@@ -105,7 +106,7 @@ export function setup(){
         <label>초기 A <input id="l-fill" type="number" min="0" max="400" value="0"> mL</label>
         <label>재생 <select id="l-speed"><option value="1">1×</option><option value=".5">0.5×</option><option value=".25">0.25×</option></select></label>
         <label>수면 품질 <select id="l-quality"><option value="auto">자동</option><option value="0">절약</option><option value="1">일반</option><option value="2">고급</option></select></label>
-        <label><input type="checkbox" id="l-review"> A → B 경로 재검사 · CPU PBF 160입자 이하</label>
+        <label><input type="checkbox" id="l-review"> 양방향 경로 재검사 · CPU PBF (대량 이송 시 느림)</label>
         <button id="l-example">기존 100 mL 설정 불러오기</button>
         <button id="l-apply" class="l-key">새 실험 적용</button>
         <button id="l-remeasure">다시 측정</button>

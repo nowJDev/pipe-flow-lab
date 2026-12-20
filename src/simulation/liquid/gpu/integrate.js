@@ -1,4 +1,6 @@
 // 두 거리 격자와 승인 입자를 같은 장치에 유지해 PBF·계측·수면 렌더링에 공유한다.
+import {packHistory,unpackHistory,previousStream} from '../classification.js';
+import {diagnostic} from '../stability.js';
 import {profiler} from './profile.js';
 import {cacheInlet} from './batch.js';
 import {auditMoving,verifySweep} from '../cup-sweep.js';
@@ -16,7 +18,7 @@ import {wallDistance,contains} from '../boundaries.js';
 import {local} from '../vessels.js';
 import {model} from '../geometry/compile.js';
 
-function field(device,c,d,cache){
+export function field(device,c,d,cache){
   const {key,step,low,size,analytic}=fieldSpec(c,d);
   // 원통은 반경·높이·바닥 두께로 직접 평가한다. 공통 바인딩에는 빈 텍스처만 둔다.
   if(analytic){
@@ -53,7 +55,7 @@ function buildField(c,step,low,w,h,z){
   return {data,zones};
 }
 
-const statsBytes=(1104+8*1024)*4;
+const statsBytes=(1104+8*1024+4)*4;
 export async function integrate(s,canvas,onLost,onMesh,study,cache){
   const begin=performance.now();
   const adapter=study?null:await navigator.gpu?.requestAdapter();
@@ -90,7 +92,7 @@ export async function integrate(s,canvas,onLost,onMesh,study,cache){
       if(s.specialBatch)entries.push('parallelWarmDensity');
     }
     if(s.specialBatch)entries.push('warmDensity','warmCorrect');
-    if(timedPBF(s))entries.push('anchorCells','localRows');
+    if(timedPBF(s)&&s.partialRows)entries.push('anchorCells','compactRows','localRows');
     await Promise.all(entries.map(async entryPoint=>{
       pipelines[entryPoint]=await device.createComputePipelineAsync({layout:pipelineLayout,compute:{module,entryPoint}});
     }));
@@ -147,6 +149,8 @@ export async function integrate(s,canvas,onLost,onMesh,study,cache){
       for(let i=start;i<s.n;i++){
         const j=(i-start)*16;
         input.set([s.x[i],s.y[i],s.z[i],s.rho[i],s.u[i],s.v[i],s.w[i],s.inv.origin[i]],j);
+        input[j+8]=s.classes[i]?.value||0;
+        input[j+10]=packHistory(s.classes[i],s.stream[i],previousStream(s,i)!==false);
         input[j+15]=s.inv.place[i];
       }
       q.writeBuffer(points[read],start*pointBytes,input);
@@ -169,6 +173,7 @@ export async function integrate(s,canvas,onLost,onMesh,study,cache){
           const k=i*16;
           s.x[i]=words[k];s.y[i]=words[k+1];s.z[i]=words[k+2];s.rho[i]=words[k+3];
           s.u[i]=words[k+4];s.v[i]=words[k+5];s.w[i]=words[k+6];s.inv.origin[i]=words[k+7];
+          s.classes[i]=unpackHistory(words[k+10]);
           s.inv.place[i]=words[k+15];
           // 복구 첫 단계에서 과거 위치와 현재 위치 사이의 가짜 교차를 만들지 않는다.
           for(let cup=0;cup<s.cups.length;cup++)if(s.cups[cup].shape){
@@ -218,9 +223,10 @@ export async function integrate(s,canvas,onLost,onMesh,study,cache){
       }
       s.time=end;
     }
-    const runBatch=timedPBF(s)?createSubmit({s,device,points,buffer,staging,stats,uniform,groups,pipelines,
-      oldPosition,statsBytes,profile,valid,uniforms,accept,getRead:()=>read}):null;
+    // 단일 스텝과 묶음은 동시에 실행하지 않으므로 같은 보호 버퍼를 재사용한다.
     const safe=timedPBF(s)?buffer(bytes):null;
+    const runBatch=timedPBF(s)?createSubmit({s,midpoint:safe,device,points,buffer,staging,stats,uniform,groups,pipelines,
+      oldPosition,statsBytes,profile,valid,uniforms,accept,getRead:()=>read}):null;
     async function step(dt,start,iterations=s.iterations,row={},before){
       try{return await attempt(dt,start,iterations,row,before);}
       catch(e){
@@ -273,7 +279,13 @@ export async function integrate(s,canvas,onLost,onMesh,study,cache){
           rollback();
           throw Object.assign(Error('거리장 정밀 검사 필요'),{wallRetry:true});
         }
-        if(counts[10]||counts[0]+counts[1]+counts[2]+counts[3]!==s.n)throw RangeError('GPU 수치 검사 실패 · 마지막 승인 표본에서 정지');
+        const sum=counts[0]+counts[1]+counts[2]+counts[3];
+        if(counts[10]||sum!==s.n){
+          if(safe)rollback();
+          const failure={...diagnostic(counts[9296],s.n,sum),n:s.n,sum,flags:counts[10],us:Math.round(dt*1e6),
+            compression:metrics[9],shift:metrics[15],counts:Array.from(counts.slice(0,4))};
+          throw Object.assign(RangeError('GPU 수치 검사 실패 · 마지막 승인 표본에서 정지'),{failure,rolledBack:!!safe});
+        }
         // 단일 스텝의 마지막 보정량은 노즐 배열(16번 이후)과 분리한다.
         function rollback(){
           read=initial;
@@ -308,6 +320,7 @@ export async function integrate(s,canvas,onLost,onMesh,study,cache){
           observeCandidate(s,counts[j+1],counts[j],Array.from(metrics.subarray(j+2,j+5)),Array.from(metrics.subarray(j+5,j+8)),dt);
         }
         s.maxSpeed=metrics[8];s.compression=metrics[9];
+        s.inv.guideCounts=s.action?.guide?{inside:counts[9297],due:counts[9298],miss:counts[9299]}:null;
         s.inv.counts=Array.from(counts.subarray(0,4));
         s.inv.transfer+=counts[11];s.inv.returned+=counts[12];
         for(let k=0;k<4;k++)for(let j=0;j<counts[4+k];j++)s.inv.events.push([s.time,[-1,-2,1,2][k]]);

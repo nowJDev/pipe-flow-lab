@@ -53,7 +53,7 @@ export function aggregate(samples,begin,windowMs,kind,frames=[],observedMs=windo
   const safe=rows.length>0&&simS>0&&!blocked&&observed.every(x=>x.backend===before.backend&&
     (x.totals.leaks===0||resident(x)&&x.totals.leaks===null)&&x.totals.residual===0&&!x.obstacle&&Number.isFinite(x.time+x.created)&&
     (x.compression===undefined||compressionOK(x.compression))&&
-    (!x.supply||Math.abs(x.supply.requestedMl-x.supply.createdMl-x.supply.unsentMl-x.supply.remainderMl)<1e-6));
+    (!x.supply||Math.abs(x.supply.requestedMl-x.supply.createdMl-x.supply.unsentMl-x.supply.remainderMl-(x.supply.heldMl??0))<1e-6));
   const switches=[];
   for(const [i,x] of rows.entries()){
     const prev=i?rows[i-1]:before;
@@ -69,7 +69,7 @@ export function aggregate(samples,begin,windowMs,kind,frames=[],observedMs=windo
   const six=kind==='supply'&&extended.find(x=>x.time-before.time>=6-1e-7);
   const frame=water&&frames.find(f=>f.step>=water.step&&f.completedAtMs>=begin);
   const strict=kind==='supply'&&windowMs===6000&&display?
-    safe&&!last.block&&!last.supply?.unsentMl&&display.basic&&simS>=5.88&&ml>=294&&ml<=306:null;
+    safe&&!last.block&&!last.supply?.unsentMl&&display.basic&&!!reached&&reached.approved-begin<=6000&&simS>=5.88&&ml>=294&&ml<=306:null;
   return {safe,home,display,strict,elapsedMs,simS,pace:simS*1000/elapsedMs,ml,rate:ml*1000/elapsedMs,
     visibleMl:(visible??before).created-before.created,startMl:before.totals.a,returnMs,
     startB:before.totals.b,startAir:before.totals.air,startDrain:netDrain(before.totals),switches,

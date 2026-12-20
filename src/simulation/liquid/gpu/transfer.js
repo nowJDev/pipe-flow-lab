@@ -1,11 +1,12 @@
 // 장치 한도에 맞춰 낙하 후보를 나누고 취소된 묶음의 응답을 폐기한다.
 import code from './transfer.wgsl?raw';
+import {preferHit,portHit} from '../motion.js';
 import {world} from '../vessels.js';
 import {openings} from '../ports.js';
 
-export async function scoreFlights(device,target,origins,velocity,g,signal,batch=Infinity){
+export async function scoreFlights(device,target,origins,velocity,g,signal,batch=Infinity,r=0){
   const faces=openings(target).map(port=>({
-    id:port.id,center:world(target,...port.center.map(x=>x*.001)),
+    port,center:world(target,...port.center.map(x=>x*.001)),
     normal:world(target,...port.normal).map((v,k)=>v-[target.x,target.y,target.z][k]),
   }));
   const max=Math.floor(Math.min(device.limits.maxStorageBufferBindingSize,device.limits.maxBufferSize)/64);
@@ -42,8 +43,10 @@ export async function scoreFlights(device,target,origins,velocity,g,signal,batch
       const values=new Float32Array(read.getMappedRange());
       for(let i=0;i<count;i++){
         const j=start+i,k=Math.floor(j/faces.length),time=values[i*4+2];
-        if(time>0&&(!hits[k]||time<hits[k].time)){
-          hits[k]={port:faces[j%faces.length].id,time,x:values[i*4],z:values[i*4+1],cost:values[i*4+3]};
+        if(time>0){
+          const p=origins[k].map((x,l)=>x+velocity[l]*time-(l===1?.5*g*time*time:0));
+          const hit=portHit(target,faces[j%faces.length].port,p,r,time);
+          if(preferHit(hits[k],hit))hits[k]={port:hit.port,inside:hit.inside,time,x:values[i*4],z:values[i*4+1],cost:values[i*4+3]};
         }
       }
       read.unmap();
@@ -81,7 +84,7 @@ export async function simulatePlans(device,snapshot,plans,signal){
       const t=totals(s);
       const reason=s.action?'시간 초과':s.obstacle?'충돌':t.residual?'수지 불일치':null;
       return {id,backend:'gpu',status:reason?'fail':'candidate',reason,steps:s.step-snapshot.step,
-        usefulMl:t.b,trayMl:t.tray,time:s.time-snapshot.time,elapsedMs:performance.now()-start};
+        usefulMl:t[plan.from?'a':'b']-snapshot.inv.counts[2-plan.from]*s.unit,trayMl:t.tray,time:s.time-snapshot.time,elapsedMs:performance.now()-start};
     }catch(e){
       signal?.throwIfAborted();
       const r=trial(copyState(snapshot),plan);

@@ -26,11 +26,11 @@ try{
       device.pushErrorScope('validation');
       const setup=(a,b)=>experiment({cups:[vessel(a,-.1),vessel(b,.1)],d:.005,capacity:16,fill:0});
       for(const [a,b] of [['glass','glass'],['banana','glass'],['heart','glass'],['boot','glass'],
-        ['wateringCan','glass'],['glass','teapot']]){
-        const s=setup(a,b);
-        const cpu=await evaluatePlans(s);
-        const gpu=await evaluatePlans(s,{device,gpuBatch:3});
-        rows.push({a,b,backend:gpu.backend,reason:gpu.fallback,count:cpu.scores.length,
+        ['wateringCan','glass'],['glass','teapot'],['glass','honeycomb']])for(const from of [0,1]){
+        const s=from?setup(b,a):setup(a,b);
+        const cpu=await evaluatePlans(s,{from});
+        const gpu=await evaluatePlans(s,{from,device,gpuBatch:3});
+        rows.push({a,b,from,backend:gpu.backend,reason:gpu.fallback,count:cpu.scores.length,
           agrees:agreeFlights(cpu.scores,gpu.scores)&&JSON.stringify(cpu.plans)===JSON.stringify(gpu.plans)});
       }
       const s=setup('glass','glass');
@@ -57,7 +57,7 @@ try{
     }finally{device.destroy();}
   });
   console.log(JSON.stringify({chrome:browser.version(),...results}));
-  assert.equal(results.rows.length,6);
+  assert.equal(results.rows.length,14);
   for(const row of results.rows)assert.ok(row.agrees&&row.backend==='gpu'&&row.count>0,JSON.stringify(row));
   for(const key of ['manual','replaced','aborted'])assert.equal(results[key],'cancelled');
   assert.equal(results.time,0);assert.equal(results.angle,.3);

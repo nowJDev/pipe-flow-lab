@@ -3,12 +3,13 @@ import {preferGpu} from '../backend.js';
 import {kernelOptions} from '../cup-support.js';
 import {probe,probeDecision,batchHistory} from './probe.js';
 import {integrate} from './integrate.js';
-import {journal,retain,restore,confirmReplay,frameQueue,approval,retryMotion} from './resume.js';
+import {journal,retain,restore,confirmReplay,frameQueue,approval,retryMotion,bridgeMotion} from './resume.js';
 import {experiment,control,prepare,cpuStep,cpuAdvance,snapshot} from '../engine.js';
 import {advance,motionWindow} from '../motion.js';
 import {add,timedPBF} from '../particles.js';
 import {measure} from '../inventory.js';
 import {resolveMode} from '../backend.js';
+import {settleLimit,stepAdvisor,retryPrefix} from '../stability.js';
 import {stageBudget,stepLimit} from '../cup-pace.js';
 
 import {updateClasses} from '../classification.js';
@@ -65,7 +66,19 @@ function draw(){
   });
 }
 const history=batchHistory();
-let lastFailure=null,recent=null;
+const advisor=stepAdvisor();
+let lastFailure=null,firstFailure=null,recent=null;
+function diagnose(e,detail={}){
+  if(!e.failure)return;
+  const {slot}=e.failure;
+  lastFailure={...batchKey(),...e.failure,...detail,time:s.time,
+    particleId:slot!=null&&slot<s.n?s.id[slot]:null};
+  firstFailure??=lastFailure;
+}
+function proposal(us,probing){
+  advisor.begin([epoch,s.lastSeq,phaseOf(s),s.n>>10].join('/'));
+  return s.predictSteps&&!probing?advisor.plan(us):{us,extend:false};
+}
 let singleApproval,s,gpu,jobId,log,frame,timer,paused=true,initialized=false,failed=false,busy=true,lose=false;
 let speed=1,lastSample=0,lastTime=0,ms=0,dt=0;
 const commands=[],pool=[];
@@ -86,6 +99,8 @@ function publish(){
   pendingSample=!gpu&&!buffer;
   if(pendingSample)return;
   const sample=snapshot(gpu?{...s,n:0}:s,buffer);
+  sample.firstFailure=firstFailure;
+  sample.bridgeSteps=s.bridgeSteps??0;
   if(gpu)sample.attempts=gpu.profile.attempts();
   if(setup){
     setup.firstSampleMs??=now-setup.start;
@@ -99,7 +114,7 @@ function publish(){
 }
 function fail(e){
   failed=true;
-  send('error',{reason:e.message,step:s?.step,failure:lastFailure});
+  send('error',{reason:e.message,step:s?.step,failure:lastFailure,firstFailure});
 }
 // 승인 대기 시간이 쌓인 경우에만 타이머 지연 없이 다음 작업으로 양보한다.
 const resume=new MessageChannel();
@@ -189,6 +204,8 @@ async function checkpoint(){
 async function submit(budgetUs,probing=false){
   const start=performance.now();
   let limit=s.specialBatch?stepLimit(s):4166,retries=0,rebuild=false,extend=false,refine=false;
+  const hint=proposal(probing?limit:settleLimit(s,limit,stationary()),probing);
+  limit=hint.us;extend=hint.extend;
   const current=batchKey;
   const adaptive=!probing&&sizer;
   // 짧은 실제 시간 예산에서 빈 하위 스텝을 제출하지 않도록 작업 수만 제한한다.
@@ -221,6 +238,8 @@ async function submit(budgetUs,probing=false){
       }
       // 예산으로 잘린 묶음과 복구 비용은 정상 스텝 비용에 섞지 않는다.
       if(adaptive&&result.cost.count===count&&!retries&&!extend&&!rebuild)sizer.add(result.cost);
+      advisor.accept(result.journal);
+      if(result.salvage)diagnose({failure:result.salvage},{recovered:result.journal.length});
       lastFailure=null;
       recent=history.add(s.n,performance.now()-start,result.dt);
       physicalDt=result.journal.at(-1).dt;
@@ -230,42 +249,51 @@ async function submit(budgetUs,probing=false){
       if(e.reserve)continue;
       if(adaptive&&e.failure)tuner.record({failed:true});
       if(e.failure){
-        lastFailure={...current(),...e.failure,limit,retries,extend,rebuild,time:s.time};
+        diagnose(e,{limit,retries,extend,rebuild});
+        advisor.reject(e.failure.flags);
         if(s.profile||s.validation){
           const slot=log.slots.at(-1);
           send('reject',{failure:lastFailure,replay:s.profile&&slot?
             {state:slot.data,entries:log.entries.slice(slot.offset)}:null});
         }
       }
+      const prefix=retryPrefix(e,count);
+      if(prefix){count=prefix;continue;}
       if(e.rebuild&&!rebuild){rebuild=true;continue;}
       if(e.extend){
         const next={4:6,6:8,8:12,12:16}[extend||4];
         if(!next)throw RangeError('GPU 보정 횟수 한도');
         // 정상 접두부가 긴 경우 새 반복을 실패 스텝에만 적용한다.
-        if(e.prefix>0&&e.prefix<count){count=e.prefix;continue;}
         extend=next;count=1;continue;
       }
       if(e.overflow&&s.useList!==false){s.useList=false;continue;}
       if(e.retryUs){
         // 실패한 묶음은 이미 롤백됐다. 앞쪽 정상 구간을 재계산해 승인해야
         // 뒤쪽 한 스텝의 짧은 재시도 간격이 모든 선행 스텝에 전파되지 않는다.
-        if(e.prefix>0&&e.prefix<count){count=e.prefix;continue;}
         // 시간 간격을 두 번 줄여도 잔차가 큰 경우 같은 간격에서 한 번만
         // 전체 이웃을 재구축하며 재계산한다. 승인 조건과 반복 상한은 유지한다.
         if(retries===2&&!refine){
           refine=true;rebuild=true;extend=16;count=1;continue;
         }
-        limit=retryLimit(e.retryUs,++retries);
+        try{limit=retryLimit(e.retryUs,++retries);}
+        catch(exhausted){
+          // 반려된 묶음은 원본 버퍼로 복원된 상태다. CPU에 넘길 때 승인 구간만 복제한다.
+          if(probing||!log||!timedPBF(s))throw exhausted;
+          await checkpoint();
+          throw Object.assign(exhausted,{recoverable:true});
+        }
       }else if(count>1&&e.message.includes('기록 한도'))count>>=1;
       else throw e;
     }
   }
 }
 // 이동 벽은 개별 시간 간격과 자세를 유지하고 읽기만 합친다. 하나라도 거절되면 단일 스텝으로 재검사한다.
-async function moveBatch(budget,probing=false,retry=0,limit=4166){
+async function moveBatch(budget,probing=false,retry=0,limit=4166,prefix=16){
   if(!gpu?.runBatch||s.singleMotion||s.useList===false)return 0;
   const start=performance.now();
-  const count=chooseWindow(budget,probing,retry?1:16);
+  const hint=proposal(limit,probing);
+  if(!retry)limit=hint.us;
+  const count=chooseWindow(budget,probing,retry?1:prefix);
   if(!count)return 0;
   const motion=motionWindow(s,budget,limit,count);
   if(!motion)return 0;
@@ -274,8 +302,10 @@ async function moveBatch(budget,probing=false,retry=0,limit=4166){
   const current=batchKey;
   try{
     const result=await gpu.runBatch({...current(),size,requested,cap,budgetUs:size*motion.us,motion,probing,
-      rebuild:retry>0,extend:retry?16:0},current,motion.us);
+      rebuild:retry>0,extend:retry?16:hint.extend},current,motion.us);
     if(probing)return result;
+    advisor.accept(result.journal);
+    if(result.salvage)diagnose({failure:result.salvage},{recovered:result.journal.length});
     log.entries.push(...result.journal);previousBatch=true;physicalDt=motion.us/1e6;
     const elapsedMs=performance.now()-start;
     recent=history.add(s.n,elapsedMs,result.dt);
@@ -285,7 +315,13 @@ async function moveBatch(budget,probing=false,retry=0,limit=4166){
     }
     return result.dt;
   }catch(e){
-    if(e.reserve)return moveBatch(budget,probing,retry,limit);
+    if(e.reserve)return moveBatch(budget,probing,retry,limit,prefix);
+    if(!probing){
+      diagnose(e,{limit,retry,moving:true});
+      advisor.reject(e.failure?.flags);
+      const keep=retryPrefix(e,size);
+      if(keep&&s.predictSteps)return moveBatch(budget,false,retry,motion.us,keep);
+    }
     if(!probing)tuner.record({failed:true});
     // 거리장이 모호한 경우에도 묶음을 되돌린 뒤 단일 스텝에서 간격을 다시 정한다.
     if(e.failure?.flags===2)return 0;
@@ -326,7 +362,8 @@ async function tick(){
           if(gpu&&timedPBF(s))singleApproval=approval(s);
           dt=prepare(s,1,timedPBF(s)?budget/1e6:pending,true);
           if(gpu){
-            const born=recordBirths(n);
+            const born=recordBirths(n),originalDt=dt;
+            let assisted=false;
             const key={jobId,epoch,batchId:++batchId,baseStep:s.step,throughSeq:s.lastSeq,configRevision:s.lastSeq,
               layoutRevision:s.layoutRevision??0};
             const t=performance.now();
@@ -335,13 +372,33 @@ async function tick(){
               for(let attempt=0;;attempt++){
                 try{await gpu.step(dt,n,undefined,row,before);break;}
                 catch(e){
+                  diagnose(e,{single:true,attempt});
                   const budget=retryMotion(s,singleApproval,e,dt,attempt);
                   if(budget==null||lose)throw e;
-                  if(!budget){
-                    // 장치가 살아 있다면 CPU에서 지난 0.5초를 재해석하지 않고 승인 좌표를 가져온다.
+                  if(!budget||e.rolledBack&&e.failure?.mask===1&&attempt>0){
                     await gpu.readState();
                     retain(log,s);
-                    throw e;
+                    if(s.validation)throw e;
+                    // 벽 보정 거리가 남아 있을 때 간격을 계속 줄이면 위치 차분 속도가 증폭될 수 있다.
+                    let result;
+                    try{
+                      result=bridgeMotion(s,originalDt,(copy,limit)=>{
+                        const accepted=cpuAdvance(copy,limit);
+                        measure(copy);updateClasses(copy,accepted);
+                        return accepted;
+                      });
+                    }catch(reason){
+                      throw Object.assign(Error(e.message+' · '+reason.message),{recoverable:true});
+                    }
+                    dt=result.dt;
+                    Object.assign(s,result.state);
+                    s.bridgeSteps=(s.bridgeSteps??0)+1;
+                    delete s.separated;
+                    assisted=true;
+                    singleApproval=null;
+                    retain(log,s);
+                    gpu.upload(0,true);
+                    break;
                   }
                   dt=prepare(s,1,budget,true);
                   if(!dt)throw RangeError('이동 재시도 간격 부족');
@@ -352,8 +409,8 @@ async function tick(){
             }catch(e){row.rejected=e.message;throw e;}
             finally{gpu.profile.recordAttempt(key,{...row,elapsed:performance.now()-t});}
             singleApproval=null;
-            const {pour,created,cursor,unsent,block,remainder,requestedMl}=s;
-            log.entries.push({dt,born,inlet:{pour,created,cursor,unsent,block,remainder,requestedMl}});
+            const {pour,created,cursor,unsent,block,remainder,requestedMl,dose}=s;
+            if(!assisted)log.entries.push({dt,born,inlet:{pour,created,cursor,unsent,block,remainder,requestedMl,dose}});
           }else{
             cpuStep(s,dt);measure(s);updateClasses(s,dt);
           }
@@ -378,7 +435,7 @@ async function tick(){
       publish();
     }
   }catch(e){
-    if(gpu&&!(e instanceof RangeError)){
+    if(gpu&&(e.recoverable||!(e instanceof RangeError))){
       try{recover(e);publish();}catch(reason){fail(reason);}
     }else fail(e);
   }finally{

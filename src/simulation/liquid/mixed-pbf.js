@@ -123,7 +123,8 @@ export function* mixedPasses(s,dt,probe){
   for(let pass=0;pass<=16;pass++){
     groups=interactions(...levels);
     const gpu=probe&&(levels[0].n||levels[1].n);
-    const peak=gpu?yield probe.pressure(levels,groups,dt,s.smooth??.18):density(levels,groups);
+    const summary=gpu?yield probe.pressure(levels,groups,dt,s.smooth??.18):null;
+    const peak=gpu?summary.peak:density(levels,groups);
     if(gpu)s.mixedStats.gpuPressure++;
     if(!Number.isFinite(peak))throw Error('혼합 PBF 비유한 밀도');
     const decision=correctionDecision(pass,peak,shift,!!(s.pour||s.action),previous);
@@ -138,8 +139,8 @@ export function* mixedPasses(s,dt,probe){
     if(pass>=4)previous=Math.max(peak/.02,shift/.05);
     if(!gpu)exchange(levels,groups);
     // 양쪽에 동일한 제한을 적용해 입자 크기가 달라도 내부 충격량 합이 0이 되게 한다.
-    let max2=0;
-    for(const a of levels)for(let i=0;i<a.n;i++){
+    let max2=gpu?summary.maxShift2:0;
+    if(!gpu)for(const a of levels)for(let i=0;i<a.n;i++){
       max2=Math.max(max2,(a.dx[i]**2+a.dy[i]**2+a.dz[i]**2)*(fine/a.d)**2);
     }
     const factor=fine*Math.min(.72,.23/Math.sqrt(max2+1e-12));

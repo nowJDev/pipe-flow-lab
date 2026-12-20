@@ -4,6 +4,7 @@ import {appendFileSync,existsSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
 import {preview} from 'vite';
+import {attemptWindow} from '../src/simulation/liquid/gpu/profile.js';
 import {aggregate,compare,gradeMotion,pairs,qualify,readRecords,scenario,summarize} from './cup-speed.mjs';
 
 const {values:v}=parseArgs({options:{
@@ -14,7 +15,7 @@ const {values:v}=parseArgs({options:{
 const versions=Object.entries({base:v.base,candidate:v.candidate}).filter(([,value])=>value);
 const runs=Number(v.runs),limit=Number(v['limit-ms']),filter=new RegExp(v.pairs),subset=pairs.filter(pair=>filter.test(pair));
 if(v.supply6&&v.sequence||!versions.length||!subset.length||!Number.isInteger(runs)||runs<1||!Number.isFinite(limit)||limit<=0||
-  v.follow&&(!v.supply6&&!v.sequence||limit<6000)||!['auto','serial','local','parallel'].includes(v.kernel)||
+  v.follow&&(!v.supply6&&!v.sequence||limit<6000)||!['auto','serial','local','parallel','adaptive'].includes(v.kernel)||
   !['auto','cpu','resident'].includes(v.device)||v.out&&!v.out.endsWith('.jsonl'))throw Error(
   '예시 명령은 node scripts/check-cup-speed.mjs --base=../base --candidate=dist --out=../speed.jsonl 입니다.');
 const {chromium}=createRequire(import.meta.url)('playwright-core');
@@ -35,7 +36,8 @@ function observe(kernel){
   window.Worker=class extends window.Worker{
     postMessage(m,...rest){
       if(kernel!=='auto'&&m?.type==='init'&&m.spec?.model==='pbf')
-        m={...m,spec:{...m.spec,parallelPBF:kernel==='parallel',partialRows:kernel==='local'}};
+        m={...m,spec:{...m.spec,parallelPBF:['parallel','adaptive'].includes(kernel),partialRows:kernel==='local',
+          adaptiveRows:kernel==='adaptive'}};
       return super.postMessage(m,...rest);
     }
     constructor(...args){
@@ -57,7 +59,7 @@ function observe(kernel){
           jobId:s.jobId,backend:s.backend,resident:s.resident,compression:s.step?s.compression??null:0,
           mode:s.mode,reason:s.reason,mm:s.d*1000,capacity:s.capacity,
           block:s.block,pour:s.pour,obstacle:s.obstacle,types:s.cups.map(c=>c.type).join('/'),
-          specialBatch:s.specialBatch,attempts:s.attempts,setup:s.setup,probe,
+          epoch:s.epoch,maxSpeed:s.maxSpeed,specialBatch:s.specialBatch,attempts:s.attempts,setup:s.setup,probe,
           seq:s.lastSeq,step:s.step,pose:['x','y','z','rx','ry','a'].map(k=>s.cups[0][k]??0),stats:s.mixedStats??s.resolution??null};
         window.last=x;
         rows.push(x);
@@ -134,7 +136,9 @@ async function supply(page,ms=3000){
     if(window.fault)throw Error(fault);
     return {samples:rows,frames:paint};
   });
-  return aggregate(samples,begin,ms,'supply',frames,observedMs);
+  const result=aggregate(samples,begin,ms,'supply',frames,observedMs);
+  result.approvalWindow=attemptWindow(samples[0],samples.at(-1));
+  return result;
 }
 async function transfer(page,timeout){
   const {samples,begin,ended}=await page.evaluate(async timeout=>{
@@ -155,6 +159,7 @@ async function transfer(page,timeout){
     return {samples:rows,begin,ended};
   },timeout);
   const m=aggregate(samples,begin,Math.min(timeout,ended-begin),'transfer');
+  m.approvalWindow=attemptWindow(samples[0],samples.at(-1));
   m.stopAtMs=ended-begin;
   if(timeout>6000&&m.elapsedMs>6000){
     const partial=aggregate(samples,begin,6000,'transfer');

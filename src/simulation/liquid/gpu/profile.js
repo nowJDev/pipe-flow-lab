@@ -7,6 +7,35 @@ export function phaseOf(s){
   if(a.home===null&&a.hold!=null)return 'return';
   return Math.abs(a.points[0]?.a||0)>.1?'tilt':'move';
 }
+// 같은 작업·장치 세대의 승인 스냅숏끼리만 비교한다. 전체 누계에는 직전 동작의 반려도 들어 있다.
+export function attemptWindow(a,b){
+  if(!a?.attempts||!b?.attempts||a.jobId!==b.jobId||a.epoch!==b.epoch)return null;
+  const ms=(b.approvedAtMs??b.approved)-(a.approvedAtMs??a.approved);
+  const seconds=b.time-a.time;
+  if(!(ms>0&&seconds>=0&&Number.isFinite(ms+seconds)))return null;
+  const bins={};
+  let count=0,rejected=0;
+  if(Object.keys(a.attempts).some(k=>!b.attempts[k]))return null;
+  for(const [key,now] of Object.entries(b.attempts)){
+    const old=a.attempts[key]??{},diff={reasons:{}};
+    for(const [field,value] of Object.entries(now)){
+      if(typeof value!=='number')continue;
+      const delta=value-(old[field]??0);
+      if(!Number.isFinite(delta)||delta<0)return null;
+      diff[field]=delta;
+    }
+    for(const [reason,n] of Object.entries(now.reasons)){
+      const change=n-(old.reasons?.[reason]??0);
+      if(change<0)return null;
+      if(change)diff.reasons[reason]=change;
+    }
+    if(!diff.count)continue;
+    if(diff.rejected>diff.count)return null;
+    bins[key]=diff;
+    count+=diff.count;rejected+=diff.rejected;
+  }
+  return {bins,count,rejected,rejectRate:count?rejected/count:null,ms,seconds,ratio:seconds*1000/ms};
+}
 export function summarizeProfile(samples){
   const bins=new Map();
   for(const sample of samples){
@@ -29,19 +58,34 @@ export function profiler(enabled,device){
   const batches=new Map();
   // 일반 실행에서 별도 패스를 만들지 않고 1,024개 구간별 상수 크기 계수만 남긴다.
   const counters=new Map();
-  let lastKey;
+  let lastKey,settle='settle';
   function recordAttempt(key,row){
     if(key.probing||lastKey&&(key.epoch<lastKey.epoch||key.epoch===lastKey.epoch&&key.batchId<=lastKey.batchId))return;
-    const bucket=row.phase+'/'+(Math.floor(row.n/1024)*1024);
+    if(row.phase==='supply')settle='settleSupply';
+    else if(['move','tilt','return'].includes(row.phase))settle='settleReturn';
+    const bucket=(row.phase==='settle'?settle:row.phase)+'/'+(Math.floor(row.n/1024)*1024);
     if(!counters.has(bucket))counters.set(bucket,{count:0,rejected:0,reasons:{}});
     const stat=counters.get(bucket);
     stat.count++;
+    if(row.salvaged){
+      stat.recoveredBatches=(stat.recoveredBatches??0)+1;
+      stat.recoveredSteps=(stat.recoveredSteps??0)+row.salvaged;
+    }
     const {epoch,jobId,batchId,baseStep,throughSeq,layoutRevision,configRevision}=key;
     stat.last=lastKey={epoch,jobId,batchId,baseStep,throughSeq,layoutRevision,configRevision};
     if(row.rejected){
       stat.rejected++;
+      if(Number.isFinite(row.elapsed))stat.retryMs=(stat.retryMs??0)+row.elapsed;
       const reason=row.rejected;
       stat.reasons[reason]=(stat.reasons[reason]??0)+1;
+    }
+    if(!row.rejected&&row.steps){
+      for(const {us,w} of row.steps){
+        const bin='dtUs'+Math.floor(Math.log2(Math.max(us,1)));
+        stat[bin]=(stat[bin]??0)+1;
+        if(row.sparse)stat.localRows=(stat.localRows??0)+w[100];
+        else stat.rebuilds=(stat.rebuilds??0)+w[39];
+      }
     }
     for(const field of ['requested','cap','submitted','accepted','us','bytes','events','encode','wait','inspect','restore','elapsed']){
       const value=row.rejected&&(field==='accepted'||field==='us')?0:row[field];
@@ -157,6 +201,6 @@ export function profiler(enabled,device){
     for(const [k,metrics] of groups)if(k!=='all')byPopulation[k]=stats(metrics);
     return {batches:Object.fromEntries(batches),timestamp:!!supported,dropped,...stats(groups.get('all')),byPopulation};
   }
-  return {add,trace,recordBatch,recordAttempt,attempts:()=>Object.fromEntries(counters),
-    reset(){groups.clear();batches.clear();counters.clear();lastKey=null;epoch=lastId=-1;generation++;dropped=0;},report};
+  return {add,trace,recordBatch,recordAttempt,attempts:()=>structuredClone(Object.fromEntries(counters)),
+    reset(){groups.clear();batches.clear();counters.clear();lastKey=null;settle='settle';epoch=lastId=-1;generation++;dropped=0;},report};
 }

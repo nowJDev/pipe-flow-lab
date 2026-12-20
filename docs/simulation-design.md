@@ -2,6 +2,19 @@
 
 [문서 안내](README.md) · [알고리즘 검토](simulation-algorithms.md) · [후속 1~12순위](roadmap/README.md) · [실행과 조작](usage.md)
 
+## 액체 유동 안정성·성능 8~30순위
+
+[계산 원칙](simulation-algorithms.md#액체-유동-안정성성능-830순위) · [순위별 계획](roadmap/liquid-plan-08-30.md) · [시험 설계](roadmap/liquid-checks-30.md)
+
+**[8~30순위 구현과 검증 기록](roadmap/liquid-results-08-30.md)의 비교 기준은 `9384884`다.** 1~7순위 [조작과 양방향 이송 결과](roadmap/liquid-seven.md)를 기준으로 다음 개발을 설계한다. 아래의 별도 8~20순위 절은 과거 성능 개선 작업을 설명한다.
+
+1. [8~13순위](roadmap/liquid-reliability-08-13.md)에서 형상 정의, 거리장, 구역과 통로를 같은 버전으로 연결한다. 실패 원인을 기록하고 승인된 물리 상태에서 재시작한다. [급수 중지 후 시간 간격](roadmap/liquid-settle.md)을 이 단계에서 먼저 대조한다.
+2. [14~20순위](roadmap/liquid-compute-14-20.md)에서 장치별 계산 시간과 재시도를 분리한 뒤 입자 분할, 이웃 갱신, 다중 시간 간격을 차례로 적용한다. [바닥 유출수 전환](roadmap/liquid-tray.md)은 독립 실험으로 두고 수지와 복구를 검증한 조합에서만 결합한다.
+3. [21~29순위](roadmap/liquid-pour-21-29.md)에서 승인된 표본으로 이동과 복귀를 결정한다. 입력 중단, 탭 전환, 급수 직후 따르기와 장치 손실을 재현한다. 물리 상태와 물 표면 표시에는 별도 품질 설정을 사용한다.
+4. [30순위](roadmap/liquid-checks-30.md)에서 10개 수량의 양방향 전수 검사와 실제 Chrome 시험을 구분한다. 모의 수량·속도·정확도·오류 복구 중 미달한 조건은 결과에 그대로 남긴다.
+
+**상태 경계.** UI는 요청을 보내고 Worker가 승인한 계산만 재고와 화면에 반영한다. 단계별 실패는 해당 후보만 원복한다. 급수 종료는 물리 계산을 계속하는 상태이며, 일시정지·오류 정지·초기화와 다르다. 용기 변경 시 기존 작업의 지연 응답은 버린다. 새 기능을 꺼도 균일 간격 PBF, CPU 선택, 기존 탭과 카메라 조작이 가능해야 한다.
+
 ## 액체 유동 성능 개선 8~20순위
 
 [계산 원칙](simulation-algorithms.md#액체-유동-성능-개선-820순위) · [8~12순위 GPU 실행](roadmap/cup-gpu-8-12.md) · [13~17순위 급수와 이송](roadmap/cup-physics-13-17.md) · [18~20순위 지원과 검증](roadmap/cup-validation-18-20.md)

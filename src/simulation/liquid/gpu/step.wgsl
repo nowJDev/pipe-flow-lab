@@ -81,7 +81,8 @@ fn emitInlet(){
           if(dot(dp,dp)<.72*d*d){free=false;break;}
         }
         if(!free){continue;}
-        dst[n]=Point(vec4f(p,1.),vec4f(0.,-speed,0.,0.),vec4f(0.),vec4f(0.,0.,0.,f32(place)));
+        dst[n]=Point(vec4f(p,1.),vec4f(0.,-speed,0.,0.),vec4f(0.,0.,f32(524288u+word(107u)*1048576u),0.),vec4f(0.,0.,0.,f32(place)));
+        put(107u,1u);
         let at=40u+4u*born;
         put(at,bitcast<u32>(p.x));put(at+1u,bitcast<u32>(p.y));put(at+2u,bitcast<u32>(p.z));put(at+3u,place);
         born++;n++;rem-=unit;ok=true;
@@ -107,6 +108,7 @@ fn startStep(){
     }
     put(31u,word(8u));
   }
+  if(word(104u)>0u&&word(102u)==0u&&word(103u)==0u){put(19u,0u);}
   let v=max(number(31u),select(0.,number(24u),word(19u)>0u));
   let dx=.25*cfg.fluid.y;
   let bound=min(dx/max(v,1e-8),sqrt(dx/max(abs(cfg.tap.z),1e-8)));
@@ -120,7 +122,8 @@ fn startStep(){
   let left=word(17u);
   // 마지막에 수 µs만 남으면 위치 차분 속도가 불안정해진다. 남은 두 스텝에 나눈다.
   let us=select(min(cap,left),left/2u,left>cap&&left<2u*cap);
-  put(75u,word(13u));
+  put(123u,0u);put(124u,0u);put(125u,0u);
+  put(109u,0u);put(101u,0u);put(75u,word(13u));
   for(var j=0u;j<16u;j++){put(j,0u);}
   put(18u,us);put(17u,word(17u)-us);
   put(30u,word(30u)+1u);
@@ -130,7 +133,15 @@ fn startStep(){
   // 단일 구축 연결 목록은 별도 markList 디스패치를 거치지 않는다.
   put(39u,0u);
   put(83u,word(21u));put(84u,word(16u));put(85u,word(19u));
-  let inc=word(19u)*us*1000u;
+  var inc=word(19u)*us*1000u;
+  let low=word(102u);
+  let high=word(103u);
+  put(105u,low);put(106u,high);
+  if(word(104u)>0u){
+    if(high==0u){inc=min(inc,low);}
+    put(103u,high-select(0u,1u,low<inc));
+    put(102u,low-inc);
+  }
   put(27u,inc);put(26u,0u);put(28u,0u);
   if(inc>0u){
     let due=(word(21u)+inc)/word(20u);
@@ -216,8 +227,28 @@ fn certify(){
   if(word(18u)==0u||word(87u)!=0u){return;}
   let used=word(18u);
   let n=word(16u);
+  // finish의 모든 레인이 끝나고 다음 단계가 덮어쓰기 전 최소 슬롯 한 개를 읽는다.
+  if(word(108u)!=0u&&word(101u)!=0u){
+    let i=0xffffffu-(word(101u)>>4u);
+    if(i<n&&i<arrayLength(&src)){
+      let a=src[i];
+      put(109u,1u);
+      for(var axis=0u;axis<3u;axis++){
+        put(110u+axis,bitcast<u32>(a.p[axis]));
+        put(113u+axis,bitcast<u32>(a.v[axis]));
+        put(117u+axis,bitcast<u32>(dst[i].normal[axis]));
+      }
+      put(116u,bitcast<u32>(a.p.w));put(120u,u32(a.wall.w));
+      if((word(101u)&2u)==0u){
+        put(121u,bitcast<u32>(field(0u,a.p.xyz).x));
+        put(122u,bitcast<u32>(field(1u,a.p.xyz).x));
+      }
+    }
+  }
+  let request=word(85u)*used*1000u;
+  let expected=select(request,min(request,word(105u)),word(104u)>0u&&word(106u)==0u);
   let ok=word(0u)+word(1u)+word(2u)+word(3u)==n&&n==word(84u)+word(26u)
-    &&word(27u)==word(85u)*used*1000u&&word(21u)<word(20u)
+    &&word(27u)==expected&&word(21u)<word(20u)
     &&word(83u)+word(27u)==word(26u)*word(20u)+word(28u)+word(21u);
   if(word(10u)==0u&&!ok){put(10u,1u);}
   if(word(10u)!=0u||word(14u)>1024u){put(87u,word(30u));return;}

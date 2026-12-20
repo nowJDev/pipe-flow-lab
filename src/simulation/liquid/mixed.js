@@ -9,6 +9,7 @@ import {local} from './vessels.js';
 import {mixedPasses} from './mixed-pbf.js';
 
 const unit=.015625;
+const heldMl=s=>(s.carries?.[0]??0)+(s.carries?.[1]??0);
 const attributes=[...fields,'phase','stream','id','child','parent','away'];
 const XYZ=['x','y','z'],UVW=['u','v','w'];
 
@@ -42,7 +43,8 @@ export function mixedExperiment(spec){
 function updateCount(s){
   const {coarse,fine}=s;
   s.n=coarse.n+fine.n;
-  Object.assign(s.mixedStats,{coarse:coarse.n,fine:fine.n,peak:Math.max(s.n,s.mixedStats.peak)});
+  Object.assign(s.mixedStats,{coarse:coarse.n,fine:fine.n,reservedUnits:coarse.n*8+fine.n,
+    peak:Math.max(s.n,s.mixedStats.peak)});
   s.inv.counts=coarse.inv.counts.map((n,k)=>8*n+fine.inv.counts[k]);
 }
 function remove(a,i){
@@ -98,7 +100,7 @@ function stable(a,i){
     return t?.pending?.size||t?.exitPending||t?.zone;
   });
 }
-export function splitFamily(s,i){
+export function splitFamily(s,i,save){
   const {coarse:a,fine:b}=s;
   if(i<0||i>=a.n||s.n+7>s.capacity||b.n+8>b.capacity||!stable(a,i)||s.serial>0xffffffff-8)return false;
   const points=[],velocity=UVW.map(k=>a[k][i]),skip=new Set([a.id[i]]);
@@ -107,6 +109,7 @@ export function splitFamily(s,i){
     if(!valid(s,point,b.d/2,a.inv.place[i],skip))return false;
     points.push(point);
   }
+  save?.();
   // 대칭 위치와 동일 속도로 질량 중심과 처음 운동량을 보존한다.
   for(let j=0;j<8;j++)transfer(s,a,i,b,points[j],velocity,j+1);
   if(s.auditGpu){
@@ -126,7 +129,7 @@ export function splitFamily(s,i){
   updateCount(s);
   return true;
 }
-export function mergeFamily(s,id){
+export function mergeFamily(s,id,save){
   const {fine:a,coarse:b}=s,group=[];
   if(!id||b.n>=b.capacity)return false;
   for(let j=0;j<a.n;j++)if(a.parent[j]===id)group.push(j);
@@ -150,6 +153,7 @@ export function mergeFamily(s,id){
     for(let k=0;k<3;k++)L[k]+=(x[(k+1)%3]*v[(k+2)%3]-x[(k+2)%3]*v[(k+1)%3])/8;
   }
   if(Math.hypot(...L)>1e-5*a.d||!valid(s,point,b.d/2,a.inv.place[i],new Set(group.map(j=>a.id[j]))))return false;
+  save?.();
   if(s.auditGpu){
     const children=group.map(j=>({id:a.id[j],index:a.child[j],point:XYZ.map(k=>a[k][j]),velocity:UVW.map(k=>a[k][j])}));
     (s.pendingMerges??=[]).push({id,point,velocity,children,slot:b.n,revision:s.mixedStats.revision+1});
@@ -171,34 +175,46 @@ function clearance(c,g,X,Y,Z){
   }
   return dist;
 }
-function adapt(s,dt,wall){
+function adapt(s,dt,wall,save){
   const c=s.cups.find(c=>c.shape),g=s.action?.guide;
   const {coarse:a,fine:b}=s;
-  const travel=(s.maxSpeed+wall)*dt+s.g*dt*dt/2;
-  const families=new Map();
+  const jet=s.pour?s.rate*1e-6/(Math.PI*.008**2):0;
+  const travel=(Math.max(s.maxSpeed,jet)+wall)*dt+Math.abs(s.g)*dt*dt/2;
+  // 보류 중인 가이드도 함께 고려한다. 새로 생길 물은 노즐 원판과 낙하 경로까지 본다.
+  const gapAt=(x,y,z)=>{
+    const gap=clearance(c,g,x,y,z);
+    const pending=s.action?.pendingGuide;
+    return pending?Math.min(gap,clearance(c,pending,x,y,z)):gap;
+  };
+  const fineInlet=s.pour&&(s.uniformFine||[s.height-.006,c.y+c.H,c.y].some(y=>
+    y<=s.height&&gapAt(s.nozzle,y,s.nozzleZ??0)<=.045+.008+travel));
+  const families=new Map(),away=new Map();
   for(let i=0;i<b.n;i++)if(b.parent[i]){
-    if(clearance(c,g,b.x[i],b.y[i],b.z[i])>.055+travel)b.away[i]=Math.min(b.away[i]+1,8);
-    else b.away[i]=0;
-    if(b.away[i]===8)families.set(b.parent[i],(families.get(b.parent[i])??0)+1);
+    const count=gapAt(b.x[i],b.y[i],b.z[i])>.055+travel?Math.min(b.away[i]+1,8):0;
+    away.set(b.id[i],count);
+    if(count===8)families.set(b.parent[i],(families.get(b.parent[i])??0)+1);
   }
-  for(const [id,ready] of [...families].sort((x,y)=>x[0]-y[0]))if(ready===8)mergeFamily(s,id);
+  for(const [id,ready] of [...families].sort((x,y)=>x[0]-y[0]))if(ready===8)mergeFamily(s,id,save);
   const marked=[];
   a.marked??=new Uint8Array(a.capacity);a.marked.fill(0,0,a.n);
   for(let i=0;i<a.n;i++){
-    const gap=clearance(c,g,a.x[i],a.y[i],a.z[i]);
+    const gap=gapAt(a.x[i],a.y[i],a.z[i]);
     if(gap<=.045+travel)marked.push({id:a.id[i],gap});
   }
   const slots=new Map();
   if(marked.length)for(let i=0;i<a.n;i++)slots.set(a.id[i],i);
   for(const {id,gap} of marked.sort((x,y)=>x.id-y.id)){
     const i=slots.get(id);
-    if(splitFamily(s,i)){
+    if(splitFamily(s,i,save)){
       if(i<a.n)slots.set(a.id[i],i);
       continue;
     }
     a.marked[i]=1;
-    if(gap<=travel)throw Error('세분화 공간 부족 · 균일 간격으로 다시 시작하세요.');
+    if(gap<=travel+a.d/2)throw Error('세분화 공간 부족 · 균일 간격으로 다시 시작하세요.');
   }
+  return {fineInlet,accept(){
+    for(let i=0;i<b.n;i++)if(b.parent[i])b.away[i]=away.get(b.id[i])??0;
+  }};
 }
 export function mixedControl(s,m){
   if(m.seq<=s.lastSeq)return;
@@ -251,29 +267,27 @@ export function mixedSnapshot(s,buffer){
   return {buffer,layout:3,layoutRevision:mixedStats.revision,epoch:s.epoch??0,strideBytes:64,n,d,step,time,cups,nozzle,height,pour,rate,maxSpeed,compression,created,initial,
     capacity,drained,remainder,block:controlNotice(s),obstacle,shortfall,lastSeq,unsent,active:s.action?.from,backend,reason,model,material,
     streamId,nozzleZ,mixedStats,unit,totals:mixedTotals(s),guide:s.action?.guide,planId:s.action?.planId,
-    supply:{createdMl:created*unit,remainderMl:remainder,unsentMl:unsent,requestedMl:s.requestedMl,block},
+    supply:{dose:s.dose,heldMl:heldMl(s),createdMl:created*unit,remainderMl:remainder,unsentMl:unsent,requestedMl:s.requestedMl,block},
     moving:cups.map((_,i)=>moving(s,i))};
 }
-function inject(s,dt){
+function inject(s,dt,fineInlet){
   if(!s.pour)return;
-  const c=s.cups.find(c=>c.shape);
-  const [x,,z]=local(c,s.nozzle,s.height,s.nozzleZ??0);
-  const a=s.uniformFine||Math.abs(x)<=.06&&Math.abs(z)<=.06?s.fine:s.coarse;
+  const a=fineInlet?s.fine:s.coarse;
   const before=a.n;
   const limit=a.capacity;
   const remaining=s.capacity-s.coarse.n*8-s.fine.n;
   a.capacity=Math.min(limit,a.n+Math.floor(remaining/a.units));
-  for(const key of ['rate','nozzle','nozzleZ','height','streamId','remainder','unsent','requestedMl','serial','pour','block'])a[key]=s[key];
+  for(const key of ['rate','nozzle','nozzleZ','height','streamId','remainder','unsent','requestedMl','serial','pour','block','dose'])a[key]=s[key];
   try{emit(a,dt);}finally{a.capacity=limit;}
-  for(const key of ['remainder','unsent','requestedMl','serial','pour','block'])s[key]=a[key];
+  for(const key of ['remainder','unsent','requestedMl','serial','pour','block','dose'])s[key]=a[key];
   for(let i=before;i<a.n;i++)a.parent[i]=a.child[i]=a.away[i]=0;
   s.created+=(a.n-before)*a.units;
-  if(Math.abs(s.requestedMl-s.created*unit-s.remainder-s.unsent)>1e-8)
+  if(Math.abs(s.requestedMl-s.created*unit-s.remainder-s.unsent-heldMl(s))>1e-8)
     throw Error('혼합 급수 수지 불일치');
 }
 // 직전 승인 시각에서 입자 재배치를 끝내고 속도·자세·노즐 상태를 보관한다.
 function backup(s){
-  const keys=['n','time','step','maxSpeed','created','serial','cursor','remainder','requestedMl','unsent','pour','block','obstacle','blockedUntil','compression'];
+  const keys=['n','time','step','maxSpeed','created','serial','cursor','remainder','requestedMl','unsent','pour','block','obstacle','blockedUntil','compression','dose'];
   const save=obj=>Object.fromEntries(keys.map(k=>[k,obj[k]]));
   const root=save(s),states=s.levels.map(save);
   const pose=structuredClone({cups:s.cups,targets:s.targets,action:s.action});
@@ -302,13 +316,27 @@ function loseDevice(s){
 }
 function* advancePasses(s,budget,probe,usePressure){
   if(budget<1e-6)return 0;
+  // 실제로 변환할 첫 가족 직전에만 보관한다. 배열·통과 이력·세대가 따로 승인될 수 없다.
+  let checkpoint;
+  const save=()=>{checkpoint??=mixedCheckpoint(s);};
+  try{return yield* advanceLayout(s,budget,probe,usePressure,save);}
+  catch(e){
+    if(checkpoint){
+      const original=restoreMixed(checkpoint);
+      for(const key of Object.keys(s))if(!(key in original))delete s[key];
+      Object.assign(s,original);
+    }
+    throw e;
+  }
+}
+function* advanceLayout(s,budget,probe,usePressure,save){
   const inMotion=s.action||s.cups.some((_,i)=>moving(s,i));
   const wall=inMotion?Math.max(.68,...s.cups.map(c=>.24+4.8*Math.hypot(c.R,c.R,c.H+c.base))):0;
   // 세분화 예정일 때 가장 작은 간격을 미리 적용한다.
   const hasFine=s.fine.n||s.uniformFine;
   const dtFor=d=>stepMicros({d,maxSpeed:s.maxSpeed,g:s.g,pour:s.pour,rate:s.rate},wall,budget)/1e6;
   let dt=dtFor(hasFine?.0025:.005);
-  adapt(s,dt,wall);
+  const layout=adapt(s,dt,wall,save);
   if(probe&&(s.pendingSplits?.length||s.pendingMerges?.length)){
     try{yield probe.check(s);}
     catch(e){
@@ -316,13 +344,13 @@ function* advancePasses(s,budget,probe,usePressure){
       loseDevice(s);probe=null;
     }
   }
-  if(s.fine.n||s.pour)dt=dtFor(.0025);
+  if(s.fine.n||layout.fineInlet)dt=dtFor(.0025);
   const restore=backup(s);
   for(let attempt=0;attempt<=3;attempt++){
     try{
       advance(s,dt);
       for(const a of s.levels){a.cups=s.cups;a.action=s.action;}
-      inject(s,dt);
+      inject(s,dt,layout.fineInlet);
       yield* mixedPasses(s,dt,usePressure?probe:null);
       break;
     }catch(e){
@@ -336,6 +364,7 @@ function* advancePasses(s,budget,probe,usePressure){
       s.mixedStats.retries++;dt=us/1e6;
     }
   }
+  layout.accept();
   s.time=s.fine.time;s.step=s.fine.step;
   s.maxSpeed=Math.max(s.coarse.maxSpeed,s.fine.maxSpeed);
   s.compression=Math.max(s.coarse.compression,s.fine.compression);
@@ -410,6 +439,6 @@ export function restoreMixed(input){
   if(s.mixedStats.revision!==s.mixedStats.splits+s.mixedStats.merges)
     throw Error('혼합 복구 계보 버전 오류');
   if(s.initial+s.created-s.drained!==s.coarse.n*8+s.fine.n||mixedTotals(s).residual||
-     !(Math.abs(s.requestedMl-s.created*unit-s.remainder-s.unsent)<=1e-8))throw Error('혼합 복구 수지 오류');
+     !(Math.abs(s.requestedMl-s.created*unit-s.remainder-s.unsent-heldMl(s))<=1e-8))throw Error('혼합 복구 수지 오류');
   return s;
 }

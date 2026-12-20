@@ -83,8 +83,8 @@ node scripts/check-water-screen.mjs --strict-stream
 node scripts/check-cup-speed.mjs --candidate=dist --sequence
 node scripts/check-cup-speed.mjs --candidate=dist --sequence --follow
 node scripts/check-cup-speed.mjs --candidate=dist --supply6 '--pairs=^glass/(beaker|honeycomb)$'
-node scripts/check-cup-speed.mjs --candidate=dist --supply6 --follow '--pairs=^glass/(beaker|honeycomb)=^(glass/honeycomb|honeycomb/glass|glass/beaker)$'
-```
-
+node scripts/check-cup-speed.mjs --candidate=dist --supply6 --follow '--pairs=^glass/(beaker|honeycomb)$'
 node scripts/check-cup-speed.mjs --candidate=dist '--pairs=^(glass/honeycomb|honeycomb/glass|glass/beaker)$'
 ```
+
+[다음 설계인 안정성·성능 8~30순위](liquid-plan-08-30.md)에서는 급수 중지 후와 복귀 이후까지 관찰한다.

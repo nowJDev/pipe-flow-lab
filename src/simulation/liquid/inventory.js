@@ -9,6 +9,8 @@ export function measure(s){
     tracks:[new Map(),new Map()],flux:{},transfer:0,returned:0,leaks:0,first:null};
   const {place,origin,events}=inv;
   const counts=[0,0,0,0],zones={};
+  const guide=s.action?.guide;
+  inv.guideCounts=guide?{inside:0,due:0,miss:0}:null;
   const rims=s.recordPorts?s.cups.map(c=>c.shape?null:{ports:openings(c),region:()=>''}):null;
   for(let i=0;i<s.n;i++){
     const old=place[i];
@@ -50,6 +52,14 @@ export function measure(s){
         if(origin[i]===2&&dest===1)inv.returned++;
         origin[i]=0;
       }
+    }
+    if(!dest&&guide){
+      const h=s.y[i]-guide.y,r=Math.hypot(s.x[i]-guide.x,s.z[i]-guide.z);
+      const limit=guide.neck+Math.max(0,h-guide.stem)*(guide.top-guide.neck)/(guide.height-guide.stem);
+      if(h>=0&&h<=guide.height&&r<=limit){
+        inv.guideCounts.inside++;
+        if(h+.05*s.v[i]-.00125*s.g<=0)inv.guideCounts.due++;
+      }else if(h<0||r>guide.top)inv.guideCounts.miss++;
     }
     place[i]=dest;counts[dest]++;
   }

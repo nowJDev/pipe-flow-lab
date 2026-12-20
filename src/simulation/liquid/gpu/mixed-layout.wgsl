@@ -39,3 +39,41 @@ fn merge(@builtin(global_invocation_id) gid:vec3u){
   if(mask!=255u){return;}
   dst[i]=Record(point*.125,first.link,speed*.125,0u,slot,0u,first.revision,8u);
 }
+
+// 정상 경로는 가족마다 질량·질량중심·운동량·슬롯 순서를 검사하고 네 단어만 판독한다.
+@group(0) @binding(2) var<storage,read_write> audit:array<atomic<u32>>;
+@compute @workgroup_size(64)
+fn certifyLayout(@builtin(global_invocation_id) gid:vec3u){
+  let i=gid.x;
+  let joining=arrayLength(&src)>arrayLength(&dst);
+  let n=min(arrayLength(&src),arrayLength(&dst));
+  if(i>=n){return;}
+  var parent:Record;
+  if(joining){parent=dst[i];}else{parent=src[i];}
+  var ok=parent.units==8u&&parent.id>0u&&parent.revision>0u;
+  var center=vec3f();
+  var momentum=vec3f();
+  var mask=0u;
+  for(var j=0u;j<8u;j++){
+    let k=i*8u+j;
+    var child:Record;
+    if(joining){child=src[k];}else{child=dst[k];}
+    ok=ok&&child.units==1u&&child.link==parent.id&&child.revision==parent.revision&&child.id>parent.id;
+    if(joining){
+      ok=ok&&child.slot==parent.slot&&child.index>0u&&child.index<=8u;
+      mask|=1u<<(child.index-1u);
+    }else{
+      let d=select(vec3f(-.00125),vec3f(.00125),(vec3u(j)&vec3u(1,2,4))!=vec3u(0));
+      ok=ok&&child.slot==parent.slot+j&&child.id==parent.link+j&&child.index==j+1u
+        &&all(abs(child.point-(parent.point+d))<=vec3f(5e-8))&&all(child.speed==parent.speed);
+    }
+    center+=child.point;
+    momentum+=child.speed;
+  }
+  ok=ok&&(!joining||mask==255u)&&all(abs(.125*center-parent.point)<=vec3f(5e-8))
+    &&all(abs(.125*momentum-parent.speed)<=vec3f(1e-5));
+  if(!ok){atomicOr(&audit[0],1u);}
+  atomicAdd(&audit[1],1u);
+  atomicAdd(&audit[2],parent.units);
+  atomicMax(&audit[3],parent.revision);
+}

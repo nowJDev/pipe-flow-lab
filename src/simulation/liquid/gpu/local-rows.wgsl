@@ -34,13 +34,23 @@ fn anchorCells(@builtin(global_invocation_id) tid:vec3u){
   order[i]=atomicExchange(&offsets[hash(cell(p))],i+1u);
 }
 @compute @workgroup_size(64)
-fn localRows(@builtin(global_invocation_id) tid:vec3u){
+fn compactRows(@builtin(global_invocation_id) tid:vec3u){
   let i=tid.x;
   if(i>=particleCount()){return;}
   let p=rowAnchor(i);
   let c=cell(p);
   let mark=hash(c)%12800u;
   if(word(30u)!=1u&&(word(640u+mark/32u)&(1u<<(mark%32u)))==0u){return;}
+  // 기준점 vec3의 남은 한 단어를 사용한다. 행마다 한 번만 슬롯을 예약한다.
+  let k=atomicAdd(&stats[100],1u);
+  order[2u*arrayLength(&src)+4u*k+3u]=i;
+}
+@compute @workgroup_size(64)
+fn localRows(@builtin(global_invocation_id) tid:vec3u){
+  if(tid.x>=word(100u)){return;}
+  let i=order[2u*arrayLength(&src)+4u*tid.x+3u];
+  let p=rowAnchor(i);
+  let c=cell(p);
   let pitch=2.401*cfg.fluid.y;
   var count=0u;
   for(var k=0;k<27;k++){

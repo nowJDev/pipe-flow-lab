@@ -4,6 +4,10 @@
 
 [41~80순위 결과](results-41-80.md) · [41~80순위 설계](plan-41-80.md) · [13~40순위 계획](plan-13-40.md) · [13~40순위 결과](results-13-40.md) · [1~12순위 결과](results.md)
 
+## 액체 유동 별도 개발 순서
+
+[조작과 양방향 이송 1~7순위](liquid-seven.md) → [안정성·성능 8~30순위](liquid-plan-08-30.md) → [수량별 양방향 인수 검사](liquid-checks-30.md) → [실행 결과와 남은 제한](liquid-results-08-30.md). 이 번호는 프로젝트 공통 1~80순위와 별도로 관리한다.
+
 ## 감사 후 개발 계획 1~12순위
 
 [문서 안내](../README.md) · [알고리즘](../simulation-algorithms.md) · [개발 상세 설계](../simulation-design.md) · [이전 통합 개선 결과](../improvements/results.md)

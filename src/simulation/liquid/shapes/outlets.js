@@ -17,7 +17,7 @@ export function makeSiphon(vent=false){
     port('intake',[-10,8,0],6,[0,1,0],'main','tube'),
   ];
   if(vent)ports.push(port('vent',[0,73,0],6,[0,1,0],'tube','main'));
-  return {name:'피타고라스 컵',bounds:[-40,-44,-40,40,95,40],width:12,color:0x529ade,ports,
+  return {name:'피타고라스 컵',revision:2,bounds:[-40,-44,-40,40,95,40],width:12,color:0x529ade,ports,
     wall(x,y,z){
       const r=length(x,z),t=tubeRadius(x,y,z);
       const body=max(r-40,y-95,-4-y,min(y,38-r));
@@ -25,7 +25,8 @@ export function makeSiphon(vent=false){
       const pipe=max(t-8,x<0?8-y:-15-y);
       // 관을 통과하는 구멍은 원통 바닥과 겹치는 구간까지 연속해서 도려낸다.
       const chimney=vent?max(r-8,y-73,65-y):Infinity;
-      return max(min(body,stand,pipe,chimney),x<0?min(y-7,6-t):6-t,vent?min(y-65,6-r):-Infinity);
+      // 8 mm 흡입구의 빈 공간을 내부 바닥까지만 겹쳐 관 아래의 가상 충돌면을 없앤다.
+      return max(min(body,stand,pipe,chimney),x<0?min(y,6-t):6-t,vent?min(y-65,6-r):-Infinity);
     },
     region(x,y,z){
       if(tube(x,y,z))return 'tube';

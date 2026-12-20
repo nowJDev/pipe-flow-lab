@@ -78,11 +78,13 @@ const petals=Array.from({length:6},(_,i)=>({u:cos(i*PI/3),v:sin(i*PI/3),id:'cell
 function hexVoid(x,y,z){
   let d=hex(x,z);
   for(const {u,v} of petals){
-    d=min(d,hex(x-30*u,z-30*v),max(abs(u*x+v*z-15)-2,abs(u*z-v*x)-6,abs(y-16)-8));
+    // 창의 양 끝을 칸 안쪽으로 연장해 겹친 경계가 충돌면으로 남지 않게 한다.
+    d=min(d,hex(x-30*u,z-30*v),max(abs(u*x+v*z-15)-10,abs(u*z-v*x)-6,abs(y-16)-8));
   }
   return max(-y,d);
 }
 const honeycomb=openBody('벌집 컵',[-49,-4,-48,49,64,48],12,0xe1a632,hexVoid,[0,64,0],16);
+honeycomb.revision=2;
 honeycomb.region=(x,y,z)=>{
   if(y>=64||hexVoid(x,y,z)>=0)return '';
   let best=15,region='main';

@@ -118,7 +118,7 @@ fn predict(@builtin(global_invocation_id) tid:vec3u,@builtin(num_workgroups) gro
     for(var k=i;k<arrayLength(&offsets);k+=groups.x*64u){atomicStore(&offsets[k],0u);}
   }
   if(i>=particleCount()){return;}
-  oldPosition[i]=vec4f(src[i].p.xyz,src[i].normal.x);
+  oldPosition[i]=vec4f(src[i].p.xyz,src[i].normal.z);
   let dt=interval();
   var a=src[i];
   a.p=vec4f(a.p.xyz+dt*(a.v.xyz-vec3f(0.,cfg.tap.z*dt,0.)),1.);
@@ -434,7 +434,12 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
   if(a.normal.w>.19){v-=min(0.,dot(a.normal.xyz,v-a.wall.xyz))*a.normal.xyz;}
   let p=a.p.xyz;
   if(cfg.cups[0].spin.w>0.){v=guideFriction(p,v);}
-  if(!(length(v)<100.&&length(p)<10.&&a.p.w<100.)){atomicStore(&stats[10],1u);}
+  // 작은 슬롯이 우선이며 원인 비트와 슬롯을 한 번에 기록한다.
+  let fault=select(1u,0u,length(v)<100.)|select(2u,0u,length(p)<10.)|select(4u,0u,a.p.w<100.);
+  if(fault!=0u){
+    atomicMax(&stats[select(9296u,101u,cfg.tap.w>0.)],((0xffffffu-i)<<4u)|fault);
+    atomicStore(&stats[10],1u);
+  }
   atomicMax(&stats[8],bitcast<u32>(length(v)));
   atomicMax(&stats[9],bitcast<u32>(max(0.,a.p.w-1.)));
   let old=u32(a.wall.w);
@@ -447,6 +452,18 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
     if(!basic){account(i,k,p,inside);}
   }
   atomicAdd(&stats[place],1u);
+  if(place==0u&&cfg.cups[0].spin.w>0.){
+    let base=select(9297u,123u,cfg.tap.w>0.);
+    let g=ports[0];
+    let q=p-g.center.xyz;
+    let r=length(q.xz);
+    let neck=g.normal.x;
+    let limit=neck+max(0.,q.y-g.normal.z)*(g.center.w-neck)/(g.normal.y-g.normal.z);
+    if(q.y>=0.&&q.y<=g.normal.y&&r<=limit){
+      atomicAdd(&stats[base],1u);
+      if(q.y+.05*v.y-.00125*cfg.tap.z<=0.){atomicAdd(&stats[base+1u],1u);}
+    }else if(q.y<0.||r>g.center.w){atomicAdd(&stats[base+2u],1u);}
+  }
   if(old!=place){
     if(old==1u||old==2u){
       atomicAdd(&stats[3u+old],1u);
@@ -459,13 +476,22 @@ fn finish(@builtin(global_invocation_id) tid:vec3u){
       a.v.w=0.;
     }
   }
-  let jet=v.y< -.12&&((abs(p.x-cfg.tap.x)<.012&&abs(p.z-cfg.cups[0].speed.w)<.012)||a.v.w>0.);
-  let kind=select(select(3.,1.,jet&&near.w>0.),2.,near.w>=8.||(near.w>2.&&!jet));
-  let prior=oldPosition[i].w;
-  let prev=floor(prior);
-  let elapsed=fract(prior)+interval();
-  let keep=prev>0.&&prev!=kind&&elapsed<.02&&!(prev==1.&&!jet);
-  a.normal.x=select(kind,prev+elapsed,keep);
+  let history=u32(oldPosition[i].w);
+  let prev=history&3u;
+  var joined=near.w>0.;
+  if(!joined&&i>0u&&(history&1048576u)!=0u){
+    let b=src[i-1u];
+    joined=distance(p,b.p.xyz)<=3.*cfg.fluid.y&&!blocked(a,b);
+  }
+  let jet=v.y< -.12&&((history&524288u)!=0u||a.v.w>0.)&&joined;
+  let drop=near.w<=2.||prev==3u;
+  let kind=select(select(select(2u,3u,drop),1u,jet),2u,near.w>=8.);
+  let age=select(0u,(history>>4u)&32767u,((history>>2u)&3u)==kind);
+  let elapsed=age+u32(round(interval()*1e6));
+  let keep=prev>0u&&prev!=kind&&elapsed<20000u&&!(prev==1u&&!jet);
+  let value=select(kind,prev,keep);
+  a.normal.x=f32(value);
+  a.normal.z=f32((history&1572864u)|value|(kind<<2u)|(select(0u,elapsed,keep)<<4u));
   a.normal.y=0.;
   if(!basic&&(place==1u||place==2u)){
     let c=cfg.cups[place-1u];

@@ -2,7 +2,8 @@
 import {Worker,workerData,parentPort} from 'node:worker_threads';
 import {availableParallelism} from 'node:os';
 import {homes,inletFor} from '../src/simulation/liquid/controls.js';
-import {allNames} from '../src/simulation/liquid/vessels.js';
+import {grid,grade,account} from './liquid-grid.mjs';
+import {appendFileSync,readFileSync,existsSync} from 'node:fs';
 import {planSelection} from '../src/simulation/liquid/gallery.js';
 import {experiment,control,controlNotice,cpuAdvance} from '../src/simulation/liquid/engine.js';
 import {measure,totals} from '../src/simulation/liquid/inventory.js';
@@ -11,8 +12,10 @@ function check(a,b,from,ml){
   const source=from?'b':'a',target=from?'a':'b';
   const cups=homes(from?[b,a]:[a,b]),home={...cups[from]};
   const plan=planSelection({mode:'legacy',fill:0,device:'cpu'},cups);
-  if(plan.kind!=='apply')throw Error(plan.reason);
+  if(plan.kind!=='apply')return {a,b,from,ml,status:'unsupported',reason:plan.reason};
   const {mm}=plan.effective;
+  const required=Math.floor(ml*1000/mm**3);
+  if(required>plan.capacity)return {a,b,from,ml,mm,required,capacity:plan.capacity,status:'limit'};
   const s=experiment({cups,capacity:plan.capacity,d:mm/1000,fill:0,model:'pbf',mode:'legacy'});
   function advance(end,active=false){
     while(s.time<end-1e-9&&(!active||s.action)){
@@ -34,7 +37,9 @@ function check(a,b,from,ml){
   advance(beginTime+9,true);
   const duration=performance.now()-request;
   const seconds=s.time-beginTime;
-  if(!s.action&&(totals(s).air||totals(s)[source]))advance(s.time+.5);
+  const atReturn=totals(s);
+  const returnTime=s.time;
+  if(!s.action)advance(s.time+1.5);
   const t=totals(s),created=s.created*s.unit;
   const returned=!s.action&&!s.obstacle&&['x','y','z','rx','ry','a'].every(k=>Math.abs((home[k]||0)-(cups[from][k]||0))<1e-7);
   const sealed=a==='hourglass'||b==='hourglass';
@@ -52,9 +57,10 @@ function check(a,b,from,ml){
   const blocked=!started&&!!block&&!t[target]&&!transfer&&!reverse;
   const status=!safe?'error':!supply?'supply':sealed||through?blocked?(sealed?'sealed':'drain'):'error':
     !started||block?'error':same(arrived)&&same(transfer-reverse)&&(b!=='funnel'||same(t.tray))?'full':arrived>0?'partial':'empty';
-  return {a,b,from,ml,mm,status,created,remainder:s.remainder,supplied:before[source],remaining:t[source],received:t[target],transfer,reverse,
+  return grade({a,b,from,ml,mm,status,created,arrived,atReturn:atReturn[target],follow:s.time-returnTime,
+    late:!s.action&&s.time-returnTime<1.5-1e-8,required,capacity:plan.capacity,remainder:s.remainder,supplied:before[source],remaining:t[source],received:t[target],transfer,reverse,
     drainA:drain('A'),drainB:drain('B'),air:t.air,tray:t.tray,leaks:t.leaks,residual:t.residual,
-    returned,started,block,seconds,supplyMs,transferMs:started&&returned?duration:null};
+    returned,started,block,seconds,supplyMs,transferMs:started&&returned?duration:null});
 }
 
 if(workerData?.pairs){
@@ -63,7 +69,7 @@ if(workerData?.pairs){
     catch(e){parentPort.postMessage({a,b,from,ml,status:'error',error:e.message});}
   });
 }else{
-  const names=Object.keys(allNames),pattern=new RegExp(process.argv[2]??'.*');
+  const pattern=new RegExp(process.argv[2]??'.*');
   const amounts=(process.argv[3]??'1').split(',').map(Number);
   const directions=process.argv[4]??'forward';
   if(amounts.some(n=>!Number.isFinite(n)||n<.125)||!['forward','reverse','both'].includes(directions))
@@ -71,16 +77,13 @@ if(workerData?.pairs){
   const workers=Number(process.argv[5]??12);
   if(!Number.isInteger(workers)||workers<1||workers>32)throw Error('동시 작업 수는 1~32로 지정하세요.');
   const ids=directions==='both'?[0,1]:[Number(directions==='reverse')];
-  const jobs=[];
-  for(const a of names)for(const b of names)if(pattern.test(a+'/'+b))
-    for(const from of ids)for(const ml of amounts)jobs.push([a,b,from,ml]);
-  if(!jobs.length||names.length!==28)throw Error('검사 조합 오류');
-  // 입자 수가 많은 좁은 통로부터 작업을 배분한다.
-  const width=type=>planSelection({mode:'legacy',fill:0},homes([type,'glass'])).effective.mm;
-  const order=new Map(names.map(name=>[name,width(name)]));
-  const spacing=([a,b])=>Math.min(order.get(a),order.get(b));
-  jobs.sort((a,b)=>spacing(a)-spacing(b));
-  const count=jobs.length,counts={};
+  const file=process.argv[6],version=process.argv[7];
+  if(file&&!version)throw Error('재개를 위한 해석 버전이 필요합니다.');
+  const all=grid(pattern,amounts,ids);
+  const previous=file&&existsSync(file)?readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)):[];
+  if(previous.some(r=>r.version!==version))throw Error('다른 버전의 결과');
+  const {pending:jobs,counts}=account(all,previous);
+  const count=all.length;
   async function work(){
     const worker=new Worker(new URL(import.meta.url),{workerData:{pairs:true}});
     try{
@@ -91,11 +94,12 @@ if(workerData?.pairs){
           worker.postMessage(jobs.shift());
         });
         counts[row.status]=(counts[row.status]??0)+1;
-        console.log(JSON.stringify(row));
+        if(file)appendFileSync(file,JSON.stringify({...row,version})+'\n');
+        else console.log(JSON.stringify(row));
       }
     }finally{await worker.terminate();}
   }
   await Promise.all(Array.from({length:Math.min(count,availableParallelism(),workers)},work));
   console.error({count,counts});
-  if(counts.error||counts.supply||counts.empty||counts.partial)process.exitCode=1;
+  if(counts.error||counts.supply||counts.empty||counts.partial||counts.near)process.exitCode=1;
 }

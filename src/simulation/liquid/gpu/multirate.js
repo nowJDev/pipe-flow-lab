@@ -36,22 +36,40 @@ export function partition(s,{h}){
   const region=new Uint8Array(s.n),counts=new Uint32Array(s.n),list=pairs(s);
   const next=new Map(),fast=[];
   for(let k=0;k<list.count;k++){counts[list.a[k]]++;counts[list.b[k]]++;}
-  const H=2*h/1e6;
+  const H=2*h/1e6,revision=s.layoutRevision??0,epoch=s.epoch??0;
+  const jet=s.pour?s.rate*1e-6/(Math.PI*.008**2):0;
+  const inletRadius=.008+2.75*s.d+jet*H+Math.abs(s.g)*H*H;
+  const closeToNozzle=i=>s.pour&&Math.hypot(s.x[i]-s.nozzle,s.y[i]-s.height+.006,s.z[i]-(s.nozzleZ??0))<=inletRadius;
   for(let i=0;i<s.n;i++){
-    const prior=s.quiet?.get(s.id[i]);
+    const old=s.quiet?.get(s.id[i]);
+    const prior=old?.epoch===epoch&&old.revision===revision?old:null;
     const v=speed(s,i);
     const acceleration=prior?Math.hypot(s.u[i]-prior.u,s.v[i]-prior.v,s.w[i]-prior.w)/Math.max(1e-6,s.time-prior.time):0;
-    if(s.inv.place[i]===1&&counts[i]>=8&&s.rho[i]<1.0005&&!s.solid[i]&&
+    const shock=prior?.rho>0&&Math.abs(s.rho[i]-prior.rho)>.005;
+    if(s.inv.place[i]===1&&counts[i]>=8&&s.rho[i]<1.0005&&!s.solid[i]&&!shock&&!closeToNozzle(i)&&
       (v+H*Math.max(Math.abs(s.g),acceleration))*H<=.25*s.d){
-      next.set(s.id[i],{u:s.u[i],v:s.v[i],w:s.w[i],time:s.time});
+      next.set(s.id[i],{u:s.u[i],v:s.v[i],w:s.w[i],time:s.time,rho:s.rho[i],revision,epoch});
       if(prior)region[i]=2;
     }
     if(!region[i])fast.push(i);
   }
   // 빠른 입자는 두 번 0.25d, 안정 입자는 한 번 0.25d까지 움직일 수 있다.
-  const reach2=(2.75*s.d)**2;
+  const reach=2.75*s.d,reach2=reach**2;
+  const cell=(x,y,z)=>x*1048576+y*1024+z;
+  const index=i=>cell(...['x','y','z'].map(k=>Math.floor(s[k][i]/reach)));
+  const cells=new Map();
+  for(const i of fast){
+    const key=index(i);
+    if(!cells.has(key))cells.set(key,[]);
+    cells.get(key).push(i);
+  }
+  // 고빈도 입자 전체를 순회하지 않고 인접 셀만 검사한다. 해시 충돌은 실제 거리로 거른다.
   for(let i=0;i<s.n;i++)if(region[i]===2){
-    for(const j of fast)if(dist2(s,i,s,j)<=reach2){region[i]=1;break;}
+    const key=index(i);
+    for(let k=0;k<27;k++){
+      const near=cells.get(key+cell(k%3-1,Math.floor(k/3)%3-1,Math.floor(k/9)-1));
+      if(near?.some(j=>dist2(s,i,s,j)<=reach2)){region[i]=1;break;}
+    }
   }
   const reason=!region.includes(2)?'no-core':!fast.length?'uniform':null;
   return {reason,region,next};
@@ -137,12 +155,13 @@ export function tryInterval(s,budget){
   const global=reason=>{s.interval={kind:'global',reason};return 0;};
   if(!s.n||s.adaptive===false)return global('disabled');
   const v=maxSpeed(s);
-  const h=Math.min(stepMicros({...s,maxSpeed:v}),Math.floor(Math.min(budget,1/240)*5e5));
+  const settle=s.settleCap&&!s.pour?.16*s.d:Infinity;
+  const h=Math.floor(Math.min(stepMicros({...s,maxSpeed:v}),budget*1e6,settle*1e6)/2);
   const {region,next,reason}=partition(s,{h});
   s.quiet=next;
   if(reason)return global(reason);
   // 발생 시각 경계와 두 시간층을 동시에 넘지 않도록 생성이 예정된 구간은 전역 간격을 쓴다.
-  if(wouldEmit(s,h))return global('birth');
+  if(wouldEmit(s,h)){s.quiet=null;return global('birth');}
   const dt=h/1e6,ref=copy(s);
   try{
     emit(ref,dt);stepPBF(ref,dt,project);
@@ -154,7 +173,7 @@ export function tryInterval(s,budget){
   }
   try{
     const {t,log}=simulate(s,region,h,s.recordLimit??s.n*96);
-    if(t.compression>ref.compression+.005)throw Error('압축 증가');
+    if(t.compression>ref.compression+.005||t.compression>.02)throw Error('압축 증가');
     for(let i=0;i<s.n;i++){
       if(dist2(t,i,ref,i)>(.5*s.d)**2||!!t.solid[i]!==!!ref.solid[i])throw Error('접촉 또는 위치 차이');
     }
@@ -162,6 +181,7 @@ export function tryInterval(s,budget){
     if(log.error>1e-5)throw Error('운동량 오차');
     adopt(s,t,log);
   }catch(e){
+    s.quiet=null;
     adopt(s,ref,{kind:'global',reason:e.message,h,H:2*h});
   }
   return 2*dt;

@@ -1,4 +1,5 @@
 // 물리 시계와 이중 전송 버퍼를 관리하고 숨겨진 시간은 버린다.
+import {filmPreview} from './film.js';
 import {retryStep} from './checkpoint.js';
 import {measure} from './inventory.js';
 import {runner} from './runner.js';
@@ -24,7 +25,8 @@ function publish(){
     ratio=running&&prevClock?(s.time-prevTime)*1000/(now-prevClock):0;
     prevTime=s.time;prevClock=now;
   }
-  send('sample',{...snapshot(s,buffer),ms,ratio,clock:timerState.stats(),dt:dtLast,
+  const film=s.filmScale&&s.backend==='CPU'&&s.model==='pbf'&&s.fluid==='water'?filmPreview(s):null;
+  send('sample',{...snapshot(s,buffer),film,ms,ratio,clock:timerState.stats(),dt:dtLast,
     mode:s.mode,capacity:s.capacity,interval:s.multirate?(s.interval?.kind??'global'):null,epoch:0,approvedAtMs,appliedAtMs,profile:profile?.report()},[buffer]);
   last=performance.now();
 }

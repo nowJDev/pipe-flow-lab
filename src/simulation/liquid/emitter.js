@@ -60,9 +60,11 @@ export function emit(s,dt){
   if(!s.pour||!s.rate)return;
   const d=s.d,nozzle=s.spots??=disk(d);
   // 새 모드는 노즐 잔여량과 요청·미공급량을 pL로 누적하고 공개 상태만 mL로 바꾼다.
-  const integer=timedPBF(s),scale=integer?1e9:1;
+  const integer=timedPBF(s)||!!s.dose,scale=integer?1e9:1;
   const convert=ml=>integer?Math.round((ml||0)*scale):(ml||0);
-  const unit=convert(s.unit),added=integer?s.rate*Math.round(dt*1e6)*1000:s.rate*dt;
+  const unit=convert(s.unit);
+  const raw=timedPBF(s)?s.rate*Math.round(dt*1e6)*1000:integer?Math.round(s.rate*dt*scale):s.rate*dt;
+  const added=s.dose?Math.min(raw,s.dose.left):raw;
   const requested=convert(s.requestedMl)+added;
   if(integer&&!Number.isSafeInteger(requested))throw RangeError('급수 정수 범위 초과');
   s.requestedMl=requested/scale;
@@ -96,4 +98,8 @@ export function emit(s,dt){
     }
   }
   s.remainder=remaining/scale;
+  if(s.dose){
+    s.dose={...s.dose,left:s.dose.left-added};
+    if(!s.dose.left)s.pour=false;
+  }
 }

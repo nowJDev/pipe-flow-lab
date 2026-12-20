@@ -21,6 +21,12 @@ try{
     if(!gpu)throw Error('WebGPU 미지원');
     if(!mixed.mixedAdvanceGpu||!gpu.pressure)throw Error('혼합 GPU 압력 경로 누락');
     try{
+      // 65번째 입자의 최대 압축이 비어 있는 마지막 레인에 가려지면 안 된다.
+      const tail=mixed.mixedExperiment({cups:homes(['glass','honeycomb']),capacity:1024,model:'pbf',fill:8.125});
+      tail.coarse.solid.fill(0);tail.coarse.solid[64]=1;
+      const summary=await gpu.pressure(tail.levels,[],.001,.18);
+      if(!(summary.peak>.1&&summary.groups===2&&summary.maxShift2>=0))
+        throw Error('혼합 그룹 축약 누락');
       const rows=[];
       for(const kind of ['coarse','fine','interface']){
         const a=mixed.mixedExperiment({cups:homes(['glass','honeycomb']),capacity:20000,model:'pbf',
@@ -51,13 +57,24 @@ try{
       const c=s.coarse;
       c.x[0]=0;c.x[1]=.02;c.y[0]=c.y[1]=.21;c.z[0]=c.z[1]=0;
       c.inv.place.fill(0);c.inv.counts=[2,0,0,0];
-      s.auditGpu=true;
+      s.auditGpu=true;s.fullLayoutAudit=true;
       if(!mixed.splitFamily(s,0)||!mixed.splitFamily(s,0))throw Error('다중 분할 실패');
       await gpu.check(s);
       if(s.mixedStats.gpuFamilies!==2)throw Error('다중 분할 승인 실패');
       if(!mixed.mergeFamily(s,1)||!mixed.mergeFamily(s,2))throw Error('다중 병합 실패');
       await gpu.check(s);
       if(s.mixedStats.gpuMerges!==2||mixed.mixedTotals(s).residual)throw Error('GPU 병합 승인 실패');
+      // 한 가족을 벌집 연결 영역 안으로 보내고 다시 빼서 이탈 8스텝 후에만 병합한다.
+      const round=mixed.mixedExperiment({cups:homes(['glass','honeycomb']),capacity:64,model:'pbf',fill:.125});
+      round.auditGpu=true;
+      round.coarse.x[0]=round.cups[1].x;round.coarse.y[0]=.1;round.coarse.z[0]=0;
+      round.coarse.inv.place[0]=0;round.coarse.inv.counts=[1,0,0,0];
+      round.inv.counts=[8,0,0,0];
+      round.coarse.v[0]=1.;
+      for(let i=0;i<100&&!round.mixedStats.gpuMerges;i++)await mixed.mixedAdvanceGpu(round,.001,gpu,false);
+      if(round.mixedStats.gpuFamilies!==1||round.mixedStats.gpuMerges!==1||round.n!==1||
+        round.mixedStats.layoutReadBytes!==32||mixed.mixedTotals(round).residual)
+        throw Error('GPU 분할·병합 왕복 실패 · '+JSON.stringify(round.mixedStats));
       const worker=new Worker(liquid+'mixed.worker.js',{type:'module'});
       try{
         const result=await new Promise((resolve,reject)=>{

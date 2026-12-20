@@ -111,8 +111,10 @@ export function createSurface(renderer,fail){
     ripple.needsUpdate=true;
     const [tap,,lip]=freeJet(s);
     const sections=mode==='surface'?jetSections(s):null;
+    const film=s.film&&mode==='surface'?new Set(s.film.slots):null;
     let count=0;
     for(let i=0;i<s.n;i++){
+      if(film?.has(i))continue;
       geo.attributes.replaced.setX(count,skip?.has(i)?1:0);
       const k=i*(s.layout===3?16:s.layout===2?12:6),x=raw[k],y=raw[k+1],z=raw[k+2];
       if(s.multi&&mode==='surface'){

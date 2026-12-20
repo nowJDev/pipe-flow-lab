@@ -179,7 +179,27 @@ export function createView(host,actions){
   let shellMode='glass',transparency=85,outline=true;
   function style(group){appearance(group,shellMode,transparency,outline,clip);}
   const clip=new T.Plane(new T.Vector3(0,0,-1),0);
+  const filmLayer=new T.Group();lab.add(filmLayer);
+  let lastFilm;
+  function drawFilm(film){
+    if(film===lastFilm)return;
+    lastFilm=film;
+    filmLayer.children[0]?.dispose();release(filmLayer);
+    if(!film)return;
+    const {depth,nx,dx}=film,transform=new T.Matrix4();
+    const tiles=new T.InstancedMesh(new T.BoxGeometry(dx,1,dx),
+      new T.MeshStandardMaterial({color:0x59c8fa,transparent:true,opacity:.65,roughness:.18}),depth.length);
+    tiles.count=0;
+    for(let k=0;k<depth.length;k++)if(depth[k]>0){
+      transform.makeScale(1,depth[k],1);
+      transform.setPosition((k%nx+.5)*dx-.28,depth[k]*.5+.00021,(Math.floor(k/nx)+.5)*dx-.18);
+      tiles.setMatrixAt(tiles.count++,transform);
+    }
+    tiles.instanceMatrix.needsUpdate=true;
+    filmLayer.add(tiles);
+  }
   function render(cause,requestedAt){
+    drawFilm(mode==='surface'?sample?.film:null);
     if(!active) return;
     axes.visible=!!sample&&!sample.multi&&actions.rotate()&&!!sample.cups[selected];
     if(axes.visible){
@@ -338,6 +358,6 @@ export function createView(host,actions){
     },
     display(key,detail){mode=key;scene.userData.mesh=detail;render();},
     show(on){active=on;if(on)resize();else{dragging=null;stop();}},
-    dispose(){active=false;stop();window.removeEventListener('blur',stop);observer.disconnect();surface?.dispose();release(scene);renderer.dispose();canvas.remove();},
+    dispose(){active=false;stop();window.removeEventListener('blur',stop);observer.disconnect();surface?.dispose();drawFilm(null);release(scene);renderer.dispose();canvas.remove();},
   };
 }

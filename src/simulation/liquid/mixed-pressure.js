@@ -39,7 +39,7 @@ export async function pressureKernel(device){
   const module=device.createShaderModule({code:await source.text()});
   const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==='error');
   if(errors.length)throw Error(errors.map(m=>m.lineNum+' '+m.message).join('\n'));
-  const [density,exchange]=await Promise.all(['density','exchange'].map(entryPoint=>
+  const [density,exchange,reduce]=await Promise.all(['density','exchange','reducePeaks'].map(entryPoint=>
     device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}})));
   const buffers=[];
   function reserve(i,size,usage){
@@ -52,42 +52,48 @@ export async function pressureKernel(device){
   }
   return async(levels,groups,dt,smooth)=>{
     const {n,data,edges}=packMixed(levels,groups,dt,smooth);
-    if(!n)return 0;
+    if(!n)return {peak:0,maxShift2:0,groups:0};
+    const count=Math.ceil(n/64);
     const u=GPUBufferUsage;
     const bindings=[
       reserve(0,data.byteLength,u.STORAGE|u.COPY_DST),
       reserve(1,edges.byteLength,u.STORAGE|u.COPY_DST),
       reserve(2,n*8,u.STORAGE),
       reserve(3,n*32,u.STORAGE|u.COPY_SRC),
+      reserve(4,(count+1)*8,u.STORAGE|u.COPY_SRC),
     ];
-    const read=reserve(4,n*32,u.MAP_READ|u.COPY_DST).resource.buffer;
+    const bytes=n*32+8;
+    const read=reserve(5,bytes,u.MAP_READ|u.COPY_DST).resource.buffer;
     device.queue.writeBuffer(buffers[0],0,data);
     device.queue.writeBuffer(buffers[1],0,edges);
     const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
-    for(const pipeline of [density,exchange]){
+    for(const pipeline of [density,exchange,reduce]){
       pass.setPipeline(pipeline);
       pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
-        entries:pipeline===density?bindings.slice(0,3):bindings}));
-      pass.dispatchWorkgroups(Math.ceil(n/64));
+        entries:pipeline===density?bindings.slice(0,3):pipeline===reduce?[bindings[4]]:bindings}));
+      pass.dispatchWorkgroups(pipeline===reduce?1:count);
     }
     pass.end();
     encoder.copyBufferToBuffer(buffers[3],0,read,0,n*32);
+    encoder.copyBufferToBuffer(buffers[4],0,read,n*32,8);
     device.queue.submit([encoder.finish()]);
-    await read.mapAsync(GPUMapMode.READ,0,n*32);
+    await read.mapAsync(GPUMapMode.READ,0,bytes);
     try{
-      const buffer=read.getMappedRange(0,n*32),values=new Float32Array(buffer),ids=new Uint32Array(buffer);
-      let peak=0,t=0;
+      const buffer=read.getMappedRange(0,bytes),values=new Float32Array(buffer),ids=new Uint32Array(buffer);
+      const peak=values[n*8],maxShift2=values[n*8+1];
+      if(!(Number.isFinite(peak+maxShift2)&&peak>=0&&maxShift2>=0))throw Error('혼합 GPU 축약 오류');
+      let t=0;
       for(const a of levels)for(let i=0;i<a.n;i++,t+=8){
         if(ids[t+7]!==a.id[i]||!(values[t+3]>0))throw Error('혼합 GPU 압력 ID·밀도 불일치');
         for(let j=t;j<t+7;j++)if(!Number.isFinite(values[j]))throw Error('혼합 GPU 보정 오류');
-        peak=Math.max(peak,values[t+3]-1);
+        if(values[t+3]-1>peak+1e-6)throw Error('혼합 GPU 최대 압축 누락');
       }
       t=0;
       for(const a of levels)for(let i=0;i<a.n;i++,t+=8){
         a.rho[i]=values[t+3];a.dx[i]=values[t];a.dy[i]=values[t+1];a.dz[i]=values[t+2];
         a.gx[i]=values[t+4];a.gy[i]=values[t+5];a.gz[i]=values[t+6];
       }
-      return peak;
+      return {peak,maxShift2,groups:count};
     }finally{read.unmap();}
   };
 }

@@ -30,6 +30,22 @@ export function control(s,m){
   if(m.inlet||m.action)s.waitingCup=null;
   if(m.drain)drain(s);
   if(m.inlet&&!(s.action&&m.inlet.pour)){
+    if(m.dose){
+      const {id,cup,pl}=m.dose;
+      if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(pl)||pl<=0||![0,1].includes(cup)||!m.inlet.pour)
+        throw RangeError('정량 급수 요청 오류');
+      if(id<=(s.doseId??0))return;
+      s.doseId=id;
+      s.dose={id,cup,pl,left:pl,step:s.step};
+    }else if(m.inlet.pour===false&&s.dose?.left)s.dose={...s.dose,cancelled:true};
+    else if(m.inlet.pour&&!s.pour)s.dose=null;
+    const target=m.dose?.cup??m.targetCup;
+    if(m.inlet.pour&&target!=null&&target!==s.inletCup){
+      s.carries??=[0,0];
+      if(s.inletCup!=null)s.carries[s.inletCup]=s.remainder;
+      s.remainder=s.carries[target]??0;
+      s.carries[target]=0;s.inletCup=target;
+    }
     const {nozzle=s.nozzle,height=s.height,pour=s.pour}=m.inlet;
     if((m.inlet.nozzleZ??s.nozzleZ)!==s.nozzleZ||nozzle!==s.nozzle||height!==s.height||pour!==s.pour)s.streamId++;
     Object.assign(s,m.inlet,{block:''});
@@ -51,6 +67,7 @@ export function control(s,m){
       s.block='';
       path(s,m.id,m.action==='transfer');
       if(s.action){
+        if(s.dose?.left&&!s.pour)s.dose={...s.dose,cancelled:true};
         Object.assign(s.action,{planId:m.seq,review:!!m.review,eventStart:s.inv.portEvents?.length??0});
         s.reviewNote=m.review?'이송 경로 관측 중':'';
         if(m.review){s.recordPorts=true;measure(s);}
@@ -101,7 +118,7 @@ export function cpuStep(s,dt){
 // 정상 경로에서는 버퍼를 재사용한다. 실패한 준비 단계의 노즐·자세 변경까지 되돌린다.
 function rollbackPoint(s){
   const saved={};
-  for(const key of ['time','step','n','serial','created','requestedMl','remainder','unsent','cursor','block',
+  for(const key of ['time','step','dose','n','serial','created','requestedMl','remainder','unsent','cursor','block',
     'maxSpeed','compression','correction','obstacle','blockedUntil','pour'])saved[key]=s[key];
   const poses=structuredClone({cups:s.cups,targets:s.targets,action:s.action});
   const arrays=s.cpuBackup??={};
@@ -164,5 +181,5 @@ export function snapshot(s,buffer){
   const block=controlNotice(s);
   return {guide:action?.guide,reviewNote:s.reviewNote,nozzleZ:s.nozzleZ??0,streamId:s.streamId,planId:action?.planId,layout:2,strideBytes:48,multi:s.box?summary(s):null,gas:s.gas,cap:s.cap,df:s.df,totals:s.box?{}:totals(s),material:s.material,buffer,n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
     moving:s.box?[]:cups.map((_,i)=>moving(s,i)),
-    supply:{createdMl:created*unit,remainderMl:s.remainder,unsentMl:unsent||0,requestedMl:s.requestedMl??0,block:s.block},block,obstacle,shortfall,lastSeq,unsent,active:action?.from,backend,reason,model};
+    supply:{dose:s.dose,heldMl:(s.carries?.[0]||0)+(s.carries?.[1]||0),createdMl:created*unit,remainderMl:s.remainder,unsentMl:unsent||0,requestedMl:s.requestedMl??0,block:s.block},block,obstacle,shortfall,lastSeq,unsent,active:action?.from,backend,reason,model};
 }

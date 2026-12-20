@@ -24,7 +24,7 @@ export async function retryStep(s,prepare,solve){
     const dt=prepare(s);await solve(s,dt);return dt;
   }
   const saved={};
-  for(const k of ['n','blockedUntil','cap','compression','requestedMl','obstacle','step','time','maxSpeed','created','serial','remainder','cursor','block','unsent','pour'])saved[k]=s[k];
+  for(const k of ['n','dose','blockedUntil','cap','compression','requestedMl','obstacle','step','time','maxSpeed','created','serial','remainder','cursor','block','unsent','pour'])saved[k]=s[k];
   const pose=structuredClone({action:s.action,cups:s.cups,targets:s.targets});
   const arrays=s.backup??={};
   for(const k of ['x','y','z','u','v','w','rho']){
