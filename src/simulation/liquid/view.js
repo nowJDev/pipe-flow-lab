@@ -4,7 +4,7 @@ import { attachFlyCamera } from '../../fly-camera.js';
 import { radius, lip } from './vessels.js';
 import {impactHistory} from './optics.js';
 
-import {rotation} from './pose.js';
+import {rotation,extent} from './pose.js';
 import {extract,model} from './geometry/compile.js';
 const scale=26;
 const metal={color:0x98acbb,roughness:.24,metalness:.44};
@@ -158,6 +158,8 @@ export function createView(host,actions){
   mesh(tap,new T.TubeGeometry(arc,48,.009,32),metal);
   mesh(tap,new T.CylinderGeometry(.011,.011,.012,48),metal,0,.002);
   const valve=mesh(tap,new T.CylinderGeometry(.0112,.0112,.002,40),{color:0x3aedc9},0,-.001);
+  const guide=new T.Group();
+  lab.add(guide);
   const cups=[], halos=[],axes=new T.Group();
   let impacts;
   lab.add(axes);
@@ -191,14 +193,23 @@ export function createView(host,actions){
     actions.camera?.(camera,scale,mode,scene);
     if(cause==='camera')actions.frame?.(requestedAt,performance.now());
   }
+  // 직접 이동·회전한 시점은 건드리지 않는다. 기본 시점에서만 들어 올린 컵을 따라 물러난다.
+  const autoPosition=new T.Vector3(),autoRotation=new T.Quaternion();
+  function frameCups(){
+    const top=sample?.active==null?0:Math.max(...sample.cups.map(c=>c.y+extent(c)[4]));
+    const rise=Math.max(0,top*scale-4.5);
+    camera.position.set(.7,5.6+.65*rise,10+1.85*rise);
+    camera.lookAt(0,2.05+.56*rise,0);
+    autoPosition.copy(camera.position);
+    autoRotation.copy(camera.quaternion);
+  }
   function reset(){
     if(inTank){
       camera.position.set(1.4,sample.multi.box.H*18,Math.max(4,sample.multi.box.H*47,3/camera.aspect));
       camera.lookAt(0,sample.multi.box.H*13,0);
       render();return;
     }
-    camera.position.set(.7,5.6,10);
-    camera.lookAt(0,2.05,0);
+    frameCups();
     render();
   }
   let fresh=true;
@@ -220,8 +231,24 @@ export function createView(host,actions){
   const stop=attachFlyCamera(camera,canvas,render);
   function updates(s){
     if(sample!==s)surface?.setMesh();
+    const follow=sample?.active!=null||s.active!=null;
     sample=s;
+    if(follow&&!s.multi&&camera.position.equals(autoPosition)&&camera.quaternion.equals(autoRotation))frameCups();
     tap.visible=!s.multi&&s.active==null;
+    guide.visible=!!s.guide;
+    if(s.guide){
+      const {x,y,z,neck,top,height,stem}=s.guide;
+      guide.position.set(x,y,z);
+      const key=[neck,top,height,stem].join('/');
+      if(guide.userData.key!==key){
+        release(guide);
+        guide.userData.key=key;
+        const profile=[[neck,0],[neck,stem],[top,height]].map(p=>new T.Vector2(...p));
+        mesh(guide,new T.LatheGeometry(profile,80),{color:0xffda8c,transparent:true,opacity:.18,
+          side:T.DoubleSide,depthWrite:false});
+        mesh(guide,new T.TorusGeometry(top,.0008,8,80),{color:0xffca6a},0,height).rotation.x=Math.PI/2;
+      }
+    }
     box.visible=!!s.multi;
     if(s.multi){
       const {R,H}=s.multi.box;

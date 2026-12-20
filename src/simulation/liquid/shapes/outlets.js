@@ -85,7 +85,8 @@ function waterVoid(x,y,z){
   const r=length(y-64,z);
   const head=max(r-18,78-x,x-94);
   let f=min(head,tube);
-  if(x>90)for(const [cy,cz] of rose)f=min(f,max(length(y-cy,z-cz)-4,91-x));
+  // 분사판 안쪽을 구멍마다 접시형으로 가공해 평평한 사각지대를 줄인다.
+  if(x>90)for(const [cy,cz] of rose)f=min(f,max(length(y-cy,z-cz)-4-1.5*max(0,97-x),91-x,r-17.5));
   return f;
 }
 const wateringCan={name:'물뿌리개',bounds:[-69,-4,-36,98,84,36],width:8,color:0x73bf51,

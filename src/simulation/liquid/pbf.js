@@ -1,4 +1,5 @@
 // 3차원 PBF의 예측, 밀도 제약과 벽 상대 속도를 계산한다.
+import {guideFriction} from './guide.js';
 import { save, finish, timedPBF } from './particles.js';
 import { pairs, density } from './neighbors.js';
 
@@ -115,6 +116,7 @@ export function stepPBF(s,dt,project,layer){
     u[i]+=dx[i];v[i]+=dy[i];w[i]+=dz[i];
   }
   contactVelocity(s,layer);
+  guideFriction(s,dt);
   finish(s,dt);
 }
 export function contactVelocity(s,layer){

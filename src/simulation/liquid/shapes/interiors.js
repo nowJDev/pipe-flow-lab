@@ -21,7 +21,10 @@ function spiralVoid(x,y,z){
   const neck=max(length(x-32,z)-8,90-y);
   // 수조 안으로 관을 반경만큼 겹친다. 3 mm 겹침은 결합 거리의 최솟값이
   // 1.5 mm라서 4 mm 입자가 이음부 중심에서도 벽에 가로막힌다.
-  const tank=min(max(r-42,-y,y-24),max(length(x+32,z)-8,16-y,y-40));
+  // 뒤집었을 때 수평 천장에 고이지 않도록 목으로 완만하게 모이는 수조를 쓴다.
+  const throat=length(x+32,z);
+  const roof=24-.24*max(0,throat-6);
+  const tank=min(max(r-42,-y,y-roof),max(throat-8,16-y,y-40));
   if(y<13||y>110)return min(tank,neck);
   const angle=Math.atan2(-z,-x);
   let turn=Infinity;

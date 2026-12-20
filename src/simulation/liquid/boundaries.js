@@ -1,4 +1,5 @@
 // 열린 용기의 로컬 거리와 움직이는 벽 접촉을 계산한다.
+import {guideContact} from './guide.js';
 import {matrix,rotation,poseAt} from './pose.js';
 import {local,lip,radius,world} from './vessels.js';
 
@@ -103,6 +104,10 @@ export function project(s,checkMotion=false){
     if(field){
       field.b[i]=field.x[i]=field.y[i]=field.z[i]=0;
       if(y[i]<2*d)[field.b[i],,field.y[i]]=field.floor(0,Math.max(r,y[i]),0);
+    }
+    if(s.action?.guide){
+      const contact=guideContact(s,i,s.action.guide,r);
+      if(contact)hit(s,i,...contact);
     }
     const floor=y[i];
     if(floor<1.4*d){

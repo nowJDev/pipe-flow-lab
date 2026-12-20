@@ -38,6 +38,10 @@ export function control(s,m){
   if(m.action){
     if(m.action==='stop'){s.action=null;s.targets=structuredClone(s.cups);}
     else if(!s.action){
+      if(m.action==='transfer'&&s.cups.some(c=>c.type==='hourglass')){
+        s.block='닫힌 용기 · 내부 이동만 가능';
+        return;
+      }
       if(m.requireContent&&!s.inv.counts[m.id+1]){
         // 급수 중에는 첫 입자가 아직 공중에 있을 수 있다. 급수를 차단하는 오류와 구별한다.
         if(s.pour||s.inv.counts[0])s.waitingCup=m.id;
@@ -155,7 +159,7 @@ export function snapshot(s,buffer){
   const {n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
     obstacle,shortfall,lastSeq,unsent,action,backend,reason,model}=s;
   const block=s.block||(s.waitingCup!=null&&!s.inv.counts[s.waitingCup+1]?emptyMessage(s.waitingCup):'');
-  return {reviewNote:s.reviewNote,nozzleZ:s.nozzleZ??0,streamId:s.streamId,planId:action?.planId,layout:2,strideBytes:48,multi:s.box?summary(s):null,gas:s.gas,cap:s.cap,df:s.df,totals:s.box?{}:totals(s),material:s.material,buffer,n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
+  return {guide:action?.guide,reviewNote:s.reviewNote,nozzleZ:s.nozzleZ??0,streamId:s.streamId,planId:action?.planId,layout:2,strideBytes:48,multi:s.box?summary(s):null,gas:s.gas,cap:s.cap,df:s.df,totals:s.box?{}:totals(s),material:s.material,buffer,n,d,step,time,cups,nozzle,height,pour,rate,unit,maxSpeed,compression,created,initial,
     moving:s.box?[]:cups.map((_,i)=>moving(s,i)),
     supply:{createdMl:created*unit,remainderMl:s.remainder,unsentMl:unsent||0,requestedMl:s.requestedMl??0,block:s.block},block,obstacle,shortfall,lastSeq,unsent,active:action?.from,backend,reason,model};
 }

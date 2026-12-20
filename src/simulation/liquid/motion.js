@@ -1,4 +1,5 @@
 // 목표 자세를 연속 이동으로 바꾸고 자동 따르기의 경유점을 관리한다.
+import {pourGuide} from './guide.js';
 import {model} from './geometry/compile.js';
 import {bounds,extent,angular,aim} from './pose.js';
 import {sweep,wallVelocity} from './boundaries.js';
@@ -10,13 +11,12 @@ import {minHeight,world,local,radius} from './vessels.js';
 const rimLead={boot:.055,horn:.07,banana:.018,ring:.042,maze:.029,twin:.038,
   honeycomb:.045,skull:.04,duck:.02};
 
-function outletPath(a,b,h,tx,tz,send){
+function outletPath(a,b,h,tx,tz,send,guide){
   const high={...a,y:h,a:0,rx:0,ry:0};
   if(a.type==='spiral'){
     // 수조의 왼쪽 통로로 모은 뒤 반대편 목을 수직으로 세워 배출한다.
     const over={...high,x:tx+send[0].center[0]/1000,z:tz};
-    return {points:[high,over,{...over,a:-2.6},{...over,a:-3.8,rx:-.3},
-      {...over,a:-Math.PI}],duration:1.4};
+    return {points:[high,over,{...over,a:-Math.PI}],duration:1.78};
   }
   // 출구가 한쪽뿐인 컵은 상대 컵이 있는 방향과 무관하게 막힌 쪽을 들어 올린다.
   const sign=['boot','horn','dumbbell'].includes(a.type)?-1:1;
@@ -24,7 +24,7 @@ function outletPath(a,b,h,tx,tz,send){
   const point=(spout??send[0]).center.map(v=>v*.001);
   if(a.type==='heart')point[2]=-.016; // 두 원호 중 가장 낮아지는 끝점.
   if(a.type==='skull')point[2]=-.008;
-  if(spout)high.y=b.y+extent(b)[4]+Math.hypot(a.H,a.R)+.006;
+  if(spout&&!guide)high.y=b.y+extent(b)[4]+Math.hypot(a.H,a.R)+.006;
   const lead=rimLead[a.type]??(spout?0:.027);
   const landing=angle=>{
     const tilt=sign*angle;
@@ -35,6 +35,13 @@ function outletPath(a,b,h,tx,tz,send){
   const ready={...side,a:0,x:Math.max(-.27-a.bounds[0],Math.min(side.x,.27-a.bounds[3]))};
   const points=[high,ready,side,landing(a.type==='duck'?2.54:2.06)];
   // 주둥이가 아래를 향하면 고정한다. 입구가 위에 있는 컵만 뒤집는다.
+  if(a.type==='wateringCan'){
+    // 분사판의 위아래에 고이는 물을 빼도록 수평 전후로 가볍게 흔든다.
+    // 원래 주둥이 위치 근처에서 회전해야 손잡이 쪽 입구로 물이 튀지 않는다.
+    const pivot={...side,x:side.x+.014};
+    points.splice(2,2,...[1.57,1.88,1.38,1.82,1.32,1.7,1.45].map(a=>({...pivot,a})));
+    return {points,duration:.55,speed:.68};
+  }
   if(spout)return {points,duration:.8};
   points.push(landing(2.64),landing(Math.PI));
   return {points};
@@ -43,16 +50,24 @@ function outletPath(a,b,h,tx,tz,send){
 export function path(s,from,to){
   const a=s.cups[from], b=s.cups[1-from],sign=from?-1:1;
   const special=a.shape||b.shape;
-  const invert=to&&a.type==='bottle'&&b.type==='beaker';
-  const h=invert?b.y+b.H+a.H+a.R+.054:
+  const invert=to&&a.type==='bottle'&&!special;
+  let h=invert?b.y+b.H+a.H+a.R+.054:
     special?Math.max(.17,b.y+extent(b)[4]+Math.hypot(a.H,a.R,a.R)+.012):Math.max(.15,b.y+b.H+a.H*.5+(a.type==='mug'?.075:a.R)+Math.max(.052,b.type==='mug'?.08:b.R+.007));
-  let follow;
+  if(to&&!special&&(a.type==='square'||b.type==='mug')){
+    // 손잡이와 사각 모서리에 사용하는 바깥 구의 합만큼 최고점을 추가 확보한다.
+    const bound=c=>c.type==='mug'?.075:c.type==='square'?.047:c.R+.002;
+    h=Math.max(h,b.y+b.H+a.H+bound(a)+bound(b)+.005);
+  }
+  let follow,guide;
   // 유리컵 → 비커의 5 mm 실측 두 지점 사이에서 수평 여유를 보간한다.
   // 총 생성량에는 공중과 받침대의 물도 있으므로 현재 출발 컵의 승인 수량만 쓴다.
   const ml=(s.inv?.counts?.[from+1]??0)*(s.unit??0);
   const fraction=a.type==='glass'&&b.type==='beaker'&&s.d===.005?
     Math.max(0,Math.min(1,(ml-60)/90)):0;
-  const lead=.027+.015*fraction;
+  // 높아진 출발점과 좁은 병목에서 측정한 입술별 추가 비행 거리(m).
+  const extra=b.type==='mug'?{paper:.030,tall:.045,mug:.050,square:.036}:
+    b.type==='bottle'?{mug:.025,tall:.010,square:.017}:{square:.020};
+  const lead=.027+.015*fraction+(extra[a.type]??0);
   let x=to?b.x-sign*(a.H+lead):a.x;
   let z=to?b.z:a.z;
   if(invert){
@@ -65,10 +80,14 @@ export function path(s,from,to){
     const receive=b.shape?model(b.type).ports.find(p=>p.to==='outside'):null;
     const send=a.shape?model(a.type).ports.filter(p=>p.to==='outside'):null;
     if(b.shape&&!receive||a.shape&&!send?.length){s.block='닫힌 용기 · 내부 이동만 가능';return;}
-    const [tx,,tz]=receive?world(b,...receive.center.map(v=>v*.001)):[b.x,0,b.z];
+    const [tx,ty,tz]=receive?world(b,...receive.center.map(v=>v*.001)):[b.x,b.y+b.H,b.z];
+    const target=s.targets?.[1-from];
+    const stationary=!target||['x','y','z','a','rx','ry'].every(k=>(target[k]||0)===(b[k]||0));
+    guide=stationary?pourGuide(a,b,tx,ty,tz):null;
+    if(guide)h=Math.max(h,guide.y+guide.height+Math.hypot(a.H,a.R)+.008);
     if(send){
       s.pour=false;
-      s.action={from,start:s.time,home:{...a},...outletPath(a,b,h,tx,tz,send)};
+      s.action={from,start:s.time,home:{...a},guide,...outletPath(a,b,h,tx,tz,send,guide)};
       return;
     }
     // 90° 이후 입술이 뒤로 물러나는 만큼 이동하고 낙차에 따른 수평 여유를 둔다.
@@ -76,17 +95,24 @@ export function path(s,from,to){
     const landing=angle=>{
       const [u,v,w]=world({...a,x:0,y:0,z:0,a:sign*angle},...point);
       const speed=Math.sqrt(2*9.81*Math.max(.005,a.R*.25));
-      const time=Math.sqrt(2*Math.max(0,h+v-b.y-b.H)/9.81);
+      const time=Math.sqrt(2*Math.max(0,h+v-(guide?guide.y+guide.height:b.y+b.H))/9.81);
       const drift=Math.min(.075,speed*time*Math.sin(angle));
       return {...a,x:tx-u-sign*drift,y:h,z:tz-w,a:sign*angle};
     };
     follow=[landing(1.57),landing(2.06),landing(2.2)];
+    if(a.type==='bottle')follow.push(landing(2.6),landing(Math.PI));
     x=follow[0].x;z=follow[0].z;
+  }
+  const align={...a,x,z,y:h,a:0};
+  if(to&&!special&&a.type==='square'){
+    // 수평 변을 따라 두 줄로 갈라지는 물을 한 모서리에 모은다.
+    align.ry=sign*Math.PI/4;
+    follow=[{...align,a:sign*2.03}];
   }
   // 자동 경로에서는 급수를 끄고 노즐을 작업 영역에서 치운다.
   s.pour=false;
-  s.action={from,start:s.time,home:to?{...a}:null,points:[
-    {...a,y:h,a:0},{...a,x,z,y:h,a:0},...(follow||[{...a,x,z,y:h,a:sign*(to?2.03:2.75)}])
+  s.action={from,guide,start:s.time,home:to?{...a}:null,points:[
+    {...a,y:h,a:0},align,...(follow||[{...a,x,z,y:h,a:sign*(to?2.03:2.75)}])
   ]};
 }
 function overlaps(a,b){
@@ -106,7 +132,18 @@ function overlaps(a,b){
   return false;
 }
 export function advance(s,dt){
-  if(s.action)s.targets[s.action.from]=s.action.points[0];
+  if(s.action){
+    const action=s.action;
+    s.targets[action.from]=action.points[0];
+    if(action.guide&&(!action.home&&action.points.length<2||s.cups[action.from].y<action.guide.y+action.guide.height)){
+      if(action.home)action.pendingGuide=action.guide;
+      action.guide=null;
+    }
+    if(action.pendingGuide&&s.cups[action.from].y>=action.pendingGuide.y+action.pendingGuide.height+s.cups[action.from].base+.002){
+      action.guide=action.pendingGuide;
+      action.pendingGuide=null;
+    }
+  }
   if(s.time>=s.blockedUntil)s.obstacle=false;
   s.obstacle??=false;
   for(const [i,c] of s.cups.entries()){
@@ -132,7 +169,17 @@ export function advance(s,dt){
         else if(s.action.home){
           const home=s.action.home;
           s.action.home=null;
-          s.action.points.push({...c,a:0},{...home,y:c.y},home);
+          const clear=s.action.guide;
+          const upright={...c,a:0,rx:0,ry:0};
+          if(clear){
+            // 세운 뒤 입구보다 충분히 높은 위치까지 대각선으로 복귀한다.
+            const y=Math.min(c.y,Math.max(clear.y+clear.height,s.cups[1-i].y+extent(s.cups[1-i])[4])+home.base+.01);
+            if(s.cups[1-i].type==='funnel'){
+              // 배수된 입자를 수직으로 누르지 않고 가장자리에서 내려와 받침면을 따라 민다.
+              const z=home.z>0?home.z-.072:home.z+.072;
+              s.action.points.push(upright,{...home,y,z},{...home,z},home);
+            }else s.action.points.push(upright,{...home,y},home);
+          }else s.action.points.push(upright,{...home,y:c.y},home);
         }else s.action=null;
       }
     }

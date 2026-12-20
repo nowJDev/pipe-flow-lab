@@ -1,5 +1,7 @@
 # 후속 개발 계획 1~80순위
 
+[28종 급수·따르기](pour-pairs.md) · [정밀 급수 성능](precision-recheck.md) · [액체 물리 시험](water-recheck.md) · [설비 주변 유동](air-recheck.md)
+
 [41~80순위 결과](results-41-80.md) · [41~80순위 설계](plan-41-80.md) · [13~40순위 계획](plan-13-40.md) · [13~40순위 결과](results-13-40.md) · [1~12순위 결과](results.md)
 
 ## 감사 후 개발 계획 1~12순위
