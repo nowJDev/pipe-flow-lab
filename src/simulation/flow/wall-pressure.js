@@ -162,7 +162,12 @@ function stencil({grid:g,packed},sample,options,candidates,cellRadius,audit) {
     indices.push(t);
     addresses.push(address);
   }
-  const result=wallWeights(points,options.regularization);
+  let result=wallWeights(points,options.regularization);
+  // 희소 통로의 불안정한 절편은 같은 표본을 유지하며 저차식으로 재검사한다.
+  if(result?.order===2&&(result.condition>=500||result.gain>=10)){
+    const linear=fit(points,1,0);
+    if(linear&&linear.condition<500&&linear.gain<10)result=linear;
+  }
   if(!result) {
     audit.reason=points.length>=4?'rank':blocked?'blocked':!points.length&&opposite?'opposite':'stencil';
     return null;

@@ -1,5 +1,6 @@
 // 동위치 3차원 유한체적 격자에서 정상 SIMPLE과 SSTm 수송을 결합한다.
 import {solveCorrection} from './fvm-mg.js';
+import {lineSolve,channelAcceleration} from './fvm-lines.js';
 import {fvmConditions} from './conditions.js';
 import {boxMesh,dot,leastSquares} from './fvm-mesh.js';
 import {integrateTraction} from './loads.js';
@@ -64,7 +65,7 @@ function updateSst(mesh,c){
 }
 
 // 면마다 하나의 확산계수와 상류 대류항을 두고 동일한 행렬을 잔차와 반복에 쓴다.
-function transport({cells,faces,nonOrthogonal,order},field,diffusion,source,sink,boundary,relax,sweeps=5){
+function transport({cells,faces,nonOrthogonal,order,lines},field,diffusion,source,sink,boundary,relax,sweeps=5){
   const diag=cells.map((c,i)=>c.V*(sink?.[i]??0));
   const rhs=cells.map((c,i)=>c.V*source[i]);
   const gradients2=order===2?gradient({cells,faces,nonOrthogonal},field,boundary):null;
@@ -107,6 +108,7 @@ function transport({cells,faces,nonOrthogonal,order},field,diffusion,source,sink
     return value;
   };
   const residual2=sumSquares(field.map((_,i)=>defect(i)));
+  if(lines)return {residual2,diag:lineSolve({lines,faces},field,diag,rhs,neighbours,relax,sweeps)};
   for(let i=0;i<field.length;i++){
     if(!(diag[i]>0))throw RangeError('수송 대각 계수 오류 · 셀 '+i);
     rhs[i]+=diag[i]*(1/relax-1)*field[i];
@@ -143,7 +145,8 @@ function momentum(mesh,c,velocity){
   let residual2=0;
   for(const d of axes){
     const field=cells.map(a=>a.u[d]);
-    const result=transport(mesh,field,gamma,grad.map(g=>-g[d]+(d===0?c.drive:0)),null,f=>prescribed(f,c,d),.65*c.relax);
+    const system=d!==0&&mesh.lines?{...mesh,lines:null}:mesh;
+    const result=transport(system,field,gamma,grad.map(g=>-g[d]+(d===0?c.drive:0)),null,f=>prescribed(f,c,d),.65*c.relax);
     residual2+=result.residual2;
     for(const [i,a] of cells.entries()){
       a.u[d]=field[i];
@@ -270,6 +273,8 @@ function periodicMesh(mesh){
 
 export function* fvmSteps(mesh,input,options={}){
   const {iterations=400,turbulent=true,initial=[],signal,pressure,mg,periodic,adaptive=false,secondOrder=false}=options;
+  if(options.coupledLines&&(mesh.geometryId!=='channel'||!turbulent||periodic||adaptive||secondOrder||
+    pressure!=='multigrid'||input.inletPressurePa==null))throw RangeError('선 결합은 개방 압력 구동 SST 채널과 다중격자 전용');
   if(secondOrder){
     if(periodic||mesh.nonOrthogonal)throw RangeError('2차 대류항은 개방 직교 격자 전용');
     const base=yield* fvmSteps(mesh,input,{...options,secondOrder:false});
@@ -278,10 +283,10 @@ export function* fvmSteps(mesh,input,options={}){
     advanced.firstOrder={status:base.numericalStatus,history:base.history};
     return advanced;
   }
-  return yield* iterate(mesh,input,{iterations,turbulent,initial,signal,pressure,mg,periodic,adaptive},1);
+  return yield* iterate(mesh,input,{iterations,turbulent,initial,signal,pressure,mg,periodic,adaptive,coupledLines:options.coupledLines},1);
 }
 
-function* iterate(mesh,input,{iterations=400,turbulent=true,initial=[],signal,pressure,mg,periodic,adaptive=false},order){
+function* iterate(mesh,input,{iterations=400,turbulent=true,initial=[],signal,pressure,mg,periodic,adaptive=false,coupledLines},order){
   const conditions=fvmConditions(input),c={...conditions};
   if(!Number.isInteger(iterations)||iterations<1||iterations>10000)throw RangeError('반복 한도 오류');
   const closed=mesh.geometryId==='closed';
@@ -310,9 +315,11 @@ function* iterate(mesh,input,{iterations=400,turbulent=true,initial=[],signal,pr
   const state={cells,faces,order,nonOrthogonal:mesh.nonOrthogonal},history=[],base={};
   let converged=false,last,stopped,retries=0;
   validate(cells,0);
+  const acceleration=coupledLines?channelAcceleration(state):null;
   let velocity=turbulent?updateSst(state,c):null;
   for(let step=1;step<=iterations;step++){
     signal?.throwIfAborted();
+    const before=acceleration?.pack();
     const previous=adaptive&&history.length?{
       fields:cells.map(({u,p,k,omega})=>({u:u.slice(),p,k,omega})),flux:faces.map(f=>f.massFlux)
     }:null;
@@ -330,7 +337,6 @@ function* iterate(mesh,input,{iterations=400,turbulent=true,initial=[],signal,pr
       continue;
     }
     validate(cells,step);
-    if(turbulent)velocity=updateSst(state,c);
     const relative={};
     for(const [key,x] of Object.entries(residuals)){
       if(!Number.isFinite(x))throw RangeError(key+' 발산 · 반복 '+step);
@@ -352,7 +358,11 @@ function* iterate(mesh,input,{iterations=400,turbulent=true,initial=[],signal,pr
       converged=true;
       break;
     }
+    if(acceleration&&step>criteria.window&&step<iterations&&!stable)acceleration.accelerate(before);
+    if(turbulent&&step<iterations)velocity=updateSst(state,c);
   }
+  if(turbulent)updateSst(state,c);
+  delete state.lines;
   if(last.loads)last.loads.provisional=!converged;
   const bulkMs=cells.reduce((s,a)=>s+a.V*dot(a.u,c.dragAxis),0)/cells.reduce((s,a)=>s+a.V,0);
   return {...state,...last,stopped,boundary:periodic?'periodic':closed?'closed':'open',history,bulkMs,criteria,conditions,meshId:mesh.meshId,geometryId:mesh.geometryId,

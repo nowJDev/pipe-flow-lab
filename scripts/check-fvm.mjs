@@ -102,7 +102,7 @@ try{
     const mesh=boxMesh({geometryId:'channel',counts:[2,192,2],size:[.01,.02,.01]});
     await run(mesh,{...conditions,densityKgM3:1.2,nuM2S:ref.nu,speedMs:ref.bulkMs,lengthM:.02,
       areaM2:.0001,inletPressurePa:flag('periodic')?undefined:ref.gradientPaM*.01,turbulenceLengthM:.001},
-      {iterations:Number(option('iterations')??128),
+      {iterations:Number(option('iterations')??128),coupledLines:flag('coupled-lines'),
         periodic:flag('periodic')?{gradientPaM:ref.gradientPaM}:undefined,
         initial:flag('profile')?initialFields(mesh,{...ref,periodic:flag('periodic')}):undefined});
   }

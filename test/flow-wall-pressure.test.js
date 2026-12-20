@@ -27,6 +27,19 @@ test('한 축의 층이 두 개면 일차로 내리고 일렬 표본만 있으�
   assert.equal(wallWeights([]),null);
 });
 
+test('희소 벽면의 이차 외삽 증폭률이 10 이상이면 동일한 이웃의 일차 복원을 검사한다',()=>{
+  const grid=domain(null,270,8);
+  const sample={pointD:[0,0,0],normal:[0,0,1],partId:'plate'};
+  const ids=[25216,25266,25357,25406,25455,26752,26845,26894,26943,28336,28430,28480];
+  grid.active=new Uint8Array(grid.size);
+  for(const i of ids)grid.active[i]=1;
+  const row=wallStencil({grid},sample,{wallBackend:'gpu'});
+  assert.ok(wallWeights(row.points).gain>=10);
+  assert.equal(row.order,1);
+  assert.deepEqual(row.indices,ids);
+  assert.ok(row.gain<10&&row.residual<1e-8);
+});
+
 test('얇은 판 건너편과 비활성·가려진 위치를 제외하고 논리 주소를 희소 주소로 변환한다',()=>{
   const grid=domain(null,270,8), map=new Int32Array(grid.size).fill(-1);
   grid.active=new Uint8Array(grid.size).fill(1);

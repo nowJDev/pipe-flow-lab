@@ -70,7 +70,8 @@ export function dfgRequest(options={},backend) {
      (lattice==='d2q9'&&collision==='mrt')||!Number.isFinite(lambda)||lambda<=0||
      !['mixed','f64','f64q32'].includes(storage)||!['plain','kahan'].includes(accumulation)||
      (backend==='cpu'?accumulation!=='plain':storage!=='mixed')||
-     (!['bfl','half','quadratic'].includes(wallRule)&&!(extended&&wallRule==='conservative'))||!['legacy','face'].includes(inletRule)||
+     (!['bfl','half','quadratic'].includes(wallRule)&&!(extended&&wallRule==='conservative')&&
+       !(format==='4.0'&&lattice==='d2q9'&&wallRule==='bfl2'))||!['legacy','face'].includes(inletRule)||
      !['linear','transverse','quadratic','both'].includes(probeRule)||!validSpeed(uLat,format,profile))
     throw Error('해석기와 장치 조건 불일치');
   if(stopT!==undefined&&!validTime(stopT)) throw Error('공통 시각은 47.2~223.2의 0.16 배수여야 합니다.');
@@ -203,6 +204,7 @@ export function dfgExperiments({extended=false}={}){
   const changes=Object.entries({wallRule:'quadratic',probeRule:'both',inletRule:'face',accumulation:'plain',uLat:.01});
   if(extended)changes.push(['intersectionRule','stable'],['outletRule','face'],['originShift',.25],['originShift',.5]);
   const combined=extended?[0,.25,.5].map(originShift=>({axis:'probeShift',solver:{...fixed,probeRule:'both',originShift}})):[];
+  if(extended)combined.push({axis:'bfl2',solver:{...fixed,wallRule:'bfl2',probeRule:'both'}});
   return [{axis:null,solver:fixed},...changes.map(([axis,value])=>({axis,solver:{...fixed,[axis]:value}})),...combined];
 }
 

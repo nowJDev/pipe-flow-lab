@@ -38,13 +38,15 @@ fn pull(k:u32, y:i32, row:u32, i:u32, j:u32, c:vec2i, w:f32${conservative?',leak
       var reflected:f32;
       if(q<.5){
         let b=fin[j*p.n+k+offset];
-        ${wallRule==='quadratic'?`
+        ${wallRule==='quadratic'||wallRule==='bfl2'?`
         let t=1.-2.*q;
         reflected=q*(2.*q+1.)*a+t*(2.-t)*b-q*t*fin[j*p.n+k+2u*offset];`:`
         reflected=b+2.*q*(a-b);`}
       }else{
         let b=fin[i*p.n+k];
-        reflected=b+.5/q*(a-b);
+        ${wallRule==='bfl2'?`
+        reflected=a/(q*(2.*q+1.))+(2.*q-1.)*(b/q-fin[i*p.n+k+offset]/(2.*q+1.));`:`
+        reflected=b+.5/q*(a-b);`}
       }
       ${conservative?'*leak+=reflected-a;':''}
       if(p.measure!=0u){

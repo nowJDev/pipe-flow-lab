@@ -7,7 +7,7 @@ export function dfgOptions(gpu){
     wallRule:val('wall'),inletRule:val('inlet'),probeRule:val('probe'),uLat:Number(val('speed'))};
   const extended=val('population')==='shifted'||val('force')==='centered'||val('wall')==='conservative';
   if(extended)Object.assign(solver,{population:val('population'),forceMode:val('force')});
-  return {schemaVersion:solver.uLat===.01?'4.0':extended?'3.0':'2.0',solver,profile:val('profile'),gridList:val('grids').split(',').map(Number),
+  return {schemaVersion:solver.uLat===.01||solver.wallRule==='bfl2'?'4.0':extended?'3.0':'2.0',solver,profile:val('profile'),gridList:val('grids').split(',').map(Number),
     repeats:Number(val('repeat')),stopT:val('time')==='auto'?undefined:Number(val('time'))};
 }
 
@@ -16,6 +16,9 @@ export function setDfgControls(active,gpu){
   panel.hidden=!active;
   if(!active)return;
   const two=val('lattice')==='D2Q9',target=val('profile')==='target';
+  const bfl2=$('wall').querySelector('option[value="bfl2"]');
+  if(two&&!bfl2)$('wall').add(new Option('양쪽 거리 2차 BFL','bfl2'));
+  if(!two&&bfl2)bfl2.remove();
   $('speed').options[2].disabled=val('profile')==='legacy';
   if($('speed').selectedOptions[0].disabled)$('speed').value='0.02';
   const shifted=val('population')==='shifted';

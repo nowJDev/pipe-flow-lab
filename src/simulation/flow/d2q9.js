@@ -40,7 +40,7 @@ export function buildD2Case(d,options={}) {
   if(![10,20,40,80,160].includes(d)||![.01,.02,.04].includes(solver.uLat))throw Error('D2Q9 격자 또는 속도 불일치');
   for(const [key,allowed] of Object.entries({
     lattice:['d2q9'],collision:['bgk','trt'],storage:['mixed','f64','f64q32'],accumulation:['plain','kahan'],
-    inletRule:['legacy','face'],wallRule:['bfl','half','quadratic','conservative']
+    inletRule:['legacy','face'],wallRule:['bfl','half','quadratic','conservative','bfl2']
   }))if(!allowed.includes(solver[key]))throw Error('D2Q9 미지원 조건 · '+key);
   const shift=solver.originShift??0;
   if(![0,.25,.5].includes(shift)||!['analytic','stable'].includes(solver.intersectionRule??'analytic')||
@@ -112,7 +112,7 @@ function cpuD2(grid,config) {
   const shifted=solver.population==='shifted';
   const conservative=solver.wallRule==='conservative';
   const centered=solver.forceMode==='centered';
-  const quadratic=solver.wallRule==='quadratic',face=solver.inletRule==='face';
+  const bfl2=solver.wallRule==='bfl2',quadratic=bfl2||solver.wallRule==='quadratic',face=solver.inletRule==='face';
   const Storage=solver.storage==='mixed'?Float32Array:Float64Array;
   const rho=new Float64Array(n).fill(1),velocity=new Float64Array(3*n),f=new Float64Array(9);
   const offsets=cx.map((u,i)=>u+nx*cy[i]),force=new Float64Array(b.q.length),ends=[];
@@ -145,7 +145,8 @@ function cpuD2(grid,config) {
               f[i]=quadratic?q*(2*q+1)*a+t*(2-t)*back-q*t*input[n*j+k+2*offsets[i]]:back+2*q*(a-back);
             }else{
               const back=input[n*i+k];
-              f[i]=back+(.5/q)*(a-back);
+              // 반사 후 위치 1−2q, 1, 2의 분포를 유체 노드 0에서 보간한다.
+              f[i]=bfl2?a/(q*(2*q+1))+(2*q-1)*(back/q-input[n*i+k+offsets[i]]/(2*q+1)):back+(.5/q)*(a-back);
             }
             if(mass)leak+=f[i]-a;
             if(steps>=ramp){

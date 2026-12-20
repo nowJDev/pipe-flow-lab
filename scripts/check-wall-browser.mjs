@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import {preview} from 'vite';
 
 const {chromium}=createRequire(import.meta.url)('playwright-core');
-const server=await preview({preview:{port:0,host:'127.0.0.1',open:false}});
+const outDir=process.env.FLOW_BENCH_DIST??'dist';
+const server=await preview({build:{outDir},preview:{port:0,host:'127.0.0.1',open:false}});
 let browser;
 try{
   browser=await chromium.launch({channel:'chrome',headless:true});
@@ -51,7 +52,9 @@ try{
   assert.ok(s.gpu.searchChecked>0&&s.gpu.qrRows>0&&s.gpu.maxCpError<=1e-4);
   assert.equal(s.gpu.partial?.matches,true,JSON.stringify(s.gpu));
   assert.equal(s.gpu.checked,s.valid);
-  console.log(JSON.stringify({mae:s.mae,coverage:s.coverage,status:s.status,gpu:s.gpu}));
+  const contributors=Object.entries(s.byPart).map(([id,p])=>({id,mae:p.mae,contribution:p.contribution}))
+    .sort((a,b)=>b.contribution-a.contribution).slice(0,5);
+  console.log(JSON.stringify({mae:s.mae,coverage:s.coverage,status:s.status,gpu:s.gpu,quality:s.quality,contributors}));
   assert.ok(await page.isVisible('#wall-map'));
   await sel('wall-map-mode','signed');
   await sel('wall-part','car0');
@@ -76,13 +79,19 @@ try{
   await sel('dfg-profile','target');
   await sel('dfg-lattice','D2Q9');
   await page.locator('#dfg-options summary').click();
+  await sel('dfg-wall','bfl2');
+  await sel('dfg-lattice','D3Q19');
+  assert.equal(await page.inputValue('#dfg-wall'),'bfl');
+  await sel('dfg-lattice','D2Q9');
+  await sel('dfg-wall','bfl2');
+  await sel('dfg-probe','both');
   await sel('dfg-speed','0.01');
   await click('validate');
   await wait(800);
   await click('stop-validation');
   assert.match(await get('validation-state'),/중단/);
   // 배포된 Worker에서 WebGPU 미지원과 고정 실행 거절을 같은 입력으로 재현한다.
-  const worker=(await readdir('dist/assets')).find(p=>/^flow\.worker-.*\.js$/.test(p));
+  const worker=(await readdir(outDir+'/assets')).find(p=>/^flow\.worker-.*\.js$/.test(p));
   assert.ok(worker);
   const [fallback,fixed]=await page.evaluate(async worker=>{
     const url=new URL('/assets/'+worker,location.href);
